@@ -986,6 +986,62 @@
   border-radius: 999px;
 }
 
+/* Project-scoped incremental sync capsule */
+#tm-shop .sync-capsule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  padding: 14px 18px;
+  border-radius: 20px;
+  border: 1.5px solid #dfdace;
+  background: #fbf9f4;
+  box-shadow: 0 6px 16px rgba(45, 42, 34, 0.04);
+}
+#tm-shop .sync-capsule.is-on {
+  border-color: #9ecab3;
+  background: #f3faf5;
+}
+#tm-shop .sync-capsule.is-warn {
+  border-color: #e6be8a;
+  background: #fdf5e9;
+}
+#tm-shop .sync-capsule-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1;
+}
+#tm-shop .sync-capsule-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.94em;
+  color: #25302a;
+}
+#tm-shop .sync-capsule-sub {
+  font-size: 0.82em;
+  color: #5f6862;
+  line-height: 1.4;
+}
+#tm-shop .sync-capsule-err {
+  font-size: 0.8em;
+  color: #9e5811;
+}
+#tm-shop .sync-capsule-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#tm-shop .sync-capsule-actions button {
+  padding: 6px 13px;
+  font-size: 0.84em;
+  border-radius: 999px;
+}
+
 /* Responsive collapse to top strip on narrow screens */
 @media (max-width: 760px) {
   #tm-shop .tm-layout {

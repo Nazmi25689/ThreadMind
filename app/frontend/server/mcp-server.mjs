@@ -506,7 +506,7 @@ export function handleRpc(db, msg) {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'threadmind-mcp', version: '0.5.0' },
+        serverInfo: { name: 'threadmind-mcp', version: '0.6.0' },
       },
     }
   }

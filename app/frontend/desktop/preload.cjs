@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('threadmindDesktop',{
   antigravity:(location,ids)=>ipcRenderer.invoke('tm:antigravity',location,ids),
   codex:(location,ids)=>ipcRenderer.invoke('tm:codex',location,ids),
+  scanBound:payload=>ipcRenderer.invoke('tm:scanBound',payload),
   openFolder:dirPath=>ipcRenderer.invoke('tm:openPath',dirPath),
   info:()=>ipcRenderer.invoke('tm:info'),
   mcp:(action,target)=>ipcRenderer.invoke('tm:mcp',action,target),

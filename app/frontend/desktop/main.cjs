@@ -63,6 +63,35 @@ async function start(){
       return {error:error.message.startsWith('未找到当前')?error.message:'读取失败，请稍后刷新。请确认 Codex 已在本机保存会话。'}
     }
   })
+  ipcMain.handle('tm:scanBound',async(e,payload={})=>{
+    if(!trusted(e)) throw Error('非法来源')
+    const provider=payload?.provider||'all'
+    const limit=Math.max(1,Math.min(50,Number(payload?.limit)||20))
+    const out={ok:true,codex:[],antigravity:[]}
+    try {
+      if(provider==='all'||provider==='codex'){
+        const res=await codexAdapter.readBound(codexRoot,{
+          workspacePaths:payload?.codexWorkspaces||payload?.workspacePaths||[],
+          sessionIds:payload?.codexSessionIds||[],
+          limit,
+        })
+        out.codex=(res.items||[]).filter(x=>!x.error)
+        out.codexErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
+      }
+      if(provider==='all'||provider==='antigravity'){
+        const res=await ag.readBound(agRoot,{
+          workspacePaths:payload?.agWorkspaces||payload?.workspacePaths||[],
+          sessionIds:payload?.agSessionIds||[],
+          limit,
+        })
+        out.antigravity=(res.items||[]).filter(x=>!x.error)
+        out.agErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
+      }
+      return out
+    } catch(err){
+      return {ok:false,error:err.message||'增量扫描失败',codex:[],antigravity:[]}
+    }
+  })
   ipcMain.handle('tm:openPath',async(e,dirPath)=>{
     if(!trusted(e) || typeof dirPath!=='string' || !dirPath.trim()) return {ok:false}
     try {

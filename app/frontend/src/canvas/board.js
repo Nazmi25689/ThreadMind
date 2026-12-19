@@ -1,6 +1,7 @@
 import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
 import { conversations } from './conversations.js'
 import { candidates, addIdeas, states, sensitiveLines, normalizeCardState, classifyCards } from './memory.js'
+import { defaultSyncConfig, getBoundWorkspaces, runIncrementalSync } from './incremental-sync.js'
 import {unassigned,cleanName,topicKey,topicIndex,prepareTopics,resolveTopics} from './topics.js'
 import { changes } from './changes.js'
 import competition from './yancheng.json'
@@ -1770,7 +1771,8 @@ function checkProject(raw){
   const agents = p.agents && typeof p.agents === 'object' ? p.agents : {}
   const handoffs = Array.isArray(p.handoffs) ? p.handoffs : []
   const organized = p.organized && typeof p.organized === 'object' ? p.organized : {}
-  return {id:crypto.randomUUID(),name:p.name,antigravity,codex:p.codex||{},agents,handoffs,organized,localOnly:p.localOnly===true,topics:p.topics,chats:p.chats,meta,cards,edges:p.edges,limits:p.limits||[],history:[],pos:{}}
+  const syncConfig = { ...defaultSyncConfig(p), enabled: false }
+  return {id:crypto.randomUUID(),name:p.name,antigravity,codex:p.codex||{},agents,handoffs,organized,syncConfig,localOnly:p.localOnly===true,topics:p.topics,chats:p.chats,meta,cards,edges:p.edges,limits:p.limits||[],history:[],pos:{}}
 }
 function importProject(){
   modal('importProject','从项目文件新建副本',
@@ -2333,7 +2335,7 @@ function renderHub() {
       desktop,
     })
   } else {
-    hub.innerHTML = renderOverviewScreen({ project: project(), desktop })
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental })
   }
 }
 
@@ -2393,6 +2395,93 @@ async function checkExternalSync() {
 if (desktop?.checkSync) {
   window.addEventListener('focus', checkExternalSync)
   setInterval(checkExternalSync, 3500)
+}
+
+let syncingIncremental = false
+async function runProjectIncrementalSync({ silent = false } = {}) {
+  if (!desktop?.scanBound || syncingIncremental) return
+  if (silent && (dialog || draft)) return
+  const pRef = project()
+  const cfg = defaultSyncConfig(pRef)
+  if (silent && !cfg.enabled) return
+  const tag = document.activeElement?.tagName
+  if (silent && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return
+
+  const cxBound = getBoundWorkspaces(pRef, 'codex')
+  const agBound = getBoundWorkspaces(pRef, 'antigravity')
+  if (!cxBound.workspacePaths.length && !cxBound.sessionIds.length && !agBound.workspacePaths.length && !agBound.sessionIds.length) {
+    if (!silent) notify('当前项目尚未绑定 Agent 工作区或已导入会话')
+    return
+  }
+
+  syncingIncremental = true
+  if (!silent) draw()
+  try {
+    const scanRes = await desktop.scanBound({
+      provider: 'all',
+      codexWorkspaces: cxBound.workspacePaths,
+      codexSessionIds: cxBound.sessionIds,
+      agWorkspaces: agBound.workspacePaths,
+      agSessionIds: agBound.sessionIds,
+      limit: 20,
+    })
+    if (!scanRes?.ok) {
+      if (!silent) notify(scanRes?.error || '增量扫描失败')
+      return
+    }
+    const aiReady = isAiReady() && !pRef.localOnly
+    const organizeFn = aiReady
+      ? async (rows, topicNames) => {
+          const response = await aiRequest('/api/ai/organize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rows, topics: topicNames, apiConfig: getApiPayload() }),
+          })
+          const result = await response.json()
+          if (!response.ok || !result.ok) throw Error(result.error || '整理失败')
+          return result.ideas
+        }
+      : null
+
+    const working = snapshot({ projects: [project()] }).projects[0]
+    const result = await runIncrementalSync(working, {
+      codexSessions: scanRes.codex || [],
+      antigravitySessions: scanRes.antigravity || [],
+      organizeFn,
+      aiEnabled: aiReady,
+    })
+
+    const hasDataChange = result.newMessages > 0 || result.processedMessages > 0 || result.createdCards > 0
+    if (hasDataChange) {
+      commit('增量同步绑定来源', () => {
+        const cur = project()
+        cur.topics = working.topics
+        cur.chats = working.chats
+        cur.meta = working.meta
+        cur.codex = working.codex
+        cur.antigravity = working.antigravity
+        cur.agents = working.agents
+        cur.cards = working.cards
+        cur.organized = working.organized
+        cur.syncConfig = working.syncConfig
+      })
+    } else {
+      project().syncConfig = working.syncConfig
+      save()
+      draw()
+    }
+    if (!silent || hasDataChange || !result.ok) {
+      notify(`增量同步：${result.summary}`)
+    }
+  } catch (err) {
+    if (!silent) notify(err?.message || '增量同步失败')
+  } finally {
+    syncingIncremental = false
+    draw()
+  }
+}
+if (desktop?.scanBound) {
+  setInterval(() => runProjectIncrementalSync({ silent: true }), 60000)
 }
 
 function acceptChat() {
@@ -2920,6 +3009,15 @@ function act(action) {
       navigator.clipboard?.writeText(text)
       return notify('已复制无缝接手包（可直接贴给任何 AI）')
     }
+    case 'toggleAutoSync': {
+      return commit('切换项目增量自动同步', () => {
+        const p = project()
+        const cur = defaultSyncConfig(p)
+        p.syncConfig = { ...cur, enabled: !cur.enabled }
+      })
+    }
+    case 'runIncrementalSync':
+      return runProjectIncrementalSync({ silent: false })
     case 'reloadWarehouse':
       if (!desktop) return
       try {

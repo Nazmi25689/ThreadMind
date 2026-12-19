@@ -1,5 +1,6 @@
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
 import { classifyCards } from './memory.js'
+import { defaultSyncConfig } from './incremental-sync.js'
 
 const esc = (s) =>
   String(s ?? '')
@@ -43,13 +44,14 @@ export function renderRail({ railAgentsEl, project, view }) {
     .join('')
 }
 
-export function renderOverviewScreen({ project, desktop }) {
+export function renderOverviewScreen({ project, desktop, syncingIncremental = false }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
   const buckets = classifyCards(project.cards || {})
   const lockedCount = buckets.redlines.length + (project.limits || []).length
   const pendingCount = buckets.pending.length + buckets.review.length
   const totalChats = (project.chats || []).length
+  const syncCfg = defaultSyncConfig(project)
 
   const cardsHtml = agents.length
     ? agents
@@ -107,6 +109,28 @@ export function renderOverviewScreen({ project, desktop }) {
         <span class="legend-pill"><i class="hub-dot dot-blue"></i>已同步 · 可接手</span>
         <span class="legend-pill"><i class="hub-dot dot-gray"></i>较少使用 / 待命</span>
       </div>
+
+      ${
+        desktop?.scanBound
+          ? `<section class="sync-capsule ${syncCfg.lastError ? 'is-warn' : syncCfg.enabled ? 'is-on' : ''}" aria-label="本项目增量采集与整理">
+              <div class="sync-capsule-main">
+                <span class="sync-capsule-title">
+                  <i class="hub-dot dot-${syncCfg.lastError ? 'amber' : syncCfg.enabled ? 'green' : 'gray'}"></i>
+                  <b>增量采集与整理：${syncCfg.enabled ? '已开启' : '已关闭'}</b>
+                </span>
+                <span class="sync-capsule-sub">
+                  仅监听本项目绑定目录与已导入会话 · 先候选后确认${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
+                </span>
+                ${syncCfg.lastError ? `<span class="sync-capsule-err">失败可续：${esc(syncCfg.lastError)}</span>` : ''}
+              </div>
+              <div class="sync-capsule-actions">
+                <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
+                <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '同步中…' : '立即增量同步'}</button>
+                ${pendingCount ? `<button type="button" class="outline" data-a="inbox">核对待确认 (${pendingCount})</button>` : ''}
+              </div>
+            </section>`
+          : ''
+      }
 
       <section class="hub-grid" aria-label="已连接 Agent 列表">
         ${cardsHtml}

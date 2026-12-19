@@ -1,0 +1,290 @@
+import { inspectSession, ingest, getPendingRange } from './agent-import.js'
+import { isEnvInjectionText, normalizeCardState, sensitiveLines } from './memory.js'
+
+export function defaultSyncConfig(project) {
+  const cur = project?.syncConfig && typeof project.syncConfig === 'object' ? project.syncConfig : {}
+  return {
+    enabled: cur.enabled === true,
+    intervalSec: Math.max(30, Number(cur.intervalSec) || 60),
+    autoOrganize: cur.autoOrganize !== false,
+    lastRunAt: typeof cur.lastRunAt === 'string' ? cur.lastRunAt : '',
+    lastSummary: typeof cur.lastSummary === 'string' ? cur.lastSummary : '',
+    lastError: typeof cur.lastError === 'string' ? cur.lastError : '',
+  }
+}
+
+export function ensureSyncConfig(project) {
+  project.syncConfig = defaultSyncConfig(project)
+  return project.syncConfig
+}
+
+export function getBoundWorkspaces(project, provider) {
+  const ws = new Set()
+  const agents = project?.agents || {}
+  for (const a of Object.values(agents)) {
+    if (!a?.workspacePath) continue
+    if (provider === 'codex' && (a.platform === 'codex' || a.id === 'codex')) ws.add(String(a.workspacePath).trim())
+    if (provider === 'antigravity' && (a.platform === 'antigravity' || a.id === 'antigravity')) ws.add(String(a.workspacePath).trim())
+  }
+  if (provider === 'antigravity' && project?.agWorkspace) ws.add(String(project.agWorkspace).trim())
+  const mapKey = provider === 'codex' ? 'codex' : 'antigravity'
+  const sessionIds = Object.keys(project?.[mapKey] || {})
+  return { workspacePaths: [...ws].filter(Boolean), sessionIds }
+}
+
+export function planIncrementalSessions(project, sessions, provider) {
+  const plans = []
+  for (const session of sessions || []) {
+    if (!session || session.error || !Array.isArray(session.messages) || !session.messages.length) continue
+    const plan = inspectSession(project, session, provider)
+    if (!plan.added) continue
+    const startIndex = plan.kind === '追加' ? Math.max(0, session.messages.length - plan.added) : 0
+    plans.push({
+      session,
+      provider,
+      kind: plan.kind,
+      added: plan.added,
+      chat: plan.chat,
+      startIndex,
+      deltaMessages: session.messages.slice(startIndex),
+    })
+  }
+  return plans
+}
+
+const TRIVIAL_RE = /^(?:好|好的|可以|行|嗯|收到|谢谢|没问题|继续|开始|ok|okay|yes|no|sure|done|thanks|继续吧|开始吧)[。.!！?？\s]*$/i
+
+export function extractOfflineCandidates(deltaLines, topicIndex = 0) {
+  const items = []
+  const seen = new Set()
+  for (let i = 0; i < (deltaLines || []).length; i++) {
+    const raw = String(deltaLines[i] || '').trim()
+    if (!raw || isEnvInjectionText(raw)) continue
+    const isUser = /^用户\s*[：:]/.test(raw)
+    const body = raw.replace(/^(?:用户|AI)\s*[：:]\s*/, '').trim()
+    if (!body || body.length < 6 || TRIVIAL_RE.test(body)) continue
+    // In offline incremental mode, prioritize user statements or explicit decisions/constraints
+    if (!isUser && !/(?:决定|确定|必须|严禁|不能|不要|改为|采用|否决|暂缓)/.test(body)) continue
+    const key = body.toLowerCase().slice(0, 80)
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    let type = '想法'
+    if (/(?:严禁|必须|红线|不能|不要|不可|绝不)/.test(body)) type = '约束'
+    else if (/(?:决定|确定|确认|改为|采用|定为|拍板|否决|暂缓)/.test(body)) type = '决策'
+
+    items.push({
+      topic: topicIndex,
+      type,
+      title: body.slice(0, 28),
+      summary: body.slice(0, 220),
+      lines: [i + 1],
+    })
+    if (items.length >= 24) break
+  }
+  return items
+}
+
+function findSessionOrigin(project, k) {
+  for (const [id, info] of Object.entries(project.codex || {})) {
+    if (info?.chat === k) return { provider: 'codex', sessionId: id }
+  }
+  for (const [id, info] of Object.entries(project.antigravity || {})) {
+    if (info?.chat === k) return { provider: 'antigravity', sessionId: id }
+  }
+  return { provider: 'import', sessionId: '' }
+}
+
+function findDuplicateCard(cards, title, summary) {
+  const titleKey = String(title || '').trim().toLowerCase()
+  const sumKey = String(summary || '').trim()
+  for (const [id, c] of Object.entries(cards || {})) {
+    const sameTitle = String(c?.title || '').trim().toLowerCase() === titleKey
+    if (!sameTitle) continue
+    if (c.locked === true) return { id, card: c, locked: true }
+    const st = normalizeCardState(c.state)
+    if (st === '待确认' || String(c?.summary || '').trim() === sumKey) {
+      return { id, card: c, locked: false }
+    }
+  }
+  return null
+}
+
+function buildChunks(rows, startIdx) {
+  const chunks = []
+  let size = 0
+  for (let i = startIdx; i < rows.length; i++) {
+    const line = String(rows[i] || '')
+    if (!chunks.length || size + line.length + 1 > 24000 || chunks.at(-1).indices.length >= 1000) {
+      chunks.push({ indices: [], lines: [] })
+      size = 0
+    }
+    chunks.at(-1).indices.push(i)
+    chunks.at(-1).lines.push(line)
+    size += line.length + 1
+  }
+  return chunks
+}
+
+/**
+ * Incrementally ingest new messages from bound sessions and organize ONLY
+ * unprocessed trailing slices (organized[k] .. total-1).
+ *
+ * Guarantees:
+ * - Appending 3 messages sends/processes ONLY those 3 messages.
+ * - If organize fails on a batch, organized[k] is NOT advanced so the next run resumes safely.
+ * - Every extracted candidate enters as state='待确认', locked=false (never overwrites locked cards).
+ */
+export async function runIncrementalSync(
+  project,
+  {
+    codexSessions = [],
+    antigravitySessions = [],
+    organizeFn = null,
+    aiEnabled = false,
+    uuid = () => crypto.randomUUID(),
+    now = () => new Date().toISOString(),
+  } = {}
+) {
+  const cfg = ensureSyncConfig(project)
+  if (!Array.isArray(project.topics) || !project.topics.length) project.topics = ['未分类']
+  project.organized = { ...(project.organized || {}) }
+  project.cards = project.cards || {}
+
+  let newMessages = 0
+  const ingestedChats = []
+  const sessionEntries = [
+    ['codex', codexSessions],
+    ['antigravity', antigravitySessions],
+  ]
+
+  for (const [provider, sessions] of sessionEntries) {
+    const plans = planIncrementalSessions(project, sessions, provider)
+    if (!plans.length) continue
+    newMessages += plans.reduce((s, p) => s + p.added, 0)
+    const changed = ingest(
+      project,
+      plans.map((p) => p.session),
+      uuid,
+      provider
+    )
+    for (const k of changed) if (!ingestedChats.includes(k)) ingestedChats.push(k)
+  }
+
+  // Gather ALL bound session chats that have pending unorganized messages (includes prior failures!)
+  const candidateChatIndices = new Set(ingestedChats)
+  for (const mapKey of ['codex', 'antigravity']) {
+    for (const info of Object.values(project[mapKey] || {})) {
+      if (Number.isInteger(info?.chat)) candidateChatIndices.add(info.chat)
+    }
+  }
+
+  let processedMessages = 0
+  let createdCards = 0
+  let skippedDuplicates = 0
+  const failed = []
+
+  if (cfg.autoOrganize) {
+    for (const k of [...candidateChatIndices].sort((a, b) => a - b)) {
+      const chat = project.chats?.[k]
+      if (!Array.isArray(chat) || chat.length <= 1) continue
+      const { total, done, pending } = getPendingRange(project, k)
+      if (pending <= 0) continue
+
+      const title = chat[0] || `会话 ${k + 1}`
+      const rows = chat.slice(1)
+      const { provider } = findSessionOrigin(project, k)
+      const chunks = buildChunks(rows, done)
+
+      for (const chunk of chunks) {
+        try {
+          const canUseAi =
+            Boolean(aiEnabled && !project.localOnly && typeof organizeFn === 'function') &&
+            sensitiveLines(chunk.lines).length === 0
+          const rawIdeas = canUseAi
+            ? await organizeFn(chunk.lines, project.topics)
+            : extractOfflineCandidates(chunk.lines, 0)
+
+          for (const item of rawIdeas || []) {
+            const itemTitle = String(item?.title || '').trim()
+            const itemSummary = String(item?.summary || '').trim()
+            if (!itemTitle || !itemSummary) continue
+            const dup = findDuplicateCard(project.cards, itemTitle, itemSummary)
+            const refs = (Array.isArray(item.lines) ? item.lines : [1])
+              .map((n) => chunk.indices[n - 1])
+              .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < total)
+              .map((idx) => [k, idx])
+
+            if (dup) {
+              skippedDuplicates++
+              if (!dup.locked && refs.length) {
+                const nextRefs = [...(Array.isArray(dup.card.refs) ? dup.card.refs : [])]
+                for (const [rk, ri] of refs) {
+                  if (!nextRefs.some(([x, y]) => x === rk && y === ri)) nextRefs.push([rk, ri])
+                }
+                dup.card.refs = nextRefs
+              }
+              continue
+            }
+
+            let topicIdx = 0
+            if (Number.isInteger(item.topic) && project.topics[item.topic]) {
+              topicIdx = item.topic
+            } else if (typeof item.topic === 'string' && item.topic.trim()) {
+              const found = project.topics.findIndex((t) => t.toLowerCase() === item.topic.trim().toLowerCase())
+              topicIdx = found >= 0 ? found : 0
+            }
+
+            const cid = 'inc_' + uuid().replace(/-/g, '').slice(0, 12)
+            project.cards[cid] = {
+              c: topicIdx,
+              type: item.type || '想法',
+              title: itemTitle,
+              summary: itemSummary,
+              refs,
+              origin: provider,
+              state: '待确认',
+              locked: false,
+              sourceSession: title,
+              ...(refs.length ? { sourceLine: refs[0][1] + 1 } : {}),
+            }
+            createdCards++
+          }
+
+          // Advance cursor ONLY after this chunk succeeds!
+          const nextCursor = (chunk.indices.at(-1) ?? done - 1) + 1
+          project.organized[k] = Math.max(project.organized[k] || 0, nextCursor)
+          processedMessages += chunk.indices.length
+        } catch (err) {
+          failed.push({ chat: k, title, error: err?.message || '增量整理失败' })
+          break // Stop this session's remaining chunks; next run resumes from project.organized[k]
+        }
+      }
+    }
+  }
+
+  cfg.lastRunAt = now()
+  cfg.lastError = failed.length ? `${failed[0].title}：${failed[0].error}` : ''
+  if (newMessages === 0 && processedMessages === 0 && !failed.length) {
+    cfg.lastSummary = '无新增消息'
+  } else {
+    const parts = []
+    if (newMessages > 0) parts.push(`新增 ${newMessages} 条`)
+    if (processedMessages > 0) parts.push(`整理 ${processedMessages} 条`)
+    if (createdCards > 0) parts.push(`产出 ${createdCards} 条待确认`)
+    if (skippedDuplicates > 0) parts.push(`去重 ${skippedDuplicates} 条`)
+    if (failed.length > 0) parts.push(`${failed.length} 段待重试`)
+    cfg.lastSummary = parts.join(' · ') || '已同步'
+  }
+
+  return {
+    ok: failed.length === 0,
+    ingestedChats,
+    newMessages,
+    processedMessages,
+    createdCards,
+    skippedDuplicates,
+    failed,
+    summary: cfg.lastSummary,
+  }
+}

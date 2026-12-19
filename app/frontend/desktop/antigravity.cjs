@@ -80,4 +80,36 @@ async function readSelected(root,location,ids){
   }
   return sessions
 }
-module.exports={catalog,parseTranscript,readSelected}
+async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 20 } = {}) {
+  let groups
+  try {
+    groups = catalog(root)
+  } catch (err) {
+    return { ok: true, items: [], matchedCount: 0, skipped: true, reason: err.message }
+  }
+  const normSet = new Set((workspacePaths || []).map((p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([a-z]):/i, (_, d) => d.toUpperCase() + ':').toLowerCase()).filter(Boolean))
+  const idSet = new Set((sessionIds || []).map((x) => String(x || '').trim()).filter(Boolean))
+  if (!normSet.size && !idSet.size) return { ok: true, items: [], matchedCount: 0 }
+
+  const picked = []
+  const seen = new Set()
+  for (const g of groups) {
+    const locKey = String(g.location || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    const matchDir = locKey && locKey !== '未关联目录' && normSet.has(locKey)
+    for (const s of g.sessions) {
+      if (!matchDir && !idSet.has(s.id)) continue
+      if (seen.has(s.id)) continue
+      seen.add(s.id)
+      picked.push(s)
+    }
+  }
+  picked.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))
+  const slice = picked.slice(0, Math.max(1, Math.min(50, Number(limit) || 20)))
+  const items = []
+  for (const s of slice) {
+    items.push(await readOne(root, s))
+  }
+  return { ok: true, items, matchedCount: picked.length }
+}
+
+module.exports={catalog,parseTranscript,readSelected,readBound}

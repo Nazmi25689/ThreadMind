@@ -52,3 +52,42 @@
   3. 同步把本机 `D:\OpenAI\CodexHome\config.toml` 与旧路径 `C:\Users\huxin\.codex\config.toml` 全部更新为永久固定路径 `%APPDATA%\ThreadMind\mcp-server.mjs`，并补充 `verify-mcp-installer.mjs` 自定义目录隔离测试。
 - **心得**：
   跨 Agent 接力不仅能“省时间、续上下文”，还能形成**双 Agent 互审纠错**——另一个 Agent 的真实环境视角很容易抓出当前 Agent 在默认路径假设下的盲区。适配本地 AI 工具时一定要优先尊重工具自带的环境变量（如 `CODEX_HOME`、`APPDATA`）。
+
+## 2026-12-19 · 现行共识混入环境注入、状态名不一致与 MCP 模糊串写（0.4.7 → 0.5.0）
+
+- **问题现象**：
+  Codex 原生读取 `0.4.7` 交接并核查真实数据后发现三个严重可信度问题：
+  1. `现行共识` 混入了 Codex 注入的 `# AGENTS.md instructions`、会话入口卡、旧候选和无状态旧卡；`type: '约束'` 直接升为红线（甚至已否决/未确认的约束也进了红线）。
+  2. MCP 写入的卡片状态是 `待核对`，但桌面端收件箱 `reviewInbox()` 只查 `待确认`，导致 MCP 提议在桌面收件箱里完全看不见。
+  3. `findProject()` 在 MCP 写操作时回退模糊匹配和默认激活项目，重名或相似项目名存在串项目误写风险。
+- **根因**：
+  1. `server/mcp-server.mjs` 与 `src/canvas/agent-import.js` 之前用排除法算共识，且把内容保护标记（`locked`）与内容状态（`state`）混在一起判断。
+  2. 前后端各自维护了一套分类与状态字符串，缺少双端一致性回归测试。
+  3. `codex.cjs` 的 `parseRollout()` 未过滤 Codex 注入的系统/环境包装消息（如 `# AGENTS.md instructions`、`<environment_context>`）。
+- **解决方法**：
+  1. 在 `src/canvas/memory.js` 和独立的 `server/mcp-server.mjs` 中统一 `normalizeCardState`、`isEnvInjectionText`、`isSourceOnlyCard`、`classifyCard`、`classifyCards` 规则（因 `mcp-server.mjs` 独立部署到 `%APPDATA%\ThreadMind\`，保持零相对依赖并在 `verify-mcp.mjs` 中加双端一致性断言）。
+  2. 彻底解耦 `locked` 与 `state`：会话入口和环境注入仅作来源；`已否决/暂缓/已替代` 归历史（即使锁定也不升红线）；`待确认/探索中` 与 `待核对` 统一进待确认；无状态旧卡归旧卡待复核；仅明确确认的有效决定进共识，明确锁定且有效的进红线。
+  3. MCP 写操作启用严格 `resolveProject({ strict: true })`，缺失/模糊/重名项目一律拒写并返回候选列表；提议支持自动去重并统一写入 `待确认`。
+  4. 桌面端收件箱统一展示 `pending + review`，支持一键「确认 / 驳回」与撤销/重做持久化；同步完成项目级 `AGENTS.md` 自动规则管理（仅对当前目录生效，零全局污染）。
+- **心得**：
+  记忆系统的价值不在于“存得多”，而在于“每一条分类都可信”。凡是涉及 AI 交接的数据桶，宁可让无状态旧卡进入待复核，也绝不能用排除法默默塞进共识或红线；跨进程独立部署的脚本只要与前端共享业务规则，就必须用自动化一致性测试锁死。
+
+## 2026-12-19 · Codex `session_meta` 超过 16KB 截断导致 38 个会话全成「未关联目录」（0.4.7 → 0.5.0）
+
+- **问题现象**：
+  在 `D:\OpenAI\CodexHome` 中发现的 38 个真实历史会话，全部被归类在 `未关联目录` 下，无法按真实项目目录分组或做目录级增量监听。
+- **根因**：
+  `desktop/codex.cjs` 的 `readMeta()` 之前只读取文件前 `16384` 字节（16KB）。新版 Codex 在 `session_meta` 第一行里内嵌了超长 `base_instructions`，JSON 字符串超过 16KB 被截断导致 `JSON.parse` 失败，进而丢失了 `cwd` 字段。
+- **解决方法**：
+  将 `readMeta()` 改为按换行符分块读取首行（上限 512KB），并增加针对 `id`/`cwd`/`timestamp` 的正则兜底解析。修复后本机全部 38 个真实会话立即准确归入 `ocps盐城比赛 (18)`、`trae (9)`、`Antigravity (2)` 等真实项目目录。
+- **心得**：
+  解析外部工具 JSONL 日志时，绝不能假设首行元数据一定是固定小尺寸；尤其是内嵌系统提示词的模型会话日志，读取首行应以换行符为界并设合理上限 + 关键字段兜底。
+
+## 2026-12-19 · 绑定来源增量采集与「失败可续」游标（0.5.0 → 0.6.0）
+
+- **设计要点**：
+  1. 在 `desktop/codex.cjs` 和 `desktop/antigravity.cjs` 新增 `readBound()`，只扫描本项目明确绑定的工作区目录与已导入会话 ID，绝不全局扫描其他项目。
+  2. 新增纯逻辑引擎 `src/canvas/incremental-sync.js`，`runIncrementalSync()` 对追加的 3 条消息仅把增量 3 条送去整理，并仅在该批整理**成功去重入库（`state: '待确认'`、`locked: false`）后**才推进 `project.organized[k]` 游标；一旦 API 超时或失败，游标停留在原位并记录 `lastError`，下次同步自动精准续跑未完成片段。
+  3. 桌面端协作总览新增可开关的「增量采集与整理」控制条（默认关闭，支持随时手动点「立即增量同步」）。
+- **心得**：
+  自动化最怕两件事：一是把噪音和失败吞掉导致静默漏消息，二是每次重跑全量浪费 token。先用 `0.5.0` 把滤网和分类桶修好，再用 `0.6.0` 做「默认关、仅绑本项目、游标按批提交、失败可续」的增量管道，才是真正敢长期开启的自动化。
