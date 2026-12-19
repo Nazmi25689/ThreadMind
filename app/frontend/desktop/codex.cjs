@@ -38,28 +38,62 @@ function walkJsonl(dir, out = []) {
   return out
 }
 
-function readMeta(filePath) {
+function readFirstLine(filePath, maxBytes = 512 * 1024) {
   const fd = fs.openSync(filePath, 'r')
   try {
-    const buf = Buffer.alloc(16384)
-    const bytes = fs.readSync(fd, buf, 0, buf.length, 0)
-    const chunk = buf.toString('utf8', 0, bytes).replace(/^\uFEFF/, '')
-    for (const raw of chunk.split(/\r?\n/)) {
-      if (!raw.trim()) continue
-      try {
-        const row = JSON.parse(raw)
-        if (row.type === 'session_meta' && row.payload) {
-          return {
-            id: row.payload.id || row.payload.session_id || '',
-            cwd: normalizeCwd(row.payload.cwd),
-            timestamp: row.payload.timestamp || '',
-          }
-        }
-      } catch {}
+    const stepSize = 32768
+    const chunks = []
+    let total = 0
+    while (total < maxBytes) {
+      const buf = Buffer.alloc(Math.min(stepSize, maxBytes - total))
+      const bytes = fs.readSync(fd, buf, 0, buf.length, total)
+      if (bytes <= 0) break
+      const slice = buf.subarray(0, bytes)
+      const nl = slice.indexOf(10)
+      if (nl !== -1) {
+        chunks.push(slice.subarray(0, nl))
+        break
+      }
+      chunks.push(slice)
+      total += bytes
     }
+    return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')
   } finally {
     fs.closeSync(fd)
   }
+}
+
+function readMeta(filePath) {
+  try {
+    const firstLine = readFirstLine(filePath)
+    if (!firstLine.trim()) return null
+    try {
+      const row = JSON.parse(firstLine)
+      if (row.type === 'session_meta' && row.payload) {
+        return {
+          id: row.payload.id || row.payload.session_id || '',
+          cwd: normalizeCwd(row.payload.cwd),
+          timestamp: row.payload.timestamp || '',
+        }
+      }
+    } catch {
+      // Fallback for ultra-long session_meta lines that exceed maxBytes
+      if (firstLine.includes('"type":"session_meta"') || firstLine.includes('"type": "session_meta"')) {
+        const idM = firstLine.match(/"id"\s*:\s*"([^"]+)"/)
+        const cwdM = firstLine.match(/"cwd"\s*:\s*"((?:\\.|[^"\\])*)"/)
+        const tsM = firstLine.match(/"timestamp"\s*:\s*"([^"]+)"/)
+        let cwd = ''
+        if (cwdM) {
+          try { cwd = JSON.parse(`"${cwdM[1]}"`) } catch { cwd = cwdM[1] }
+        }
+        return {
+          id: idM?.[1] || '',
+          cwd: normalizeCwd(cwd),
+          timestamp: tsM?.[1] || '',
+        }
+      }
+    }
+  } catch {}
   return null
 }
 
@@ -123,6 +157,15 @@ function extractParts(content) {
   return hasImage ? '[仅附件，未导入图片]' : ''
 }
 
+function isInjectedMessage(content) {
+  const s = String(content || '').trim()
+  if (!s) return true
+  if (/^#\s*AGENTS\.md instructions\b/i.test(s)) return true
+  if (/<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>/i.test(s)) return true
+  if (/^<(?:environment_context|permissions instructions|collaboration_mode|skills_instructions|turn_aborted|app-context|user_instructions)[\s>]/i.test(s)) return true
+  return false
+}
+
 function parseRollout(text) {
   const messages = []
   let count = 0
@@ -135,7 +178,7 @@ function parseRollout(text) {
     const role = row.payload.role
     if (role !== 'user' && role !== 'assistant') continue
     const content = extractParts(row.payload.content)
-    if (!content) continue
+    if (!content || (role === 'user' && isInjectedMessage(content))) continue
     step++
     messages.push({
       role: role === 'user' ? '用户' : 'AI',
@@ -177,4 +220,4 @@ async function readSelected(root, location, ids) {
   return sessions
 }
 
-module.exports = { catalog, parseRollout, readSelected }
+module.exports = { catalog, parseRollout, readSelected, isInjectedMessage, normalizeCwd }

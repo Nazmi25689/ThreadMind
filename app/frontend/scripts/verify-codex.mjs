@@ -19,9 +19,11 @@ fs.writeFileSync(
 )
 
 const rows = [
-  { type: 'session_meta', payload: { id, cwd: 'D:\\Projects\\Demo', timestamp: '2026-12-19T19:50:00Z' } },
+  { type: 'session_meta', payload: { id, cwd: 'D:\\Projects\\Demo', timestamp: '2026-12-19T19:50:00Z', base_instructions: 'x'.repeat(32768) } },
   { type: 'response_item', timestamp: '2026-12-19T19:51:00Z', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'SYSTEM_HIDDEN' }] } },
-  { type: 'response_item', timestamp: '2026-12-19T19:52:00Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '请帮我把接口改成离线优先' }] } },
+  { type: 'response_item', timestamp: '2026-12-19T19:51:30Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md instructions for D:\\Projects\\Demo\n<INSTRUCTIONS>\nINJECTED_HIDDEN\n</INSTRUCTIONS>' }] } },
+  { type: 'response_item', timestamp: '2026-12-19T19:51:45Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>\n<cwd>D:\\Projects\\Demo</cwd>\n</environment_context>' }] } },
+  { type: 'response_item', timestamp: '2026-12-19T19:52:00Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '请帮我把接口改成离线优先，并把 AGENTS.md 改成项目级规则' }] } },
   { type: 'response_item', timestamp: '2026-12-19T19:53:00Z', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好的，已改为本地 SQLite。' }] } },
 ]
 const rolloutFile = path.join(sessDir, `rollout-2026-12-19-${id}.jsonl`)
@@ -35,7 +37,11 @@ try {
 
   const sessions = await readSelected(tmpDir, 'D:/Projects/Demo', [id])
   assert.equal(sessions[0].messages.length, 2)
-  assert.ok(!JSON.stringify(sessions).includes('SYSTEM_HIDDEN'))
+  const serialized = JSON.stringify(sessions)
+  assert.ok(!serialized.includes('SYSTEM_HIDDEN'))
+  assert.ok(!serialized.includes('INJECTED_HIDDEN'))
+  assert.ok(!serialized.includes('<environment_context>'))
+  assert.ok(serialized.includes('AGENTS.md 改成项目级规则'))
 
   const p = blankProject('Demo', 'p1')
   assert.equal(inspectSession(p, sessions[0], 'codex').kind, '新增')

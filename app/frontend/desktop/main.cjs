@@ -96,6 +96,19 @@ async function start(){
     if(action==='test') return mcpInstaller.testMcpServer(mcpOpts)
     return {ok:false,error:'不支持的 MCP 操作'}
   })
+  ipcMain.handle('tm:projectRule',(e,action,payload={})=>{
+    if(!trusted(e)) throw Error('非法来源')
+    const ruleOpts={
+      projectName:payload?.projectName||'',
+      projectId:payload?.projectId||'',
+      homeDir:app.getPath(testing?'userData':'home'),
+    }
+    const workspacePath=payload?.workspacePath||''
+    if(action==='status') return mcpInstaller.inspectProjectRule(workspacePath,ruleOpts)
+    if(action==='sync') return mcpInstaller.syncProjectRule(workspacePath,ruleOpts)
+    if(action==='remove') return mcpInstaller.removeProjectRule(workspacePath,ruleOpts)
+    return {ok:false,error:'不支持的项目规则操作'}
+  })
   let lastFp = store.fingerprint()
   ipcMain.handle('tm:checkSync',e=>{
     if(!trusted(e)) throw Error('非法来源')

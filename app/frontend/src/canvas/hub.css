@@ -904,6 +904,88 @@
   margin: 0;
 }
 
+/* Project-level AGENTS.md auto-rule strip */
+#tm-shop .project-rule-strip {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid #dfdace;
+  background: #f7f4ec;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+#tm-shop .project-rule-strip.is-ok {
+  border-color: #b8dac6;
+  background: #eff8f2;
+}
+#tm-shop .project-rule-strip.is-warn {
+  border-color: #ebd0ab;
+  background: #fdf4e8;
+}
+#tm-shop .project-rule-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84em;
+  color: #344039;
+  line-height: 1.4;
+}
+#tm-shop .project-rule-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#tm-shop .project-rule-actions button {
+  padding: 4px 10px;
+  font-size: 0.8em;
+  border-radius: 999px;
+}
+
+/* Clickable pending review pill & inbox quick actions */
+#tm-shop button.stat-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #e0dcd0;
+  background: #f6f3ec;
+  color: #4a534d;
+  font-size: 0.86em;
+  cursor: pointer;
+}
+#tm-shop button.stat-pill-btn.has-pending {
+  border-color: #e4b67b;
+  background: #fdf3e4;
+  color: #9c5610;
+  font-weight: 700;
+}
+#tm-shop .inbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+#tm-shop .inbox-row .entry {
+  flex: 1 1 280px;
+  margin: 0;
+}
+#tm-shop .inbox-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#tm-shop .inbox-row-actions button {
+  padding: 4px 10px;
+  font-size: 0.82em;
+  border-radius: 999px;
+}
+
 /* Responsive collapse to top strip on narrow screens */
 @media (max-width: 760px) {
   #tm-shop .tm-layout {

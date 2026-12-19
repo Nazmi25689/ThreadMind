@@ -1,4 +1,5 @@
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
+import { classifyCards } from './memory.js'
 
 const esc = (s) =>
   String(s ?? '')
@@ -45,7 +46,9 @@ export function renderRail({ railAgentsEl, project, view }) {
 export function renderOverviewScreen({ project, desktop }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
-  const lockedCount = allCards.filter((c) => c.locked).length + (project.limits || []).length
+  const buckets = classifyCards(project.cards || {})
+  const lockedCount = buckets.redlines.length + (project.limits || []).length
+  const pendingCount = buckets.pending.length + buckets.review.length
   const totalChats = (project.chats || []).length
 
   const cardsHtml = agents.length
@@ -88,6 +91,7 @@ export function renderOverviewScreen({ project, desktop }) {
             <span class="stat-pill">已连接 <b>${agents.length}</b> 个 Agent</span>
             <span class="stat-pill"><b>${lockedCount}</b> 条锁定红线</span>
             <span class="stat-pill"><b>${totalChats}</b> 段同步对话</span>
+            <button type="button" class="stat-pill stat-pill-btn ${pendingCount ? 'has-pending' : ''}" data-a="inbox"><b>${pendingCount}</b> 条待确认</button>
           </div>
         </div>
         <div class="module-actions">
@@ -111,7 +115,7 @@ export function renderOverviewScreen({ project, desktop }) {
   `
 }
 
-export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop }) {
+export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop, projectRuleStatus }) {
   const agents = ensureProjectAgents(project)
   const a = agents[agentId]
   if (!a) {
@@ -146,6 +150,31 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
             <button type="button" class="outline" data-a="copyAgentPath:${esc(agentId)}">复制路径</button>
             ${desktop?.openFolder ? `<button type="button" class="outline" data-a="openAgentFolder:${esc(agentId)}">打开目录</button>` : ''}
           </div>
+          ${
+            desktop && a.workspacePath
+              ? `<div class="project-rule-strip ${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'is-ok' : projectRuleStatus?.installed ? 'is-warn' : ''}">
+                  <span class="project-rule-label">
+                    <i class="hub-dot dot-${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'green' : projectRuleStatus?.installed ? 'amber' : 'gray'}"></i>
+                    ${
+                      projectRuleStatus?.installed && projectRuleStatus?.upToDate
+                        ? '已自动配置项目级规则（AGENTS.md）· 换对话自动读思绪'
+                        : projectRuleStatus?.installed
+                          ? '项目规则待更新（AGENTS.md）'
+                          : '未写入项目级规则（AGENTS.md）'
+                    }
+                  </span>
+                  <div class="project-rule-actions">
+                    ${
+                      projectRuleStatus?.installed && projectRuleStatus?.upToDate
+                        ? `<button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
+                        : projectRuleStatus?.installed
+                          ? `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">更新规则</button><button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
+                          : `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">写入项目规则</button>`
+                    }
+                  </div>
+                </div>`
+              : ''
+          }
         </section>
 
         <section class="module-card">

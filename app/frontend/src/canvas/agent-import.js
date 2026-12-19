@@ -1,3 +1,5 @@
+import { classifyCards, isEnvInjectionText } from './memory.js'
+
 export const AGENT_STATUSES = {
   active: { label: '主力使用中', dot: 'green', desc: '当前高频推进开发' },
   handoff: { label: '交接中 / 待核对', dot: 'amber', desc: '额度紧张或有新进展待确认' },
@@ -50,15 +52,18 @@ export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider =
     p[mapKey] ??= {}
     p[mapKey][session.id] = { chat: k }
     if (plan.chat === undefined) {
+      if (!Array.isArray(p.topics) || !p.topics.length) p.topics = ['未分类']
       let c = p.topics.indexOf(label)
       if (c < 0) c = p.topics.push(label) - 1
-      const first = Math.max(0, session.messages.findIndex((m) => m.role === '用户'))
+      const firstReal = session.messages.findIndex((m) => m.role === '用户' && !isEnvInjectionText(m.content))
+      const firstAny = session.messages.findIndex((m) => m.role === '用户')
+      const first = firstReal >= 0 ? firstReal : Math.max(0, firstAny)
       p.cards['n' + uuid()] = {
         c,
         type: '会话',
         title,
-        summary: lines[Math.max(0, first)].slice(0, 180),
-        refs: [[k, Math.max(0, first)]],
+        summary: (lines[first] || '').slice(0, 180),
+        refs: [[k, first]],
         origin: provider,
       }
     }
@@ -124,23 +129,16 @@ export function getPendingRange(p, k) {
 
 export function buildHandoffMarkdown(p) {
   const agents = Object.entries(ensureProjectAgents(p))
-  const cards = Object.values(p.cards || {})
   const topics = Array.isArray(p.topics) ? p.topics : []
-  const isRedline = (c) => c.locked || c.type === '约束'
-  const isRejected = (c) => c.state === '已否决' || c.state === '暂缓'
-  const isPending = (c) => c.state === '待核对' || c.state === '待确认'
-
-  const redlines = cards.filter(isRedline)
-  const consensus = cards.filter((c) => !isRedline(c) && !isRejected(c) && !isPending(c))
-  const rejected = cards.filter((c) => !isRedline(c) && isRejected(c))
-  const pending = cards.filter((c) => !isRedline(c) && isPending(c))
+  const buckets = classifyCards(p.cards || {})
   const handoffs = Array.isArray(p.handoffs) ? p.handoffs.slice(-5).reverse() : []
   const topicOf = (c) => (topics[c.c] ? `${topics[c.c]}·` : '')
+  const evidenceTag = (c) => (!Array.isArray(c.refs) || !c.refs.length ? ' [依据待补]' : '')
 
   return [
     `# 思绪（ThreadMind）无缝接手包 · ${p.name}`,
     '',
-    '## 1. 已连接的 Agent 状态',
+    '## 1. Agent 停点与最近变更',
     ...(agents.length
       ? agents.map(([k, a]) => {
           const out = [`- **${a.name || k}** [${AGENT_STATUSES[a.status]?.label || '待命'}]${a.stage ? ` · 阶段：${a.stage}` : ''} · 目录：\`${a.workspacePath || '未记录'}\` · 当前：${a.currentTask || '暂无'}`]
@@ -149,32 +147,36 @@ export function buildHandoffMarkdown(p) {
           return out.join('\n')
         })
       : ['- 暂无已登记的 Agent']),
-    '',
-    '## 2. 最近接力变更记录（在上一棒基础上的具体修改）',
     ...(handoffs.length
-      ? handoffs.map((h) => {
+      ? ['', '### 最近接力变更记录', ...handoffs.map((h) => {
           const out = [`- **${h.agentName || h.agent}**${h.stage ? ` · ${h.stage}` : ''}：${h.currentTask || ''}`]
           if (Array.isArray(h.changedFiles) && h.changedFiles.length) out.push(`  - 改动文件：${h.changedFiles.join('；')}`)
           if (Array.isArray(h.pitfalls) && h.pitfalls.length) out.push(`  - 踩坑与解法：${h.pitfalls.join('；')}`)
           if (Array.isArray(h.verified) && h.verified.length) out.push(`  - 已验证：${h.verified.join('；')}`)
           if (Array.isArray(h.nextSteps) && h.nextSteps.length) out.push(`  - 下一步：${h.nextSteps.join('；')}`)
           return out.join('\n')
-        })
-      : ['- 暂无多棒次变更记录']),
+        })]
+      : []),
     '',
-    '## 3. 锁定红线与硬约束（绝对不可违背）',
+    '## 2. 锁定红线（明确锁定且有效）',
     ...(p.limits || []).map((l) => `- [红线] ${l}`),
-    ...redlines.map((c) => `- [${c.locked ? '锁定·' : ''}${c.type}] **${c.title}**：${c.summary}`),
-    ...(!redlines.length && !(p.limits || []).length ? ['- 暂无'] : []),
+    ...buckets.redlines.map(({ card: c, state }) => `- [锁定·${state}·${c.type}] **${c.title}**：${c.summary}${evidenceTag(c)}`),
+    ...(!buckets.redlines.length && !(p.limits || []).length ? ['- 暂无'] : []),
     '',
-    '## 4. 现行共识与核心决定',
-    ...(consensus.length ? consensus.map((c) => `- [${topicOf(c)}${c.type}] **${c.title}**：${c.summary}`) : ['- 暂无']),
+    '## 3. 已确认决定（现行共识）',
+    ...(buckets.consensus.length
+      ? buckets.consensus.map(({ card: c, state }) => `- [${topicOf(c)}${state}·${c.type}] **${c.title}**：${c.summary}${evidenceTag(c)}`)
+      : ['- 暂无']),
     '',
-    '## 5. 已否决 / 暂缓（避免重复踩坑）',
-    ...(rejected.length ? rejected.map((c) => `- [${c.state}] **${c.title}**：${c.summary}`) : ['- 暂无']),
+    '## 4. 待确认 / 待人工复核',
+    ...buckets.pending.map(({ card: c, state }) => `- [${state}${c.locked ? '·锁定冲突' : ''}] **${c.title}**：${c.summary}${evidenceTag(c)}`),
+    ...buckets.review.map(({ card: c }) => `- [旧卡待复核${c.locked ? '·已锁定' : ''}] **${c.title}**：${c.summary}${evidenceTag(c)}`),
+    ...(!buckets.pending.length && !buckets.review.length ? ['- 暂无'] : []),
     '',
-    '## 6. 待人工核对',
-    ...(pending.length ? pending.map((c) => `- [${c.state}] **${c.title}**：${c.summary}`) : ['- 暂无']),
+    '## 5. 历史（已否决 / 暂缓 / 已替代）',
+    ...(buckets.history.length
+      ? buckets.history.map(({ card: c, state }) => `- [${c.locked ? '锁定·' : ''}${state}] **${c.title}**：${c.summary}`)
+      : ['- 暂无']),
   ].join('\n')
 }
 

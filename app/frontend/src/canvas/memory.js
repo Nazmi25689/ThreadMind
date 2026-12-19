@@ -1,4 +1,56 @@
 export const states=['待确认','探索中','已确认','执行中','已完成','暂缓','已否决','已替代']
+
+export function normalizeCardState(state) {
+  const s = typeof state === 'string' ? state.trim() : ''
+  if (s === '待核对') return '待确认'
+  return states.includes(s) ? s : ''
+}
+
+export function isEnvInjectionText(text) {
+  const s = String(text || '').trim()
+  if (!s) return false
+  if (/^(?:用户|AI|assistant|user)\s*[：:]\s*/i.test(s)) {
+    const inner = s.replace(/^(?:用户|AI|assistant|user)\s*[：:]\s*/i, '').trim()
+    if (inner !== s) return isEnvInjectionText(inner)
+  }
+  if (/^#\s*AGENTS\.md instructions\b/i.test(s)) return true
+  if (/<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>/i.test(s)) return true
+  if (/^<(?:environment_context|permissions instructions|collaboration_mode|skills_instructions|turn_aborted|app-context|user_instructions)[\s>]/i.test(s)) return true
+  return false
+}
+
+export function isSourceOnlyCard(card) {
+  if (!card || typeof card !== 'object') return false
+  if (card.type === '会话') return true
+  if (isEnvInjectionText(card.title) || isEnvInjectionText(card.summary)) return true
+  return false
+}
+
+export function classifyCard(card) {
+  if (isSourceOnlyCard(card)) return 'source'
+  const norm = normalizeCardState(card?.state)
+  if (norm === '已否决' || norm === '暂缓' || norm === '已替代') return 'history'
+  if (norm === '待确认' || norm === '探索中') return 'pending'
+  if (norm === '已确认' || norm === '执行中' || norm === '已完成') {
+    return card?.locked === true ? 'redline' : 'consensus'
+  }
+  return 'review'
+}
+
+export function classifyCards(cardsObj) {
+  const out = { redlines: [], consensus: [], pending: [], review: [], history: [], source: [] }
+  for (const [id, card] of Object.entries(cardsObj || {})) {
+    const bucket = classifyCard(card)
+    const entry = { id, card, state: normalizeCardState(card?.state), bucket }
+    if (bucket === 'redline') out.redlines.push(entry)
+    else if (bucket === 'consensus') out.consensus.push(entry)
+    else if (bucket === 'pending') out.pending.push(entry)
+    else if (bucket === 'history') out.history.push(entry)
+    else if (bucket === 'source') out.source.push(entry)
+    else out.review.push(entry)
+  }
+  return out
+}
 const key=s=>s.trim()
 const signature=lines=>JSON.stringify([...new Set(lines.map(key))].sort())
 const grams=text=>{
@@ -33,7 +85,7 @@ export function candidates(project,rows,items){
     const best=matches[0], card=best && project.cards[best.id]
     item.auto=!!(best?.exact && !matches[1]?.exact && !card.locked &&
       card.title===item.title && card.type===item.type && card.summary===item.summary &&
-      (!card.state || card.state==='待确认'))
+      (!card.state || normalizeCardState(card.state)==='待确认'))
   }
 }
 

@@ -1,6 +1,6 @@
 import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
 import { conversations } from './conversations.js'
-import { candidates, addIdeas, states, sensitiveLines } from './memory.js'
+import { candidates, addIdeas, states, sensitiveLines, normalizeCardState, classifyCards } from './memory.js'
 import {unassigned,cleanName,topicKey,topicIndex,prepareTopics,resolveTopics} from './topics.js'
 import { changes } from './changes.js'
 import competition from './yancheng.json'
@@ -1484,7 +1484,7 @@ function menu() {
       ) +
       btn('redo', '重做', 'outline', future.length ? '' : 'disabled') +
       '</div>' +
-      btn('inbox','待核对 · '+Object.values(cards()).filter(c=>c.state==='待确认'&&!c.locked).length,'entry')+
+      btn('inbox','待核对 · '+(()=>{const b=classifyCards(cards());return b.pending.length+b.review.length})(),'entry')+
       btn('versions','项目版本与恢复','entry')+
       '<h4>当前项目管理</h4>' +
       btn('topics','管理当前主题','entry') +
@@ -1726,11 +1726,22 @@ function exportNotes(){
   downloadText(text.join('\n'),'.md','text/markdown;charset=utf-8')
 }
 function reviewInbox(){
-  const entries=Object.entries(cards()).filter(([,c])=>c.state==='待确认'&&!c.locked)
-  modal('inbox','待核对 · '+entries.length,
-    '<p class="dim">点击想法回到画布，查看依据后选择状态。已锁定的卡片不会出现在这里。</p>'+
-    (entries.map(([id,c])=>btn('hit:'+id+':0',esc(topics[c.c]+' · '+c.title)+
-      '<span class="dim"> · '+c.refs.length+' 段出处</span>','entry')).join('')||'<p>没有待核对的想法。</p>'))
+  const b=classifyCards(cards())
+  const items=[...b.pending,...b.review]
+  const renderRow=({id,card:c,state,bucket})=>{
+    const tag=bucket==='review'?'旧卡待复核':(state||'待确认')
+    const originLabel=c.origin?` · ${esc(c.origin)}`:''
+    const refText=Array.isArray(c.refs)&&c.refs.length?`${c.refs.length} 段出处`:'依据待补'
+    const lockTag=c.locked?' · 已锁定冲突':''
+    const quick=(!c.locked)
+      ? `<div class="inbox-row-actions">${btn('quickState:'+id+':已确认','确认','green')}${btn('quickState:'+id+':已否决','驳回','outline')}</div>`
+      : '<div class="inbox-row-actions"><span class="dim">请先解锁</span></div>'
+    return `<div class="inbox-row">${btn('hit:'+id+':0',esc((topics[c.c]||'未分类')+' · '+c.title)+
+      `<span class="dim"> · [${esc(tag)}${lockTag}]${originLabel} · ${refText}</span>`,'entry')}${quick}</div>`
+  }
+  modal('inbox','待确认 / 待核对 · '+items.length,
+    '<p class="dim">统一展示「待确认 / 待核对 / 探索中」及无状态旧卡（已隐藏会话入口与环境注入）。可一键确认/驳回，或点击标题回画布核对原话与出处。</p>'+
+    (items.map(renderRow).join('')||'<p>没有待确认的想法。</p>'))
 }
 function checkProject(raw){
   const {format,project:p} = JSON.parse(raw)
@@ -1746,7 +1757,8 @@ function checkProject(raw){
         !Number.isInteger(c.c) || !p.topics[c.c] || !strings([c.title,c.summary,c.type]) ||
         !Array.isArray(c.refs) || !c.refs.every(([k,i])=>Number.isInteger(k)&&Number.isInteger(i)&&i>=0&&typeof p.chats[k]?.[i+1]==='string'))
       throw Error('想法或原话引用无效')
-    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),origin:['api','antigravity'].includes(c.origin)?c.origin:'import',locked:c.locked===true,state:states.includes(c.state)?c.state:undefined}
+    const normState = normalizeCardState(c.state) || undefined
+    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),origin:['api','antigravity','codex'].includes(c.origin)?c.origin:'import',locked:c.locked===true,state:normState}
   }
   const valid = id=>Object.hasOwn(cards,id) || isTopic(id,p.topics)
   if (!p.edges.every(e=>strings(e)&&e.length===3&&valid(e[0])&&valid(e[1]))) throw Error('关系引用无效')
@@ -2270,6 +2282,37 @@ let cachedMcpInfo = null
 let cachedMcpStatus = null
 let cachedMcpTest = null
 let mcpBusy = false
+let projectRuleStatus = null
+let projectRuleFor = ''
+
+async function refreshProjectRule(agentId) {
+  if (!desktop?.projectRule || !agentId) {
+    projectRuleStatus = null
+    projectRuleFor = ''
+    return
+  }
+  const p = project()
+  const a = ensureProjectAgents(p)[agentId]
+  if (!a || !a.workspacePath) {
+    projectRuleStatus = null
+    projectRuleFor = agentId
+    if (v.screen === 'agent' && v.agentId === agentId) draw()
+    return
+  }
+  try {
+    const res = await desktop.projectRule('status', {
+      workspacePath: a.workspacePath,
+      projectName: p.name,
+      projectId: p.id || '',
+    })
+    if (v.screen === 'agent' && v.agentId === agentId) {
+      projectRuleStatus = res
+      projectRuleFor = agentId
+      draw()
+    }
+  } catch {}
+}
+
 function renderHub() {
   const hub = $('#tm-hub')
   if (!hub) return
@@ -2279,6 +2322,7 @@ function renderHub() {
       agentId: v.agentId,
       agentTab: v.agentTab || 'overview',
       desktop,
+      projectRuleStatus: projectRuleFor === v.agentId ? projectRuleStatus : null,
     })
   } else if (v.screen === 'mcp') {
     hub.innerHTML = renderMcpScreen({
@@ -2623,14 +2667,31 @@ function act(action) {
         project().pos = {}
         v = { ...v, x: 0, y: 0 }
       })
+    case 'quickState': {
+      const targetId = b, nextState = i
+      const card = cards()[targetId]
+      if (!card || !states.includes(nextState)) return
+      if (card.locked) return notify('该卡片已锁定，请先回画布解锁')
+      commit(`标记为${nextState}`, () => {
+        card.state = nextState
+      })
+      notify(`已标记「${card.title}」为 ${nextState}（可撤销）`)
+      return reviewInbox()
+    }
     case 'decision': {
       const card=cards()[v.id]
+      const currentState=normalizeCardState(card.state)||states[0]
+      const refList=refs(v.id)
+      const originInfo=[card.origin?`来源：${esc(card.origin)}`:'',card.sourceSession?`会话：${esc(card.sourceSession)}`:'',Number.isInteger(card.sourceLine)?`消息 #${card.sourceLine}`:''].filter(Boolean).join(' · ')
       return modal('decision','核对想法与出处',
         '<h4>'+esc(card.title)+'</h4>'+
-        field('状态',pick('decision',states.map(s=>[s,s]),card.state||states[0]))+
+        (originInfo?`<p class="dim">${originInfo}</p>`:'')+
+        field('状态',pick('decision',states.map(s=>[s,s]),currentState))+
         '<label class="rule-check"><input type="checkbox" id="tm-locked" '+(card.locked?'checked':'')+'>锁定内容与出处</label>'+
         '<p class="dim">取消勾选错误的出处，原始对话仍会保留。已锁定时请先单独解锁。</p>'+
-        refs(v.id).map(([name,text],j)=>'<label class="block"><input class="keep-ref" type="checkbox" checked '+(card.locked?'disabled':'')+'> '+esc(name)+' · '+esc(text)+'</label>').join('')+
+        (refList.length
+          ? refList.map(([name,text],j)=>'<label class="block"><input class="keep-ref" type="checkbox" checked '+(card.locked?'disabled':'')+'> '+esc(name)+' · '+esc(text)+'</label>').join('')
+          : '<p class="dim">当前暂无原话出处（依据待补）。</p>')+
         end('saveDecision','保存核对结果'))
     }
     case 'saveDecision': {
@@ -2641,7 +2702,7 @@ function act(action) {
         if(!card.locked){
           card.state=$('#tm-decision').value
           const keep=dlg.querySelectorAll('.keep-ref')
-          card.refs=card.refs.filter((_,i)=>keep[i].checked)
+          if(keep.length) card.refs=card.refs.filter((_,i)=>keep[i].checked)
           v.idx=0
         }
         card.locked=locked
@@ -2687,9 +2748,14 @@ function act(action) {
       return notify('已复制接手口令')
     }
     case 'pickAgent':
-      return go({ screen: 'agent', agentId: b, agentTab: 'overview' }, false)
+      projectRuleStatus = null
+      projectRuleFor = b
+      go({ screen: 'agent', agentId: b, agentTab: 'overview' }, false)
+      return refreshProjectRule(b)
     case 'agentTab':
-      return go({ screen: 'agent', agentTab: b }, false)
+      go({ screen: 'agent', agentTab: b }, false)
+      if (b === 'overview' && v.agentId) refreshProjectRule(v.agentId)
+      return
     case 'jumpCard':
       return go({ screen: 'canvas', id: b, topic: -1, detail: '', picked: [b] })
     case 'setAgentStatus':
@@ -2711,19 +2777,89 @@ function act(action) {
       if (!val || !desktop?.openFolder) return notify('请先填写有效目录')
       return desktop.openFolder(val).then((r) => notify(r?.ok ? '已打开目录' : '目录不存在或无法打开'))
     }
-    case 'saveAgentDetail':
-      return commit('更新 Agent 状态与位置', () => {
+    case 'saveAgentDetail': {
+      const nextPath = $('#agent-path-input')?.value.trim() || ''
+      const nextTask = $('#agent-task-input')?.value.trim() || ''
+      const pRef = project()
+      const shouldAutoRule = pRef.agents?.[b]?.autoRule !== false
+      commit('更新 Agent 状态与位置', () => {
         const p = project()
         p.agents = { ...ensureProjectAgents(p) }
         if (p.agents[b]) {
           p.agents[b] = {
             ...p.agents[b],
-            workspacePath: $('#agent-path-input')?.value.trim() || '',
-            currentTask: $('#agent-task-input')?.value.trim() || '',
+            workspacePath: nextPath,
+            currentTask: nextTask,
             updatedAt: new Date().toISOString(),
           }
         }
       })
+      if (desktop?.projectRule && nextPath && shouldAutoRule) {
+        const pNow = project()
+        return desktop.projectRule('sync', {
+          workspacePath: nextPath,
+          projectName: pNow.name,
+          projectId: pNow.id || '',
+        }).then((res) => {
+          projectRuleStatus = res?.status || null
+          projectRuleFor = b
+          draw()
+          notify(res?.ok ? '已保存，并自动同步项目级 AGENTS.md' : `已保存，但规则未写入：${res?.error || '目录不可用'}`)
+        })
+      }
+      return refreshProjectRule(b)
+    }
+    case 'syncProjectRule': {
+      const pNow = project()
+      const aNow = ensureProjectAgents(pNow)[b]
+      const targetPath = ($('#agent-path-input')?.value.trim()) || aNow?.workspacePath || ''
+      if (!desktop?.projectRule) return notify('桌面版才支持自动写入项目规则')
+      if (!targetPath) return notify('请先填写有效的本地项目路径')
+      return desktop.projectRule('sync', {
+        workspacePath: targetPath,
+        projectName: pNow.name,
+        projectId: pNow.id || '',
+      }).then((res) => {
+        if (res?.ok && pNow.agents?.[b]) {
+          commit('开启项目级接力规则', () => {
+            const p = project()
+            p.agents = { ...ensureProjectAgents(p) }
+            if (p.agents[b]) {
+              p.agents[b] = { ...p.agents[b], workspacePath: targetPath, autoRule: true, updatedAt: new Date().toISOString() }
+            }
+          })
+        }
+        projectRuleStatus = res?.status || null
+        projectRuleFor = b
+        draw()
+        notify(res?.ok ? (res.message || '已写入项目级 AGENTS.md') : (res?.error || '写入失败'))
+      })
+    }
+    case 'removeProjectRule': {
+      const pNow = project()
+      const aNow = ensureProjectAgents(pNow)[b]
+      const targetPath = ($('#agent-path-input')?.value.trim()) || aNow?.workspacePath || ''
+      if (!desktop?.projectRule || !targetPath) return notify('未找到项目路径')
+      return desktop.projectRule('remove', {
+        workspacePath: targetPath,
+        projectName: pNow.name,
+        projectId: pNow.id || '',
+      }).then((res) => {
+        if (res?.ok && pNow.agents?.[b]) {
+          commit('关闭项目级接力规则', () => {
+            const p = project()
+            p.agents = { ...ensureProjectAgents(p) }
+            if (p.agents[b]) {
+              p.agents[b] = { ...p.agents[b], autoRule: false, updatedAt: new Date().toISOString() }
+            }
+          })
+        }
+        projectRuleStatus = res?.status || null
+        projectRuleFor = b
+        draw()
+        notify(res?.ok ? (res.message || '已移除项目级规则') : (res?.error || '移除失败'))
+      })
+    }
     case 'removeAgent':
       return commit('移除 Agent 连接', () => {
         const p = project()
@@ -2737,27 +2873,47 @@ function act(action) {
         field('状态颜色', pick('new-agent-status', Object.entries(AGENT_STATUSES).map(([k, info]) => [k, info.label]), 'active')) +
         field('本地项目路径', '<input id="new-agent-path" placeholder="例如：D:/Projects/my-app">') +
         field('当前在做什么', '<input id="new-agent-task" placeholder="例如：负责前端页面开发">') +
+        '<label class="rule-check"><input type="checkbox" id="new-agent-autorule" checked> 自动写入项目级接力规则（AGENTS.md，仅对当前目录生效，换对话自动读思绪）</label>' +
         end('saveNewAgent', '确认连接'))
     case 'saveNewAgent': {
       const name = $('#new-agent-name')?.value.trim()
       if (!name) return notify('请填写 Agent 名称')
+      const workspacePath = $('#new-agent-path')?.value.trim() || ''
+      const currentTask = $('#new-agent-task')?.value.trim() || '已连接共享仓库'
+      const statusVal = $('#tm-new-agent-status')?.value || 'active'
+      const autoRule = $('#new-agent-autorule') ? $('#new-agent-autorule').checked : true
       const key = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'agent-' + Date.now()
-      return commit('连接新 Agent', () => {
+      commit('连接新 Agent', () => {
         const p = project()
         p.agents = { ...ensureProjectAgents(p) }
         p.agents[key] = {
           id: key,
           name,
           platform: key,
-          status: $('#tm-new-agent-status')?.value || 'active',
-          workspacePath: $('#new-agent-path')?.value.trim() || '',
-          currentTask: $('#new-agent-task')?.value.trim() || '已连接共享仓库',
+          status: statusVal,
+          workspacePath,
+          currentTask,
+          autoRule,
           completed: [],
           nextSteps: [],
           updatedAt: new Date().toISOString(),
         }
         v = { ...v, screen: 'agent', agentId: key, agentTab: 'overview' }
       })
+      if (desktop?.projectRule && workspacePath && autoRule) {
+        const pNow = project()
+        return desktop.projectRule('sync', {
+          workspacePath,
+          projectName: pNow.name,
+          projectId: pNow.id || '',
+        }).then((res) => {
+          projectRuleStatus = res?.status || null
+          projectRuleFor = key
+          draw()
+          notify(res?.ok ? '已连接 Agent，并自动写入项目级 AGENTS.md' : `已连接 Agent，但规则未写入：${res?.error || '目录不可用'}`)
+        })
+      }
+      return refreshProjectRule(key)
     }
     case 'copyHandoff': {
       const text = buildHandoffMarkdown(project())

@@ -46,17 +46,134 @@ function writeWorkspace(db, state, newSources = []) {
   }
 }
 
-function findProject(state, query) {
+// Canonical classification rules (mirrored in src/canvas/memory.js; kept inline so
+// standalone %APPDATA%/ThreadMind/mcp-server.mjs has zero relative imports).
+export const VALID_STATES = ['待确认', '探索中', '已确认', '执行中', '已完成', '暂缓', '已否决', '已替代']
+
+export function normalizeCardState(state) {
+  const s = typeof state === 'string' ? state.trim() : ''
+  if (s === '待核对') return '待确认'
+  return VALID_STATES.includes(s) ? s : ''
+}
+
+export function isEnvInjectionText(text) {
+  const s = String(text || '').trim()
+  if (!s) return false
+  if (/^(?:用户|AI|assistant|user)\s*[：:]\s*/i.test(s)) {
+    const inner = s.replace(/^(?:用户|AI|assistant|user)\s*[：:]\s*/i, '').trim()
+    if (inner !== s) return isEnvInjectionText(inner)
+  }
+  if (/^#\s*AGENTS\.md instructions\b/i.test(s)) return true
+  if (/<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>/i.test(s)) return true
+  if (/^<(?:environment_context|permissions instructions|collaboration_mode|skills_instructions|turn_aborted|app-context|user_instructions)[\s>]/i.test(s)) return true
+  return false
+}
+
+export function isSourceOnlyCard(card) {
+  if (!card || typeof card !== 'object') return false
+  if (card.type === '会话') return true
+  if (isEnvInjectionText(card.title) || isEnvInjectionText(card.summary)) return true
+  return false
+}
+
+export function classifyCard(card) {
+  if (isSourceOnlyCard(card)) return 'source'
+  const norm = normalizeCardState(card?.state)
+  if (norm === '已否决' || norm === '暂缓' || norm === '已替代') return 'history'
+  if (norm === '待确认' || norm === '探索中') return 'pending'
+  if (norm === '已确认' || norm === '执行中' || norm === '已完成') {
+    return card?.locked === true ? 'redline' : 'consensus'
+  }
+  return 'review'
+}
+
+export function classifyCards(cardsObj) {
+  const out = { redlines: [], consensus: [], pending: [], review: [], history: [], source: [] }
+  for (const [id, card] of Object.entries(cardsObj || {})) {
+    const bucket = classifyCard(card)
+    const entry = { id, card, state: normalizeCardState(card?.state), bucket }
+    if (bucket === 'redline') out.redlines.push(entry)
+    else if (bucket === 'consensus') out.consensus.push(entry)
+    else if (bucket === 'pending') out.pending.push(entry)
+    else if (bucket === 'history') out.history.push(entry)
+    else if (bucket === 'source') out.source.push(entry)
+    else out.review.push(entry)
+  }
+  return out
+}
+
+function projectWorkspaces(p) {
+  const set = new Set()
+  for (const a of Object.values(p?.agents || {})) {
+    if (a?.workspacePath && String(a.workspacePath).trim()) set.add(String(a.workspacePath).trim())
+  }
+  if (p?.agWorkspace && String(p.agWorkspace).trim()) set.add(String(p.agWorkspace).trim())
+  return [...set]
+}
+
+function projectCandidateList(projects) {
+  return projects.map((p) => ({
+    id: p.id || '',
+    name: p.name,
+    workspaces: projectWorkspaces(p),
+  }))
+}
+
+function resolveProject(state, query, { strict = false } = {}) {
   const projects = state?.data?.projects || []
-  if (!projects.length) return null
-  if (!query) return projects[state.v?.p ?? 0] || projects[0]
-  const q = String(query).trim().toLowerCase()
-  return (
-    projects.find((p) => p.id === query) ||
-    projects.find((p) => p.name.toLowerCase() === q) ||
-    projects.find((p) => p.name.toLowerCase().includes(q)) ||
-    null
-  )
+  if (!projects.length) return { ok: false, error: '当前仓库暂无项目。', candidates: [] }
+  const raw = String(query ?? '').trim()
+  const candidates = projectCandidateList(projects)
+
+  if (!raw) {
+    if (strict) {
+      return {
+        ok: false,
+        error: `写操作必须明确指定项目 ID 或唯一精确名称（拒绝默认写入激活项目）。候选项目：${JSON.stringify(candidates)}`,
+        candidates,
+      }
+    }
+    return { ok: true, project: projects[state.v?.p ?? 0] || projects[0] }
+  }
+
+  const byId = projects.filter((p) => p.id && p.id === raw)
+  if (byId.length === 1) return { ok: true, project: byId[0] }
+  if (byId.length > 1) {
+    return {
+      ok: false,
+      error: `存在多个相同 ID 的项目「${raw}」，请先在思绪中整理项目。候选：${JSON.stringify(projectCandidateList(byId))}`,
+      candidates: projectCandidateList(byId),
+    }
+  }
+
+  const q = raw.toLowerCase()
+  const exactName = projects.filter((p) => String(p.name || '').trim().toLowerCase() === q)
+  if (exactName.length === 1) return { ok: true, project: exactName[0] }
+  if (exactName.length > 1) {
+    return {
+      ok: false,
+      error: `存在多个同名项目「${raw}」，拒绝${strict ? '写入' : '猜测'}，请改传稳定项目 ID。候选：${JSON.stringify(projectCandidateList(exactName))}`,
+      candidates: projectCandidateList(exactName),
+    }
+  }
+
+  const fuzzy = projects.filter((p) => String(p.name || '').toLowerCase().includes(q))
+  if (!strict && fuzzy.length === 1) return { ok: true, project: fuzzy[0] }
+  if (fuzzy.length > 0) {
+    return {
+      ok: false,
+      error: strict
+        ? `未找到与「${raw}」精确匹配的项目，拒绝模糊写入。候选项目：${JSON.stringify(projectCandidateList(fuzzy))}`
+        : `关键词「${raw}」命中多个项目，请改用项目 ID 或完整名称。候选：${JSON.stringify(projectCandidateList(fuzzy))}`,
+      candidates: projectCandidateList(fuzzy),
+    }
+  }
+
+  return {
+    ok: false,
+    error: `未找到项目「${raw}」。候选项目：${JSON.stringify(candidates)}`,
+    candidates,
+  }
 }
 
 function statusLabel(status) {
@@ -126,10 +243,12 @@ const TOOLS = [
         project: { type: 'string', description: '项目名称或 ID' },
         agent: { type: 'string', description: '提议来源 Agent，如 codex 或 antigravity' },
         topic: { type: 'string', description: '所属主题名（不存在时归入首个主题或未分类）' },
-        type: { type: 'string', description: '类型：目标/决定/约束/问题/经验/进展/待办/想法' },
+        type: { type: 'string', description: '类型：目标/决策/约束/问题/经验/进展/待办/想法' },
         title: { type: 'string', description: '简短标题' },
         summary: { type: 'string', description: '大白话摘要' },
         quote: { type: 'string', description: '可选：原话依据' },
+        sourceSession: { type: 'string', description: '可选：来源会话标题' },
+        sourceLine: { type: 'integer', description: '可选：来源消息序号' },
       },
       required: ['agent', 'title', 'summary'],
     },
@@ -144,9 +263,10 @@ export function callTool(db, name, args = {}) {
 
   if (name === 'threadmind_list_projects') {
     const list = (state.data?.projects || []).map((p, idx) => ({
-      id: p.id,
+      id: p.id || '',
       name: p.name,
       isCurrent: idx === (state.v?.p ?? 0),
+      workspaces: projectWorkspaces(p),
       cardCount: Object.keys(p.cards || {}).length,
       chatCount: (p.chats || []).length,
       agents: Object.entries(p.agents || {}).map(([k, a]) => ({
@@ -160,23 +280,16 @@ export function callTool(db, name, args = {}) {
     return { content: [{ type: 'text', text: JSON.stringify(list, null, 2) }] }
   }
 
-  const p = findProject(state, args.project)
-  if (!p) {
-    return { isError: true, content: [{ type: 'text', text: `未找到项目：${args.project}` }] }
+  const isWriteTool = name === 'threadmind_save_checkpoint' || name === 'threadmind_propose_memory'
+  const resolved = resolveProject(state, args.project, { strict: isWriteTool })
+  if (!resolved.ok) {
+    return { isError: true, content: [{ type: 'text', text: resolved.error }] }
   }
+  const p = resolved.project
 
   if (name === 'threadmind_get_handoff') {
-    const entries = Object.entries(p.cards || {})
     const topics = Array.isArray(p.topics) ? p.topics : []
-    const isRedline = (c) => c.locked || c.type === '约束'
-    const isRejected = (c) => c.state === '已否决' || c.state === '暂缓'
-    const isPending = (c) => c.state === '待核对' || c.state === '待确认'
-
-    const redlines = entries.map(([, c]) => c).filter(isRedline)
-    const consensus = entries.map(([, c]) => c).filter((c) => !isRedline(c) && !isRejected(c) && !isPending(c))
-    const rejected = entries.map(([, c]) => c).filter((c) => !isRedline(c) && isRejected(c))
-    const pending = entries.map(([, c]) => c).filter((c) => !isRedline(c) && isPending(c))
-    const evolved = entries.map(([, c]) => c).filter((c) => Array.isArray(c.trail) && c.trail.length > 0)
+    const buckets = classifyCards(p.cards || {})
     const agents = Object.entries(p.agents || {})
     const handoffs = Array.isArray(p.handoffs) ? p.handoffs.slice(-5).reverse() : []
 
@@ -199,34 +312,36 @@ export function callTool(db, name, args = {}) {
     }
 
     const topicOf = (c) => (topics[c.c] ? `${topics[c.c]}·` : '')
+    const evidenceTag = (c) => (!Array.isArray(c.refs) || !c.refs.length ? ' [依据待补]' : '')
 
     const lines = [
       `# 思绪（ThreadMind）无缝接手包 · ${p.name}`,
       '',
-      '## 1. 已连接的 Agent 状态',
+      '## 1. Agent 停点与最近变更',
       ...(agents.length ? agents.map(fmtAgent) : ['- 暂无已登记的 Agent']),
+      ...(handoffs.length ? ['', '### 最近接力变更记录', ...handoffs.map(fmtHandoff)] : []),
       '',
-      '## 2. 最近接力变更记录（在上一棒基础上的具体修改）',
-      ...(handoffs.length ? handoffs.map(fmtHandoff) : ['- 暂无多棒次变更记录（后续 Agent 保存停点时会自动沉淀）']),
-      '',
-      '## 3. 锁定红线与硬约束（绝对不可违背）',
+      '## 2. 锁定红线（明确锁定且有效）',
       ...(p.limits || []).map((l) => `- [红线] ${l}`),
-      ...redlines.map((c) => `- [${c.locked ? '锁定·' : ''}${c.type}] **${c.title}**：${c.summary}`),
-      ...(!redlines.length && !(p.limits || []).length ? ['- 暂无锁定红线'] : []),
+      ...buckets.redlines.map(({ card: c, state: st }) => `- [锁定·${st}·${c.type}] **${c.title}**：${c.summary}${evidenceTag(c)}`),
+      ...(!buckets.redlines.length && !(p.limits || []).length ? ['- 暂无锁定红线'] : []),
       '',
-      '## 4. 现行共识与核心决定',
-      ...(consensus.length ? consensus.map((c) => `- [${topicOf(c)}${c.type}] **${c.title}**：${c.summary}`) : ['- 暂无']),
+      '## 3. 已确认决定（现行共识）',
+      ...(buckets.consensus.length
+        ? buckets.consensus.map(({ card: c, state: st }) => `- [${topicOf(c)}${st}·${c.type}] **${c.title}**：${c.summary}${evidenceTag(c)}`)
+        : ['- 暂无已确认决定']),
       '',
-      '## 5. 最近想法演变',
-      ...(evolved.length
-        ? evolved.map((c) => `- **${c.title}**：${c.trail.slice(-3).map((t) => (typeof t === 'string' ? t : t.title || t.to || JSON.stringify(t))).join(' → ')}`)
+      '## 4. 待确认 / 待人工复核',
+      ...buckets.pending.map(({ card: c, state: st }) => `- [${st}${c.locked ? '·锁定冲突' : ''}] **${c.title}**：${c.summary}${evidenceTag(c)}`),
+      ...buckets.review.map(({ card: c }) => `- [旧卡待复核${c.locked ? '·已锁定' : ''}] **${c.title}**：${c.summary}${evidenceTag(c)}`),
+      ...(!buckets.pending.length && !buckets.review.length ? ['- 暂无'] : []),
+      '',
+      '## 5. 历史（已否决 / 暂缓 / 已替代）',
+      ...(buckets.history.length
+        ? buckets.history.map(({ card: c, state: st }) => `- [${c.locked ? '锁定·' : ''}${st}] **${c.title}**：${c.summary}`)
         : ['- 暂无']),
       '',
-      '## 6. 已否决 / 暂缓（避免重复踩坑）',
-      ...(rejected.length ? rejected.map((c) => `- [${c.state}] **${c.title}**：${c.summary}`) : ['- 暂无']),
-      '',
-      '## 7. 待人工核对',
-      ...(pending.length ? pending.map((c) => `- [${c.state}] **${c.title}**：${c.summary}`) : ['- 暂无']),
+      '> 原话证据按需通过 `threadmind_search_evidence` 检索；会话入口与工具环境注入已从默认交接中隐藏。',
     ]
     return { content: [{ type: 'text', text: lines.join('\n') }] }
   }
@@ -307,7 +422,8 @@ export function callTool(db, name, args = {}) {
     const summary = String(args.summary || '').trim()
     if (!title || !summary) return { isError: true, content: [{ type: 'text', text: 'title 和 summary 不能为空' }] }
     p.cards = p.cards || {}
-    const conflictLocked = Object.values(p.cards).find((c) => c.locked && c.title.trim() === title)
+    const titleKey = title.toLowerCase()
+    const conflictLocked = Object.values(p.cards).find((c) => c.locked === true && String(c.title || '').trim().toLowerCase() === titleKey)
     if (conflictLocked) {
       return {
         isError: true,
@@ -315,7 +431,33 @@ export function callTool(db, name, args = {}) {
       }
     }
 
-    const topics = p.topics || ['未分类']
+    const dup = Object.entries(p.cards).find(([, c]) => {
+      if (c.locked === true) return false
+      const sameTitle = String(c.title || '').trim().toLowerCase() === titleKey
+      if (!sameTitle) return false
+      const st = normalizeCardState(c.state)
+      return st === '待确认' || String(c.summary || '').trim() === summary
+    })
+
+    if (dup) {
+      const [dupId, dupCard] = dup
+      const newSources = []
+      if (args.quote) {
+        const quoteText = String(args.quote)
+        const sourceId = crypto.randomUUID()
+        const chatIdx = (p.chats || []).length
+        p.chats = [...(p.chats || []), sourceId]
+        const srcLabel = args.sourceSession ? `${args.agent} · ${args.sourceSession}` : `${args.agent} 提议 · ${title}`
+        newSources.push([sourceId, [srcLabel, quoteText]])
+        dupCard.refs = [...(Array.isArray(dupCard.refs) ? dupCard.refs : []), [chatIdx, 0]]
+        writeWorkspace(db, state, newSources)
+      }
+      return {
+        content: [{ type: 'text', text: `已存在待确认候选「${dupCard.title}」（卡片 ID：${dupId}），未重复建卡。` }],
+      }
+    }
+
+    const topics = Array.isArray(p.topics) && p.topics.length ? p.topics : ['未分类']
     let c = args.topic ? topics.findIndex((t) => t.toLowerCase() === String(args.topic).trim().toLowerCase()) : 0
     if (c < 0) c = 0
 
@@ -325,7 +467,8 @@ export function callTool(db, name, args = {}) {
       const sourceId = crypto.randomUUID()
       const chatIdx = (p.chats || []).length
       p.chats = [...(p.chats || []), sourceId]
-      newSources.push([sourceId, [`${args.agent} 提议 · ${title}`, String(args.quote)]])
+      const srcLabel = args.sourceSession ? `${args.agent} · ${args.sourceSession}` : `${args.agent} 提议 · ${title}`
+      newSources.push([sourceId, [srcLabel, String(args.quote)]])
       refs.push([chatIdx, 0])
     }
 
@@ -337,12 +480,14 @@ export function callTool(db, name, args = {}) {
       summary,
       refs,
       origin: String(args.agent || 'mcp'),
-      state: '待核对',
+      state: '待确认',
       locked: false,
+      ...(args.sourceSession ? { sourceSession: String(args.sourceSession) } : {}),
+      ...(Number.isInteger(args.sourceLine) ? { sourceLine: args.sourceLine } : {}),
     }
     writeWorkspace(db, state, newSources)
     return {
-      content: [{ type: 'text', text: `已将候选记忆「${title}」写入「${p.name}」（状态：待核对，卡片 ID：${cardId}）。` }],
+      content: [{ type: 'text', text: `已将候选记忆「${title}」写入「${p.name}」（状态：待确认，卡片 ID：${cardId}${refs.length ? '' : '，依据待补'}）。` }],
     }
   }
 
@@ -361,7 +506,7 @@ export function handleRpc(db, msg) {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'threadmind-mcp', version: '0.4.0' },
+        serverInfo: { name: 'threadmind-mcp', version: '0.5.0' },
       },
     }
   }

@@ -6,6 +6,8 @@ const readline = require('node:readline')
 
 const TOML_START = '# >>> ThreadMind MCP Start >>>'
 const TOML_END = '# <<< ThreadMind MCP End <<<'
+const RULE_START = '<!-- >>> ThreadMind Project Rule Start >>> -->'
+const RULE_END = '<!-- <<< ThreadMind Project Rule End <<< -->'
 
 function normPath(p) {
   return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -400,6 +402,192 @@ function syncStableMcpScript(sourceScript, targetDir) {
   }
 }
 
+function isSafeProjectDir(dirPath, homeDir = os.homedir()) {
+  const raw = String(dirPath || '').trim()
+  if (!raw) return { ok: false, reason: '未填写项目目录' }
+  const resolved = path.resolve(raw)
+  let stat
+  try {
+    stat = fs.statSync(resolved)
+  } catch {
+    return { ok: false, reason: '目录不存在' }
+  }
+  if (!stat.isDirectory()) return { ok: false, reason: '路径不是文件夹' }
+  const root = path.parse(resolved).root
+  if (normPath(resolved) === normPath(root)) {
+    return { ok: false, reason: '不允许在磁盘根目录写入规则' }
+  }
+  if (normPath(resolved) === normPath(path.resolve(homeDir || os.homedir()))) {
+    return { ok: false, reason: '不允许在用户主目录写入项目级规则' }
+  }
+  return { ok: true, dir: resolved }
+}
+
+function buildProjectRuleBlock({ projectName, projectId } = {}) {
+  const name = String(projectName || '').trim() || '当前项目'
+  const ref = projectId ? `\`${name}\`（项目 ID：\`${projectId}\`）` : `\`${name}\``
+  const targetArg = projectId ? `project: "${name}"（或 ID "${projectId}"）` : `project: "${name}"`
+  return [
+    RULE_START,
+    `## ThreadMind（思绪）项目级跨对话记忆规则`,
+    ``,
+    `本项目已绑定到思绪共享仓库中的 ${ref}。以下规则**仅对当前项目目录及其子目录生效**，不会影响其他项目：`,
+    ``,
+    `- **新对话开始时**：先调用 \`threadmind_get_handoff\`（${targetArg}）读取最新进度、已确认共识、锁定红线与已否决方案，再开始动手。`,
+    `- **核查历史原因或原话时**：按需调用 \`threadmind_search_evidence\` 检索原话依据，避免凭印象猜。`,
+    `- **阶段完成或交接前**：调用 \`threadmind_save_checkpoint\` 记录当前停点、改动文件、验证结果与踩坑心得；如产生新的共识/约束候选，调用 \`threadmind_propose_memory\` 提交待核对记忆（切勿覆盖已锁定条目）。`,
+    RULE_END,
+  ].join('\n')
+}
+
+function stripProjectRuleBlock(content) {
+  const normalized = String(content || '').replace(/\r\n/g, '\n')
+  const startIdx = normalized.indexOf(RULE_START)
+  if (startIdx === -1) return normalized
+  const endIdx = normalized.indexOf(RULE_END, startIdx)
+  if (endIdx === -1) return normalized
+  const before = normalized.slice(0, startIdx).replace(/[ \t]+$/g, '').replace(/\n+$/g, '')
+  const after = normalized.slice(endIdx + RULE_END.length).replace(/^[ \t]*\n+/g, '')
+  if (!before && !after) return ''
+  if (!before) return after.replace(/\n+$/g, '')
+  if (!after) return before
+  return `${before}\n\n${after.replace(/\n+$/g, '')}`
+}
+
+function extractProjectRuleBlock(content) {
+  const normalized = String(content || '').replace(/\r\n/g, '\n')
+  const startIdx = normalized.indexOf(RULE_START)
+  if (startIdx === -1) return ''
+  const endIdx = normalized.indexOf(RULE_END, startIdx)
+  if (endIdx === -1) return ''
+  return normalized.slice(startIdx, endIdx + RULE_END.length)
+}
+
+function inspectProjectRule(workspacePath, { projectName, projectId, homeDir } = {}) {
+  const check = isSafeProjectDir(workspacePath, homeDir)
+  if (!check.ok) {
+    return { ok: true, validDir: false, filePath: '', installed: false, upToDate: false, reason: check.reason }
+  }
+  const filePath = path.join(check.dir, 'AGENTS.md')
+  if (!fs.existsSync(filePath)) {
+    return { ok: true, validDir: true, filePath, installed: false, upToDate: false, reason: '' }
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8')
+    const found = extractProjectRuleBlock(raw)
+    if (!found) {
+      return { ok: true, validDir: true, filePath, installed: false, upToDate: false, reason: '' }
+    }
+    const expected = buildProjectRuleBlock({ projectName, projectId })
+    return {
+      ok: true,
+      validDir: true,
+      filePath,
+      installed: true,
+      upToDate: found === expected,
+      reason: '',
+    }
+  } catch (err) {
+    return { ok: false, validDir: true, filePath, installed: false, upToDate: false, reason: `读取 AGENTS.md 失败：${err.message}` }
+  }
+}
+
+function syncProjectRule(workspacePath, { projectName, projectId, homeDir } = {}) {
+  const check = isSafeProjectDir(workspacePath, homeDir)
+  if (!check.ok) {
+    return { ok: false, error: check.reason, status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }) }
+  }
+  if (!String(projectName || '').trim()) {
+    return { ok: false, error: '缺少项目名称', status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }) }
+  }
+  const filePath = path.join(check.dir, 'AGENTS.md')
+  const block = buildProjectRuleBlock({ projectName, projectId })
+  try {
+    const existed = fs.existsSync(filePath)
+    const current = existed ? fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n') : ''
+    let next = `${block}\n`
+    if (existed && current.trim()) {
+      const startIdx = current.indexOf(RULE_START)
+      const endIdx = startIdx !== -1 ? current.indexOf(RULE_END, startIdx) : -1
+      if (startIdx !== -1 && endIdx !== -1) {
+        next = `${current.slice(0, startIdx)}${block}${current.slice(endIdx + RULE_END.length)}`
+        if (!next.endsWith('\n')) next += '\n'
+      } else {
+        next = `${current.replace(/\s+$/g, '')}\n\n${block}\n`
+      }
+    }
+    fs.writeFileSync(filePath, next, 'utf8')
+    return {
+      ok: true,
+      filePath,
+      created: !existed,
+      message: existed ? '已更新项目级 AGENTS.md 规则（保留原有内容）' : '已自动写入项目级 AGENTS.md 规则',
+      status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `写入 AGENTS.md 失败：${err.message}`,
+      status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+    }
+  }
+}
+
+function removeProjectRule(workspacePath, { projectName, projectId, homeDir } = {}) {
+  const check = isSafeProjectDir(workspacePath, homeDir)
+  if (!check.ok) {
+    return { ok: false, error: check.reason, status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }) }
+  }
+  const filePath = path.join(check.dir, 'AGENTS.md')
+  if (!fs.existsSync(filePath)) {
+    return {
+      ok: true,
+      removed: false,
+      deletedFile: false,
+      message: '未检测到思绪项目规则',
+      status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+    }
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8')
+    const found = extractProjectRuleBlock(raw)
+    if (!found) {
+      return {
+        ok: true,
+        removed: false,
+        deletedFile: false,
+        message: '未检测到思绪项目规则',
+        status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+      }
+    }
+    const cleaned = stripProjectRuleBlock(raw)
+    if (!cleaned.trim()) {
+      fs.unlinkSync(filePath)
+      return {
+        ok: true,
+        removed: true,
+        deletedFile: true,
+        message: '已移除项目级规则并清理空的 AGENTS.md',
+        status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+      }
+    }
+    fs.writeFileSync(filePath, `${cleaned}\n`, 'utf8')
+    return {
+      ok: true,
+      removed: true,
+      deletedFile: false,
+      message: '已移除思绪项目规则（保留原有 AGENTS.md 内容）',
+      status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `移除 AGENTS.md 规则失败：${err.message}`,
+      status: inspectProjectRule(workspacePath, { projectName, projectId, homeDir }),
+    }
+  }
+}
+
 module.exports = {
   resolveNodePath,
   resolveCodexHome,
@@ -408,6 +596,13 @@ module.exports = {
   installTarget,
   uninstallTarget,
   testMcpServer,
+  buildProjectRuleBlock,
+  stripProjectRuleBlock,
+  inspectProjectRule,
+  syncProjectRule,
+  removeProjectRule,
   TOML_START,
   TOML_END,
+  RULE_START,
+  RULE_END,
 }
