@@ -31,3 +31,13 @@
 3. **第 3 棒（Antigravity · 0.4.6）**：固定 `mcp-server.mjs` 至 `%APPDATA%\ThreadMind\` 根治升级「路径待更新」，完成独立 Git 仓库 `v0.4.6` 存档。
 4. **互相纠错时刻**：Codex 读取第 3 棒后额外核查本机环境，发现自定义 `CODEX_HOME` 未注册 MCP（见 `01-codex-cross-agent-audit.png`）。
 5. **第 4 棒（Antigravity · 0.4.7）**：兼容 `CODEX_HOME` 同时修复 MCP 安装与历史对话发现，将配置写入 `D:\OpenAI\CodexHome\config.toml` 并全绿验通（见 `07-047-codex-home-fixed-green.png`）。
+
+## 4. 跨 Agent 历史回溯实测（2026-12-19 23:02）
+
+- **场景**：用户想确认 Antigravity 能否找回早期在 Codex 里“重新定位整个项目”的原始讨论记录。
+- **结果**：修复 `CODEX_HOME = D:\OpenAI\CodexHome` 后，通过 `desktop/codex.cjs` 1 次精准定位到 2026-12-18 的历史会话 **《8.重新明确方向并重构》**（共 53 条消息，ID `01a287b6`），并完整还原出 4 个核心产品转折：
+  1. 叫停过于复杂的「粘贴 → 检查 → 摘要」三步工具，回归「对话之间的关系」；
+  2. 明确核心痛点：跨对话找细节难、需要分类可视化、气泡增删改及查看连带影响；
+  3. 实测 3D 空间与 Obsidian 散点图后，果断砍掉 3D；
+  4. 最终拍板「纯 2D 无限画布 + 分层展开 + 局部聚焦」。
+- **沉淀方式**：已将该条核心决定以「待核对」候选记忆卡片形式提议写入 `memory.db`（主题：`方向定位`），保留用户拍板与锁定权；原始完整聊天记录不入 Git。
