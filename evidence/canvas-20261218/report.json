@@ -1,0 +1,14 @@
+{
+  "file": "D:/OpenAI/CodexHome/visualizations/2026/12/18/01a2887f-ef90-75e0-b377-50458877ac6e/threadmind.html",
+  "sha256": "0A7F20A663D4439AA84114CC951FBB8E1DF36163DC3FA0DE2AA75A52AFFAFBE2",
+  "node": "v26.14.0",
+  "jsdom": "31.3.0",
+  "results": [
+    "1024 passed",
+    "736 passed",
+    "390 passed",
+    "320 passed",
+    "passed 164"
+  ],
+  "limits": "DOM simulation only. Element heights use estimates. No browser, visual rendering, native pointer capture or physical device checks."
+}

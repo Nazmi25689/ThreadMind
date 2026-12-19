@@ -1,0 +1,83 @@
+<div id="tm-shop" lang="zh-CN" aria-label="思绪 · 多 Agent 协作与项目记忆">
+  <div class="tm-layout">
+    <aside id="tm-rail" aria-label="模块化导航">
+      <button data-a="project" class="brand"></button>
+
+      <nav class="rail-section" aria-label="当前项目模块">
+        <div class="rail-heading">当前项目</div>
+        <button type="button" class="rail-item" data-a="viewHub"><span class="rail-label">协作总览</span></button>
+        <button type="button" class="rail-item" data-a="viewCanvas"><span class="rail-label">记忆画布</span></button>
+      </nav>
+
+      <nav class="rail-section" aria-label="已连接 Agent">
+        <div class="rail-heading">已连接 Agent</div>
+        <div id="tm-rail-agents"></div>
+        <button type="button" class="rail-item rail-add" hidden data-a="agents">＋ 导入历史对话</button>
+      </nav>
+
+      <nav class="rail-section rail-global-section" aria-label="思绪全局">
+        <div class="rail-heading">思绪全局</div>
+        <button type="button" class="rail-item rail-global-item" data-a="mcpGuide"><span class="rail-label">MCP 仓库</span><span class="rail-global-badge">全局</span></button>
+      </nav>
+
+      <div class="rail-foot">
+        <button type="button" data-a="undo" aria-label="撤销上一次改动"></button>
+        <button type="button" class="ai-btn" data-a="aiConfig" aria-label="AI 接入设置"></button>
+        <button type="button" data-a="menu" aria-label="历史记录与设置"></button>
+      </div>
+    </aside>
+
+    <div class="tm-workspace">
+      <header class="bar paper">
+        <div class="finder">
+          <label class="search"><span id="tm-mag"></span><input id="tm-q" type="search" placeholder="搜索想法、主题或原话" aria-label="搜索想法、主题或原话" autocomplete="off" maxlength="60"></label>
+          <div id="tm-results" class="paper" hidden></div>
+        </div>
+        <button class="outline" data-a="import">＋ 添加对话</button>
+        <button class="solid" data-a="new">＋ 新想法</button>
+      </header>
+
+      <main id="tm-hub" aria-label="模块化工作区内容"></main>
+
+      <div id="tm-nav"></div>
+      <div id="tm-area" role="group" aria-label="想法与关系">
+        <div id="tm-stage">
+          <div id="tm-zones" aria-hidden="true"></div>
+          <svg id="tm-lines" aria-hidden="true"></svg>
+          <div id="tm-labels"></div>
+          <div id="tm-nodes"></div>
+        </div>
+        <div id="selection-box" hidden></div>
+        <div id="tm-source" hidden></div>
+      </div>
+
+      <footer>
+        <div class="tools paper">
+          <button data-a="multi" aria-pressed="false">多选</button>
+          <button data-a="box" aria-pressed="false">框选</button>
+        </div>
+        <div id="composer" class="paper">
+          <div class="row context">
+            <button data-a="memory" aria-expanded="false"></button>
+            <button data-a="clearPick" class="push">清空</button>
+          </div>
+          <div id="memory-list" hidden></div>
+          <div class="compose-row">
+            <input id="branch-text" maxlength="300" placeholder="选中气泡后，沿这条思路续写" aria-label="续写分支">
+            <button data-a="merge" class="outline" hidden>合并这两条思路</button>
+            <button data-a="branch" class="solid">续写</button>
+          </div>
+        </div>
+        <div class="paper zoom">
+          <button data-a="tidy" aria-label="一键整理"></button>
+          <button data-a="minus" aria-label="缩小">−</button>
+          <button data-a="home" aria-label="居中全图"></button>
+          <span id="tm-scale"></span>
+          <button data-a="plus" aria-label="放大">＋</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+  <div id="tm-shade" hidden><section class="paper" id="tm-dialog" role="dialog" aria-modal="true"></section></div>
+  <div id="tm-toast" role="status" aria-live="polite"></div>
+</div>

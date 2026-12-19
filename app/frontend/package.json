@@ -1,0 +1,30 @@
+{
+  "name": "threadmind-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build:web": "tsc -b && vite build --outDir dist-web",
+    "preview:web": "vite preview --host 127.0.0.1 --port 5173 --strictPort --outDir dist-web",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "typecheck": "tsc -b --pretty false",
+    "desktop": "npm run build:web && electron desktop/main.cjs",
+    "verify:desktop": "npm run build:web && electron desktop/main.cjs --self-test"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "43.3.0",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

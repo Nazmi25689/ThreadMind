@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#19191e">
+<title>思绪 · 门店票据助手</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:14px/1.55 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#efedf5;background:#19191e;--panel:#232329;--edge:#393940;--dim:#aaa9b8;--purple:#b89aff}
+body{margin:0;overflow:hidden;background:#19191e}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:6px 11px;white-space:nowrap}
+button:hover{background:#ffffff10}button:focus-visible,input:focus-visible{outline:2px solid var(--purple)}
+button[aria-pressed=true]{background:#a488f32a;color:#d7c6ff}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+header,footer,.tools,.row,nav,.search,.brand{display:flex;align-items:center;gap:8px}
+header{padding:9px 17px;border-bottom:1px solid #ffffff0e;background:#202025}
+.brand{font-size:16px;font-weight:650;letter-spacing:-.4px}
+.brand svg{color:var(--purple);width:25px;height:25px}
+.project{color:#d5d4df;border-left:1px solid #474750;padding-left:16px;margin-left:8px}
+small{color:var(--dim);font-size:12px}
+.search{position:relative;margin-left:auto;color:var(--dim)}
+.search input{background:#19191f;border:1px solid #393940;border-radius:9px;padding:8px 12px 8px 36px;width:228px;color:#f7f6fd}
+.search>svg{position:absolute;left:11px}
+#hits{position:absolute;top:calc(100% + 8px);right:0;z-index:10;width:min(340px,94vw);background:var(--panel);border:1px solid var(--edge);padding:6px;border-radius:12px;max-height:52dvh;overflow:auto;box-shadow:0 14px 44px #0007}
+#hits button{display:flex;width:100%;justify-content:space-between;text-align:left;color:#e4e4ee}
+#app{height:100vh;height:100dvh;display:flex;flex-direction:column}
+main{position:relative;min-height:0;flex:1;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+canvas:active{cursor:grabbing}
+.tools{position:absolute;top:12px;right:14px;gap:8px}
+nav,.float{background:#26262dee;border:1px solid var(--edge);border-radius:11px;box-shadow:0 3px 12px #0002;padding:3px}
+nav button{font-size:13px;min-height:32px}
+.zoom{position:absolute;right:14px;bottom:15px}
+.float{width:41px;height:41px}
+.intro{position:absolute;top:18px;left:20px;pointer-events:none}
+.intro strong{font-size:14px;font-weight:550}
+.intro small{display:block;margin-top:3px}
+footer{justify-content:space-between;flex-wrap:wrap;padding:6px 14px max(7px,env(safe-area-inset-bottom));border-top:1px solid #ffffff0e;background:#202025}
+#groups{display:flex;gap:2px}
+#groups button{font-size:13px;color:#c8c7d3;padding:4px 9px}
+#groups button[aria-pressed=true]{color:white}
+i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);flex-shrink:0}
+#panel{position:absolute;z-index:4;top:14px;bottom:14px;right:14px;width:306px;background:#232329f9;border:1px solid #42424e;box-shadow:0 18px 40px #0004;border-radius:16px;padding:16px;overflow:auto;overscroll-behavior:contain}
+.open .tools,.open .zoom{right:332px}
+.row{justify-content:space-between}
+h2,h3,p{margin:0}
+h2{font-size:21px;line-height:1.4;margin:9px 0}
+h3{font-size:13px;color:var(--dim);font-weight:500;margin:16px 0 7px}
+p{font-size:14px;color:#d8d8e5;line-height:1.8}
+details{font-size:13px;margin-top:8px;background:#19191f;padding:10px;border-radius:9px}
+summary{cursor:pointer;color:#cbc0f8}
+blockquote{margin:8px 0 2px;color:#ceccd8}
+#connections button{font-size:13px;display:flex;width:100%;justify-content:space-between;min-height:39px;padding:6px}
+#connections span{display:flex;align-items:center;gap:8px}
+.action{display:flex;width:100%;background:#363141;color:#d3c1ff;margin-top:12px;min-height:40px}
+#change{border-top:1px solid var(--edge);margin-top:14px;padding-top:14px}
+#change p{font-size:13px;color:#bcb9cb}
+#change button{background:#7650cc;color:white}
+#list{position:absolute;top:12px;left:14px;background:#27252f;border:1px solid #4d425e;z-index:1}
+main:has(#list:not([hidden])) .intro{display:none}
+[hidden]{display:none!important}
+@media(max-width:760px){
+.brand span,header>small,footer small,.intro strong{display:none}
+header{padding:7px 10px;gap:6px}
+.project{font-size:14px;margin:0;padding:0;border:0;white-space:nowrap}
+.search input{width:40vw;min-width:118px;font-size:16px}
+.search input::placeholder{font-size:12px}
+.tools{right:8px;top:8px;gap:4px}
+.intro{left:12px;top:16px}
+.intro small{font-size:11px}
+.zoom{bottom:9px;right:8px}
+nav button{padding:5px 9px;min-height:37px}
+.float{height:44px;width:44px}
+footer{padding:4px 4px max(4px,env(safe-area-inset-bottom))}
+#groups{width:100%;justify-content:space-evenly}
+#groups button{font-size:12px;gap:5px;padding:4px;min-height:40px}
+#panel{top:auto;left:6px;bottom:5px;right:6px;width:auto;max-height:45%;border-radius:16px;padding:10px 15px}
+.open .tools{right:8px}
+.open .zoom{bottom:calc(45% + 12px);right:8px}
+.open .intro{display:none}
+#list{left:7px;top:8px;font-size:12px}
+h2{font-size:18px;margin:2px 0 4px}
+#connections button,button.action{min-height:44px}
+}
+@media(max-width:375px){.intro{display:none}#groups button{font-size:11px}.tools button{padding:4px 7px}.open #spin{display:none}}
+@media(max-height:480px){footer,.intro{display:none}#panel{max-height:65%}.zoom{display:none}}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+ <div class="brand"><svg viewBox="0 0 24 24"><path d="M6 16 10 6l8 6-12 4m12-4 1 7"/><g fill="currentColor"><circle cx="6" cy="16" r="3"/><circle cx="10" cy="6" r="2.4"/><circle cx="18" cy="12" r="2.5"/><circle cx="19" cy="19" r="1.5"/></g></svg><span>ThreadMind</span></div>
+ <span class="project">门店票据助手</span><small>示例项目</small>
+ <div class="search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="query" type="search" placeholder="搜索想法或原文" aria-label="搜索想法或原文" autocomplete="off"><div id="hits" hidden></div></div>
+</header>
+<main>
+ <canvas aria-label="可拖动的项目关系图，使用上方搜索可选择任意想法"></canvas>
+ <div class="intro"><strong id="count"></strong><small id="hint">拖动圆点 · 拖空白旋转</small></div>
+ <button id="list" hidden>← 全部想法</button>
+ <div class="tools">
+  <nav><button id="flat">2D</button><button id="space">3D</button></nav>
+  <button class="float" id="spin" aria-label="自动旋转" title="自动旋转"><svg viewBox="0 0 24 24"><path d="M4 8a9 9 0 1 1-.5 7M4 3v5h5"/><path d="m10 9 5 3-5 3Z"/></svg></button>
+  <button class="float" id="home" aria-label="回到全图" title="回到全图"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/><circle cx="12" cy="12" r="2"/></svg></button>
+ </div>
+ <nav class="zoom"><button id="minus" aria-label="缩小">−</button><button id="level" aria-label="还原缩放">100%</button><button id="plus" aria-label="放大">＋</button></nav>
+ <aside id="panel" hidden>
+  <div class="row"><small id="source"></small><button id="close" aria-label="关闭详情">✕</button></div>
+  <h2 id="title"></h2><p id="desc"></p>
+  <div id="quotes"></div>
+  <button id="local" class="action">只看直接关联</button>
+  <h3>与它有关的想法</h3><div id="connections"></div>
+  <div id="change"><p id="impact"></p><button class="action" id="trial"></button></div>
+ </aside>
+</main>
+<footer><div id="groups"></div><small>圆点越大，直接联系越多</small></footer>
+</div>
+<script>
+const ideas=[
+['原图不得外传',0,0,0,65,214,'店主要求','票据原图只能留在门店电脑，远程查账只需要金额。',[['店主访谈','票上有顾客信息，原图不能离开店里。'],['产品讨论','店主只要看金额，没必要传票据照片。']]],
+['隐私保护',-213,-106,65,40,262,'店主访谈','店主担心票据上的顾客信息被外部服务看到。',[['店主访谈','票据上会写顾客的姓名和电话。']]],
+['本地识别',148,-155,-80,46,225,'技术讨论','先在门店电脑识别票据，网络中断时也能工作。',[['技术讨论','断网时把原图放进本地队列，在本机识别。']]],
+['云端复核',214,-6,76,50,23,'技术讨论','原方案会在联网后把积压的票据原图上传到云端核对。',[['技术讨论','网络恢复后把积压的原图发给云端复核，减少错单。']]],
+['上传测试',147,151,4,41,11,'测试计划','原来的通过条件是恢复联网后，原图都能上传。现在需要重新确认。',[['测试计划','恢复网络后，核对成功上传的票据数量。']]],
+['只同步金额',-85,158,96,46,176,'查账需求','打烊后只同步当日总金额，票据原图留在门店。',[['成本讨论','每天关店后仅同步当日总金额，方便店主远程查账。']]],
+['远程查账',-246,61,-110,45,249,'店主访谈','店主想在手机上查看门店当天的收入。',[['店主访谈','我在外面也想知道今天收了多少钱。']]],
+['店员核对',-54,-164,110,34,181,'备选方案','如果本地识别拿不准，可以请店员核对，省去外传原图。',[['成本讨论','建议全程在本机完成识别，低置信度的票据由店员核对。']]]
+]
+const $=s=>document.querySelector(s), canvas=$('canvas'),ctx=canvas.getContext('2d')
+const categories=['店主要求','票据识别','远程查账','上线测试']
+const colors=['#bf9aff','#80b8ff','#6ed7b5','#f4ae7d']
+const nodes=ideas.map(([name,x,y,z,,h,source,desc,quotes],i)=>({name,x,y,z,source,desc,quotes,g:[0,0,1,1,3,2,2,1][i]}))
+const links=[[1,0,'提出要求'],[0,2,'符合要求'],[0,3,'冲突'],[3,4,'影响测试'],[0,5,'不传原图'],[5,6,'用于查账'],[2,7,'识别后核对']]
+function branch(parent,title,rel,quote,group=nodes[parent].g){
+ const i=nodes.length,a=i*2.4,source=['店主访谈','技术讨论','查账讨论','测试计划'][group]
+ const p=nodes[parent]
+ nodes.push({name:title,g:group,source,desc:quote,quotes:[[source,quote]],x:p.x+Math.sin(a)*98,y:p.y+Math.cos(a)*98,z:p.z*.7+Math.sin(i*3.5)*72})
+ links.push([parent,i,rel])
+}
+branch(1,'顾客电话','需要保护','部分票据带有顾客的手机号。')
+branch(1,'访问权限','限制查看','只有当班店员可以查看票据原图。')
+branch(9,'员工账号','区分身份','交接班时切换到各自的账号。')
+branch(9,'操作记录','方便追溯','记录谁查看和修改过票据。')
+branch(0,'本地存档','保管原图','原图和识别记录在门店电脑上按日期保存。')
+branch(12,'保留期限','尚待确认','票据保存多少天，还要和店主确认。')
+branch(12,'门店备份','防止丢失','店主希望在店里多留一份备份。')
+branch(2,'断网可用','必须满足','收银台断网后仍要能继续处理票据。')
+branch(15,'离线队列','缓解积压','暂时没处理完的票据排队等待。')
+branch(2,'金额提取','识别内容','识别票据上的实付金额和付款时间。')
+branch(7,'模糊票据','需要确认','字迹不清时把原图留给店员查看。')
+branch(7,'手动更正','修改结果','店员可以改掉识别错误的数字。')
+branch(3,'网络恢复','触发复核','之前讨论过恢复联网后自动发起复核。')
+branch(3,'外部服务','数据去向','云端识别需要把图片传给外部服务。')
+branch(6,'每日汇总','查看内容','店主最关心的是当天营业额。')
+branch(22,'历史账单','回顾收入','按日期回看之前的查账记录。')
+branch(22,'关店时间','确定范围','以当天最后一班的结账时间为准。')
+branch(5,'同步失败','需要处理','发送金额失败时要给店员一个提示。')
+branch(25,'重试','补发金额','网络恢复后只补发未成功的汇总。')
+branch(6,'手机查看','使用场景','店主出门时希望用手机查账。')
+branch(4,'上线测试','测试清单','演示前逐项检查隐私、断网和金额同步。')
+branch(28,'断网测试','验证可用性','断网后尝试识别新收到的票据。')
+branch(28,'金额核验','检查结果','比较本机的当日总额和店主看到的数字。')
+branch(28,'隐私检查','确认范围','确认原图和顾客信息不会被发送出去。')
+branch(30,'重复记账','防止重复','同一张票据识别两次时只计入一次。')
+links.push([16,20,'继续处理'],[29,15,'验证要求'],[30,5,'核对总额'],[31,0,'验证要求'],[19,17,'修正金额'],[17,5,'汇总金额'],[26,20,'恢复后重试'],[10,11,'记录身份'])
+nodes.forEach((n,i)=>Object.assign(n,{id:i,vx:0,vy:0,vz:0,seed:[n.x,n.y,n.z]}))
+let w=0,h=0,mobile=false,three=true,spin=false,changed=false,focus=false,sel=-1,hover=-1,group=-1
+let yaw=0,pitch=0,zoom=1,panX=0,panY=0,drag=null,pinch=null,heat=1,raf=0,last=0
+let active=[],edges=[],all=[],near=[],visible=[],screen=[],cx=0,cy=0,scale=1,scaleX=1,scaleY=1
+const pointers=new Map(),clamp=(v,a,b)=>Math.max(a,Math.min(v,b))
+const name=i=>changed&&i===4?'留店测试':nodes[i].name
+const shade=i=>changed&&[7,4].includes(i)?colors[2]:changed&&i===3?'#9794a3':colors[nodes[i].g]
+function prepare(){
+ all=changed?links.map(([a,b,r])=>[a,b,({ '0-3':'停用云端','3-4':'测试已改','3-20':'不再上传','3-21':'不再发送'})[a+'-'+b]||r]).concat([[0,7,'改用店员核对'],[7,4,'改测本地流程']]):links
+ near=nodes.map(()=>new Map())
+ for(const [a,b,r] of all){near[a].set(b,r);near[b].set(a,r)}
+ active=nodes.filter(n=>!focus||sel<0||sel===n.id||near[sel].has(n.id))
+ visible=nodes.map(n=>active.includes(n))
+ edges=all.filter(([a,b])=>visible[a]&&visible[b])
+ $('#count').textContent=active.length+' 个想法 · '+edges.length+' 条联系'
+ $('#list').hidden=!focus
+}
+// Pairwise repulsion, spring links and damped motion in world coordinates.
+function tick(){
+ for(let i=0;i<active.length;i++){
+  const a=active[i]
+  for(let j=i+1;j<active.length;j++){
+   const b=active[j],x=b.x-a.x,y=b.y-a.y,z=b.z-a.z
+   const d=Math.max(2,Math.hypot(x,y,z)),xy=Math.max(1,Math.hypot(x,y))
+   const f=630/(d*d*d),push=Math.max(0,98-xy)*.047/xy
+   const dx=x*(f+push),dy=y*(f+push),dz=z*f
+   a.vx-=dx;a.vy-=dy;a.vz-=dz;b.vx+=dx;b.vy+=dy;b.vz+=dz
+  }
+ }
+ for(const [i,j] of edges){
+  const a=nodes[i],b=nodes[j],x=b.x-a.x,y=b.y-a.y,z=b.z-a.z
+  const d=Math.max(1,Math.hypot(x,y,z)),f=.019*(d-(a.g===b.g?92:138))/d
+  a.vx+=x*f;a.vy+=y*f;a.vz+=z*f;b.vx-=x*f;b.vy-=y*f;b.vz-=z*f
+ }
+ for(const n of active){
+  if(drag?.i===n.id||focus&&sel===n.id){n.vx=n.vy=n.vz=0;continue}
+  n.vx=(n.vx-n.x*(mobile?.0055:.0021))*.80
+  n.vy=(n.vy-n.y*(mobile?.0018:.0046))*.80
+  n.vz=(n.vz+(n.seed[2]*.95-n.z)*.008)*.80
+  n.x+=n.vx;n.y+=n.vy;n.z+=n.vz
+ }
+}
+function settle(){
+ for(const n of nodes){[n.x,n.y,n.z]=n.seed;n.vx=n.vy=n.vz=0}
+ for(let j=0;j<175;j++)tick()
+ heat=.14
+}
+function resize(){
+ const old=mobile;w=canvas.clientWidth;h=canvas.clientHeight;mobile=w<=760
+ const d=Math.min(devicePixelRatio||1,2)
+ canvas.width=w*d;canvas.height=h*d;ctx.setTransform(d,0,0,d,0,0)
+ if(old!==mobile&&!focus)settle()
+ request()
+}
+function project(){
+ const right=sel>=0&&!mobile?320:0,bot=sel>=0&&mobile?h*.46:0
+ const aw=w-right,ah=h-bot-96
+ const c=Math.cos(yaw),s=Math.sin(yaw),u=Math.cos(pitch),v=Math.sin(pitch)
+ screen=nodes.map(n=>{
+  const z=three?n.z:0,zz=z*c-n.x*s
+  const depth=n.y*v+zz*u,k=1200/(1200-depth)
+  return {i:n.id,x:(n.x*c+z*s)*k,y:(n.y*u-zz*v)*k,k,z:depth}
+ })
+ if(!drag&&!pinch){
+  const points=active.map(n=>screen[n.id])
+  const extent=key=>Math.max(...points.map(p=>Math.abs(p[key])))
+  const bound=focus?185:0
+  const rx=focus?bound:mobile?215:278,ry=focus?bound:mobile?275:226
+  const fitX=focus?rx:Math.max(rx,extent('x')),fitY=focus?ry:Math.max(ry,extent('y'))
+  const f=Math.min((aw-78)/(fitX*2),(ah-46)/(fitY*2))
+  scale=Math.max(.08,f)*zoom
+  scaleX=focus?scale:Math.min(scale*1.65,(aw-74)*zoom/(fitX*2))
+  scaleY=focus?scale:Math.min(scale*1.8,(ah-40)*zoom/(fitY*2))
+  cx=aw/2+panX;cy=ah/2+49+panY
+ }
+ for(const p of screen){
+  p.x=(drag&&!three?cx+panX-drag.panX:cx)+p.x*scaleX;p.y=(drag&&!three?cy+panY-drag.panY:cy)+p.y*scaleY
+  p.r=(2.2+near[p.i].size*1.64)*Math.sqrt(zoom)*clamp(p.k,.78,1.28)*(mobile?.87:1)
+ }
+}
+function request(){if(!raf)raf=requestAnimationFrame(draw)}
+function dot(p,r,fill){ctx.fillStyle=fill;ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fill()}
+function draw(time){
+ raf=0
+ if(spin){yaw+=Math.min(40,time-last)*.00017;request()}
+ last=time
+ if(heat>.005&&!focus){tick();heat*=.968;request()}
+ project()
+ ctx.clearRect(0,0,w,h)
+ const lead=drag?.i>=0?drag.i:hover>=0?hover:sel
+ const isNear=i=>lead>=0?i===lead||near[lead].has(i):group<0||nodes[i].g===group
+ const tags=[]
+ for(const [a,b,r] of edges){
+  const p=screen[a],o=screen[b],lit=lead===a||lead===b,alert=r==='冲突'
+  ctx.strokeStyle=lit?(alert?'#fa8f82':shade(lead===a?b:a)):alert?'#bd746b':'#90909e'
+  ctx.lineWidth=lit?1.8:alert?1.35:1
+  ctx.globalAlpha=lit?.94:!isNear(a)||!isNear(b)?.11:alert?.8:.44*clamp((p.k+o.k)/2,.5,1)
+  if(alert||changed&&a===3)ctx.setLineDash([5,5])
+  ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(o.x,o.y);ctx.stroke();ctx.setLineDash([])
+  if(lit||alert&&lead<0&&group<0)tags.push({x:(p.x+o.x)/2,y:(p.y+o.y)/2,r,color:ctx.strokeStyle})
+ }
+ const points=active.map(n=>screen[n.id]).sort((a,b)=>a.z-b.z),boxes=[]
+ for(const p of points){
+  const i=p.i,c=shade(i),on=isNear(i),hot=i===lead
+  ctx.globalAlpha=on?clamp(p.k,.68,1):.22
+  if(hot||changed&&[7,4].includes(i)){dot(p,p.r+9,c+'2b');dot(p,p.r+4,c+'55')}
+  dot(p,p.r+(hot?2:0),c)
+  if(hot){ctx.strokeStyle='#fff';ctx.lineWidth=1.4;ctx.stroke()}
+  boxes.push({x:p.x,y:p.y,bw:2*p.r+5,bh:2*p.r+5})
+  p.label=null
+ }
+ ctx.textAlign='center';ctx.textBaseline='middle'
+ const fits=(x,y,bw,bh)=>x>=bw/2&&x<=w-bw/2&&y>bh/2&&y<h-bh/2&&!boxes.some(b=>Math.abs(x-b.x)<(b.bw+bw)/2&&Math.abs(y-b.y)<(b.bh+bh)/2)
+ const rank=p=>(p.i===lead?100:isNear(p.i)?50:0)+near[p.i].size+p.k
+ for(const p of points.sort((a,b)=>rank(b)-rank(a))){
+  const i=p.i,lit=isNear(i),main=near[i].size>2||lead===i
+  if(!lit&&mobile||!main&&zoom<.77&&lead<0)continue
+  const font=(mobile?11.5:13)+(main?2:0)
+  ctx.font=(main?'600 ':'400 ')+font+'px "Microsoft YaHei",sans-serif'
+  const text=name(i),bw=ctx.measureText(text).width+6,bh=font+5,dy=p.r+bh/2+4,dx=p.r+bw/2+5
+  for(const [x,y] of [[p.x,p.y+dy],[p.x,p.y-dy],[p.x+dx,p.y],[p.x-dx,p.y]]){
+   if(!fits(x,y,bw,bh))continue
+   ctx.globalAlpha=lit?clamp(p.k+.03,.72,1):.26
+   ctx.lineWidth=4;ctx.strokeStyle='#19191e';ctx.strokeText(text,x,y)
+   ctx.fillStyle=lead===i?'#fff':main?'#f0eff6':'#cbcbd7';ctx.fillText(text,x,y)
+   p.label={x,y,bw,bh};boxes.push(p.label);break
+  }
+ }
+ ctx.globalAlpha=1;ctx.font='12px "Microsoft YaHei",sans-serif'
+ for(const {x,y,r,color} of tags){
+  const bw=ctx.measureText(r).width+10
+  if(!fits(x,y,bw,19))continue
+  ctx.fillStyle='#19191e';ctx.fillRect(x-bw/2,y-9,bw,18);ctx.fillStyle=color;ctx.fillText(r,x,y)
+  boxes.push({x,y,bw,bh:19})
+ }
+}
+let saved=null
+function setSpin(on){spin=on;$('#spin').setAttribute('aria-pressed',String(on));request()}
+function resetView(){yaw=pitch=panX=panY=0;zoom=1;setSpin(false);$('#level').textContent='100%'}
+function layoutLocal(){
+ if(!saved)saved=nodes.map(n=>[n.x,n.y,n.z])
+ nodes[sel].x=nodes[sel].y=nodes[sel].z=0
+ let j=0
+ for(const i of near[sel].keys()){
+  const angle=2*Math.PI*j/near[sel].size-.65
+  Object.assign(nodes[i],{x:145*Math.cos(angle),y:145*Math.sin(angle),z:j%2?45:-45});j++
+ }
+}
+function select(i,local=false){
+ if(saved){nodes.forEach((n,k)=>{[n.x,n.y,n.z]=saved[k]});saved=null}
+ sel=i;focus=i>=0&&local;hover=group=-1;resetView();prepare()
+ if(focus)layoutLocal()
+ $('#panel').hidden=i<0;$('main').classList.toggle('open',i>=0)
+ $('#hits').hidden=true
+ for(const b of $('#groups').children)b.setAttribute('aria-pressed','false')
+ if(i<0)return
+ const n=nodes[i]
+ $('#title').textContent=name(i)
+ $('#source').textContent=categories[n.g]+' · '+n.quotes.length+' 段对话'
+ const changes={3:'暂停向云端发送票据原图，保留之前的讨论。',4:'检查网络恢复后，原图有没有离开门店。',7:'本地识别拿不准时，交给店员核对。'}
+ $('#desc').textContent=changed&&changes[i]||n.desc
+ $('#quotes').innerHTML=n.quotes.map(([src,text])=>'<details><summary>原文 · '+src+'</summary><blockquote>“'+text+'”</blockquote></details>').join('')
+ $('#local').textContent=focus?'返回完整关系图':'只看直接关联'
+ $('#connections').innerHTML=[...near[i]].map(([id,r])=>'<button data-id="'+id+'"><span><i style="--c:'+shade(id)+'"></i>'+name(id)+'</span><small style="color:'+(r==='冲突'?'#ff958b':'#b7b5c3')+'">'+r+' ›</small></button>').join('')
+ $('#change').hidden=![0,2,3,4,7].includes(i)
+ $('#impact').textContent=changed?'已试改 · 停用云端复核，改测原图是否留在店内。远程查账不变。':'如果原图不能外传，改由店员核对会怎样？'
+ $('#trial').textContent=changed?'撤销试改':'试试改用店员核对'
+ $('#panel').scrollTop=0
+}
+function mode(on){
+ three=on;resetView()
+ $('#space').setAttribute('aria-pressed',String(on));$('#flat').setAttribute('aria-pressed',String(!on))
+ $('#spin').hidden=!on;$('#hint').textContent=on?'拖动圆点 · 拖空白旋转':'拖动圆点 · 拖空白平移'
+}
+function magnify(v){zoom=clamp(v,.55,3);$('#level').textContent=Math.round(zoom*100)+'%';request()}
+$('#flat').onclick=()=>mode(false);$('#space').onclick=()=>mode(true)
+$('#home').onclick=()=>{select(-1);settle()}
+$('#spin').onclick=()=>setSpin(!spin)
+$('#minus').onclick=()=>magnify(zoom/1.2);$('#plus').onclick=()=>magnify(zoom*1.2)
+$('#level').onclick=()=>{panX=panY=0;magnify(1)}
+$('#close').onclick=$('#list').onclick=()=>select(-1)
+$('#local').onclick=()=>select(sel,!focus)
+$('#trial').onclick=()=>{changed=!changed;select(0,true)}
+$('#connections').onclick=e=>{const b=e.target.closest('button');if(b)select(+b.dataset.id,focus)}
+categories.forEach((label,i)=>{
+ const b=document.createElement('button');b.innerHTML='<i style="--c:'+colors[i]+'"></i>'+label
+ b.onclick=()=>{const next=group===i?-1:i;select(-1);group=next;b.setAttribute('aria-pressed',String(next===i));request()}
+ $('#groups').append(b)
+})
+const search=$('#query'),hits=$('#hits')
+function find(){
+ const word=search.value.toLowerCase().trim()
+ const matches=nodes.filter(n=>[name(n.id),n.desc,...n.quotes.flat()].join(' ').toLowerCase().includes(word))
+ hits.innerHTML=matches.map(n=>'<button data-id="'+n.id+'">'+name(n.id)+'<small>'+n.source+'</small></button>').join('')||'没有找到相关内容'
+ hits.hidden=false
+}
+search.onfocus=search.oninput=find
+hits.onclick=e=>{const b=e.target.closest('button');if(b){select(+b.dataset.id,true);search.value='';search.blur()}}
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('.search'))hits.hidden=true})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){if(!hits.hidden){hits.hidden=true;search.blur()}else select(-1)}
+ if(e.target===search){if(e.key==='Enter')hits.querySelector('button')?.click();return}
+ if(e.key==='+'||e.key==='=')magnify(zoom*1.2)
+ if(e.key==='-')magnify(zoom/1.2)
+})
+function hit(x,y){
+ let index=-1,d=Infinity
+ for(const n of active){
+  const p=screen[n.id];if(!p)continue
+  const b=p.label
+  if(b&&Math.abs(x-b.x)<b.bw/2&&Math.abs(y-b.y)<b.bh/2)return n.id
+  const r=Math.hypot(p.x-x,p.y-y)
+  if(r<d&&r<Math.max(p.r+5,mobile?21:13)){index=n.id;d=r}
+ }
+ return index
+}
+function span(){const [a,b]=pointers.values();return Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))}
+canvas.onpointerdown=e=>{
+ if(e.button!==0)return
+ canvas.setPointerCapture(e.pointerId);setSpin(false)
+ const x=e.offsetX,y=e.offsetY
+ pointers.set(e.pointerId,{x,y})
+ if(pointers.size>1){drag=null;pinch={d:span(),zoom};return}
+ const i=hit(x,y)
+ drag={x,y,i,yaw,pitch,panX,panY,moved:false,start:i>=0?{...nodes[i]}:null,k:screen[i]?.k||1}
+}
+canvas.onpointermove=e=>{
+ const x=e.offsetX,y=e.offsetY
+ if(!pointers.has(e.pointerId)){
+  if(e.pointerType!=='mouse')return
+  const next=hit(x,y);if(next!==hover){hover=next;canvas.style.cursor=hover<0?'grab':'pointer';request()}return
+ }
+ pointers.set(e.pointerId,{x,y})
+ if(pinch&&pointers.size>1){magnify(pinch.zoom*span()/pinch.d);return}
+ if(!drag)return
+ const dx=x-drag.x,dy=y-drag.y
+ if(!drag.moved&&Math.hypot(dx,dy)<4)return
+ drag.moved=true
+ if(drag.i>=0){
+  const n=nodes[drag.i],u=dx/(scaleX*drag.k),v=dy/(scaleY*drag.k),start=drag.start
+  n.x=start.x+u*Math.cos(yaw)+v*Math.sin(pitch)*Math.sin(yaw)
+  n.y=start.y+v*Math.cos(pitch)
+  n.z=start.z+u*Math.sin(yaw)-v*Math.sin(pitch)*Math.cos(yaw)
+  heat=1
+ }else if(three&&!e.shiftKey){yaw=drag.yaw+dx*.008;pitch=clamp(drag.pitch-dy*.008,-1.4,1.4)}
+ else{panX=drag.panX+dx;panY=drag.panY+dy}
+ request()
+}
+function release(e){
+ pointers.delete(e.pointerId)
+ const prev=drag;drag=pinch=null;hover=-1
+ if(prev&&!prev.moved&&e.type==='pointerup')select(prev.i,focus||mobile)
+ request()
+}
+canvas.onpointerup=canvas.onpointercancel=release
+canvas.onpointerleave=()=>{hover=-1;request()}
+canvas.onwheel=e=>{e.preventDefault();magnify(zoom*Math.exp(-e.deltaY*.0013))}
+prepare();resize();settle();mode(true)
+new ResizeObserver(resize).observe(canvas)
+</script>
+</body>
+</html>
+

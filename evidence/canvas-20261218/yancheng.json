@@ -1,0 +1,13 @@
+{
+  "file": "D:/OpenAI/CodexHome/visualizations/2026/12/18/01a2887f-ef90-75e0-b377-50458877ac6e/yancheng.html",
+  "sha256": "9739227BE722C9650BC4FCF4395AD6FA95FFA9A7DBE65BFFADD4F59686396659",
+  "script": "verify-yancheng.cjs",
+  "widths": [
+    1024,
+    736,
+    390,
+    320
+  ],
+  "passed": 372,
+  "limits": "Simulated DOM, estimated geometry. No physical devices or browser."
+}

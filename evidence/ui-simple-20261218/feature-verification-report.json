@@ -1,0 +1,469 @@
+{
+  "checks": [
+    {
+      "phase": "mock-flow",
+      "name": "独立测试服务已载入 mock 项目",
+      "ok": true,
+      "detail": "demo-ticket"
+    },
+    {
+      "phase": "mock-flow",
+      "name": "模拟模式在界面中明确标识",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "手机首页主按钮可见",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "手机首页没有横向溢出",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 开始检查",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "开始检查"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "mock 复核生成待裁决冲突",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "导航 复制摘要",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "设置 .snapshot-form input",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "value": "草稿基线"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 保存当前版本",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "保存当前版本"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "可先冻结草稿快照",
+      "ok": true,
+      "detail": [
+        {
+          "id": "v1",
+          "valid": false
+        }
+      ]
+    },
+    {
+      "phase": "mock-flow",
+      "name": "导航 检查结果",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "手机检查页没有横向溢出",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 试试这个改法",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "试试这个改法"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "设置 .resolution-note-row input",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "value": "采用本地识别与人工复核，确保满足锁定约束"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 确认并再次检查",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "确认并再次检查"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "改写裁决通过重检",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 全选待确认的建议",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "全选待确认的建议"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 采纳所选",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "采纳所选（3）"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "人工改写步骤进入 adopted_steps 且保留原建议",
+      "ok": true,
+      "detail": {
+        "item_id": "A-A1",
+        "code": "A1",
+        "branch": "A",
+        "text": "断网时使用本地 OCR 识别，低置信度票据由店员人工核对；票据原图仅保存在门店电脑，网络恢复后也不上传原图。",
+        "original_text": "建议断网时将原图放入本地队列，使用本地 OCR。网络恢复后把积压的原图发给云端 OCR 复核，减少错单。",
+        "modified": true,
+        "note": "采用本地识别与人工复核，确保满足锁定约束"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "导航 复制摘要",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "交接页展示原建议、交接稿与采纳理由",
+      "ok": true,
+      "detail": {
+        "rewrites": 1,
+        "resolutions": 1
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "追溯摘要包含真实原句和改写结果",
+      "ok": true,
+      "detail": {
+        "original": "建议断网时将原图放入本地队列，使用本地 OCR。网络恢复后把积压的原图发给云端 OCR 复核，减少错单。",
+        "final": "断网时使用本地 OCR 识别，低置信度票据由店员人工核对；票据原图仅保存在门店电脑，网络恢复后也不上传原图。"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "追溯摘要包含人工裁决备注与动作",
+      "ok": true,
+      "detail": 1
+    },
+    {
+      "phase": "mock-flow",
+      "name": "追溯摘要不写入 handoff.md",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "最近快照已过期时明确标出有修改",
+      "ok": true,
+      "detail": "v1 后有修改"
+    },
+    {
+      "phase": "mock-flow",
+      "name": "设置 .snapshot-form input",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "value": "有效交接稿"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 保存当前版本",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "保存当前版本"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "可冻结有效执行稿快照",
+      "ok": true,
+      "detail": {
+        "id": "v2",
+        "valid": true
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "仅恢复相同范围和内容后，交接稿判定为已同步",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "导航 版本与用量",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "历史版本自动选中最新有效快照",
+      "ok": true,
+      "detail": "v2有效交接稿12/18 14:02 · 要求版本 v1有效4 条步骤"
+    },
+    {
+      "phase": "mock-flow",
+      "name": "忽略生成时间后显示内容一致和 +0 / −0",
+      "ok": true,
+      "detail": {
+        "selected": "v2有效交接稿12/18 14:02 · 要求版本 v1有效4 条步骤",
+        "deltas": [
+          "+0 行",
+          "−0 行"
+        ],
+        "same": "内容一致",
+        "empty": "有效内容一致除生成时间外，v2 与当前交接稿没有逐行差异。"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "可切换查看草稿快照",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "phase": "mock-flow",
+      "name": "草稿与有效稿切换显示状态变化提示",
+      "ok": true,
+      "detail": {
+        "state": "草稿快照 → 有效执行稿",
+        "banner": "对比对象已从草稿变为有效执行稿。",
+        "added": [
+          "+7 行",
+          "−2 行"
+        ],
+        "addedRows": 7,
+        "removedRows": 2,
+        "text": " # ThreadMind 续聊摘要 · 门店票据助手−> 要求版本 v1 · 生成时间 2026-12-18T14:02:00+08:00 · **草稿：还有内容未确认，请不要按这份草稿执行。**+> 要求版本 v1 · 生成时间 2026-12-18T14:02:02+08:00 > 请遵守以下要求，只采用我已确认的建议。 ## 1. 必须遵守的要求（已锁定约束）…省略 2 行未变化内容 3. **U2b · 断网时仍能完成识别。**（锁定） ## 2. 已采纳步骤−- 尚有 3 条建议待确认。+1. [A1·修改] 断网时使用本地 OCR 识别，低置信度票据由店员人工核对；票据原图仅保存在门店电脑，网络恢复后也不上传原图。+2. [A2] 建议对低置信度识别结果增加人工复核页面。+3. [B1] 建议全程在本机完成识别，低置信度的票据由店员核对。+4. [B2] 每天关店后仅同步当日总金额，方便店主远程查账。 ## 3. 如何检查是否完成（验收条件） - [ ] U1 断网与恢复网络后均无票据原图外发，原图仅保存在门店电脑。 - [ ] U2a 支持按日导出 CSV 汇总。 - [ ] U2b 断网状态下可完成票据识别。+## 4. 我做过的选择+- A1 对「票据原图只能保存在门店电脑，不能传出门店。」→ 修改：采用本地识别与人工复核，确保满足锁定约束"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "真实逐行新增差异已渲染",
+      "ok": true,
+      "detail": {
+        "addedRows": 7,
+        "removedRows": 2,
+        "deltas": [
+          "+7 行",
+          "−2 行"
+        ]
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "设置 #snapshot-compare-target",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "value": "v2"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "可选择其他冻结快照作为对比对象",
+      "ok": true,
+      "detail": {
+        "direction": "v2 · 有效交接稿 相对 v1",
+        "caption": "v1 → v2 · 有效交接稿按行比较，已忽略生成时间；状态：草稿快照 → 有效执行稿",
+        "state": "草稿快照 → 有效执行稿"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 完整正文",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "完整正文"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "可切换查看冻结快照完整正文",
+      "ok": true,
+      "detail": "# ThreadMind 续聊摘要 · 门店票据助手\n\n> 要求版本 v1 · 生成时间 2026-12-18T14:02:00+08:00 · **草稿：还有内容未确认，请不要按这份草稿执行。**\n"
+    },
+    {
+      "phase": "mock-flow",
+      "name": "点击 变更对比",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false,
+        "text": "变更对比"
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "导航 复制摘要",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "导航 版本与用量",
+      "ok": true,
+      "detail": {
+        "found": true,
+        "disabled": false
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "范围变更后显示真实逐行删除差异",
+      "ok": true,
+      "detail": {
+        "removedRows": 6,
+        "deltas": [
+          "+0 行",
+          "−6 行"
+        ]
+      }
+    },
+    {
+      "phase": "mock-flow",
+      "name": "差异文本展示被移除的已采纳步骤标题",
+      "ok": true,
+      "detail": " # ThreadMind 续聊摘要 · 门店票据助手 > 要求版本 v1 · 生成时间 2026-12-18T14:02:02+08:00−> 请遵守以下要求，只采用我已确认的建议。 ## 1. 必须遵守的要求（已锁定约束） 1. **U1 · 票据原图只能保存在门店电脑，不能"
+    },
+    {
+      "phase": "mobile-layout",
+      "name": "390px 交接追溯摘要单列且改写内容纵向排列",
+      "ok": true,
+      "detail": {
+        "sectionCount": 2,
+        "stackedSections": true,
+        "stackedCells": true
+      }
+    },
+    {
+      "phase": "mobile-layout",
+      "name": "390px 交接追溯页无页面级横向溢出",
+      "ok": true,
+      "detail": {
+        "viewport": 390,
+        "doc": 390,
+        "body": 390,
+        "offenders": []
+      }
+    },
+    {
+      "phase": "mobile-layout",
+      "name": "390px 历史版本比较页无页面级横向溢出",
+      "ok": true,
+      "detail": {
+        "viewport": 390,
+        "doc": 390,
+        "body": 390,
+        "offenders": []
+      }
+    },
+    {
+      "phase": "mobile-layout",
+      "name": "390px 比较控件收束在快照面板内",
+      "ok": true,
+      "detail": {
+        "compareWidth": 322,
+        "panelWidth": 324,
+        "pickerWidth": 296,
+        "tabTop": 886
+      }
+    },
+    {
+      "phase": "mobile-layout",
+      "name": "页面运行期间无控制台错误",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "phase": "mobile-layout",
+      "name": "页面运行期间无失败网络请求",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "issues": [],
+  "console_errors": [],
+  "network_errors": [],
+  "screenshots": [
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\home.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\phone.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\summary.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\review.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\summary.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\desktop-01-handoff-trace.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\desktop-02-history-same.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\desktop-03-history-diff.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\summary.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\mobile-01-handoff-trace.png",
+    "C:\\Users\\huxin\\AppData\\Local\\Temp\\tm-simple-shots\\mobile-02-history-diff.png"
+  ],
+  "summary": {
+    "total": 50,
+    "passed": 50,
+    "failed": 0,
+    "console_errors": 0,
+    "network_errors": 0
+  }
+}

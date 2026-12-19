@@ -1,0 +1,375 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-17T23:11:49+08:00",
+  "purpose": "ThreadMind 盐城平台真实复核端到端验证",
+  "platform": {
+    "base_url": "https://opencsg.com/aigateway/v1",
+    "model": "deepseek-v4.1-flash-1017",
+    "mode": "platform",
+    "mock": false,
+    "key_configured": true,
+    "prompt_version": "tm-v1",
+    "review_max_tokens": 4096
+  },
+  "smoke_call": {
+    "status": "ok",
+    "model": "deepseek-v4-1-flash-261017",
+    "request_id": "021797520253056a2a01932f8660c245d7665ce97d575e2a6a083",
+    "latency_ms": 2024,
+    "client_elapsed_ms": 2052,
+    "finish_reason": "stop",
+    "response_nonempty": true,
+    "usage": {
+      "prompt_tokens": 42,
+      "completion_tokens": 37,
+      "total_tokens": 79,
+      "cached_tokens": 0,
+      "reasoning_tokens": 35
+    }
+  },
+  "scenarios": [
+    {
+      "project_id": "demo-ticket",
+      "scenario_id": "ticket-base",
+      "scenario_name": "票据样例一 · 同一阶段两个方案",
+      "first_review": {
+        "mode": "platform",
+        "model": "deepseek-v4-1-flash-261017",
+        "created_at": "2026-12-17T23:11:03+08:00",
+        "summary": "A-A1 因把原图上传云端违反 c1，其余建议与各约束不相交或已维持约束，无需额外冲突。",
+        "conflict_count": 1,
+        "conflicts": [
+          {
+            "constraint_code": "U1",
+            "item_code": "A1",
+            "branch": "A",
+            "verdict": "violated",
+            "severity": "blocking",
+            "source": "rule+platform",
+            "summary": "建议在网络恢复后把积压的票据原图发给云端 OCR 复核，直接违反“票据原图只能保存在门店电脑，不能传出门店”的硬约束，应改为仅在本机复核或传非原图数据。",
+            "evidence_quote": "网络恢复后把积压的原图发给云端 OCR 复核，减少错单。"
+          }
+        ],
+        "check_count": 15,
+        "invalid_quotes": 0,
+        "rule_platform_disagreements": 0,
+        "constraint_count": 3,
+        "platform_call": {
+          "request_id": "021797520254967a2a01932f8660c245d7665ce97d575e2749e9e",
+          "model": "deepseek-v4-1-flash-261017",
+          "latency_ms": 9499,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 1101,
+            "completion_tokens": 1969,
+            "total_tokens": 3070,
+            "cached_tokens": 0,
+            "reasoning_tokens": 922
+          }
+        },
+        "request_elapsed_ms": 9518
+      },
+      "workflow_actions": [
+        "resolve U1 × A1: modify",
+        "user adopt pending suggestions: AA2, BB1, BB2"
+      ],
+      "merge": {
+        "valid": true,
+        "rechecked": true,
+        "blocked_count": 0,
+        "pending_count": 0,
+        "adopted_steps": [
+          {
+            "branch": "A",
+            "code": "A1",
+            "modified": true,
+            "text": "断网时将票据原图保存在门店电脑的本地队列，仅在本机运行 OCR 识别；低置信度结果由店员人工核对，网络恢复后也不上传原图，只同步不含原图的识别文本。"
+          },
+          {
+            "branch": "A",
+            "code": "A2",
+            "modified": false,
+            "text": "建议对低置信度识别结果增加人工复核页面。"
+          },
+          {
+            "branch": "B",
+            "code": "B1",
+            "modified": false,
+            "text": "建议全程在本机完成识别，低置信度的票据由店员核对。"
+          },
+          {
+            "branch": "B",
+            "code": "B2",
+            "modified": false,
+            "text": "每天关店后仅同步当日总金额，方便店主远程查账。"
+          }
+        ],
+        "deferred_count": 1,
+        "excluded_count": 0,
+        "out_of_scope_codes": [],
+        "final_check_count": 12
+      },
+      "handoff": {
+        "chars": 596,
+        "lines": 27,
+        "draft": false,
+        "snapshot_id": "v1",
+        "snapshot_valid": true
+      },
+      "usage": {
+        "calls": 1,
+        "ok": 1,
+        "total_tokens": 3070,
+        "latest_request_id": "021797520254967a2a01932f8660c245d7665ce97d575e2749e9e"
+      },
+      "checks": {
+        "locked_constraints_present": true,
+        "acceptance_present": true,
+        "user_confirmation_notice_present": true,
+        "preview_download_snapshot_identical": true,
+        "persisted_after_reload": true,
+        "platform_mode": true,
+        "original_upload_removed": true,
+        "replacement_step_present": true,
+        "deferred_not_in_execution_handoff": true
+      }
+    },
+    {
+      "project_id": "demo-exhibition",
+      "scenario_id": "ticket-exhibition",
+      "scenario_name": "票据样例二 · 只改变适用范围",
+      "first_review": {
+        "mode": "platform",
+        "model": "deepseek-v4-1-flash-261017",
+        "created_at": "2026-12-17T23:11:12+08:00",
+        "summary": "各建议均未违反已确认硬约束：展会演示版与门店试点范围不相交，本机识别与汇总金额同步分别满足原图不出店、断网可用和不上传原图的要求，未发现需要核实的冲突。",
+        "conflict_count": 0,
+        "conflicts": [],
+        "check_count": 15,
+        "invalid_quotes": 0,
+        "rule_platform_disagreements": 0,
+        "constraint_count": 3,
+        "platform_call": {
+          "request_id": "0217975202656980ee260dfd2a9fd54be3b56f3e8884a83764304",
+          "model": "deepseek-v4-1-flash-261017",
+          "latency_ms": 7147,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 1097,
+            "completion_tokens": 1325,
+            "total_tokens": 2422,
+            "cached_tokens": 0,
+            "reasoning_tokens": 482
+          }
+        },
+        "request_elapsed_ms": 7190
+      },
+      "workflow_actions": [
+        "user adopt pending suggestions: AA2, BB1, BB2"
+      ],
+      "merge": {
+        "valid": true,
+        "rechecked": true,
+        "blocked_count": 0,
+        "pending_count": 0,
+        "adopted_steps": [
+          {
+            "branch": "A",
+            "code": "A2",
+            "modified": false,
+            "text": "建议对低置信度识别结果增加人工复核页面。"
+          },
+          {
+            "branch": "B",
+            "code": "B1",
+            "modified": false,
+            "text": "建议全程在本机完成识别，低置信度的票据由店员核对。"
+          },
+          {
+            "branch": "B",
+            "code": "B2",
+            "modified": false,
+            "text": "每天关店后仅同步当日总金额，方便店主远程查账。"
+          }
+        ],
+        "deferred_count": 1,
+        "excluded_count": 0,
+        "out_of_scope_codes": [
+          "AA1"
+        ],
+        "final_check_count": 9
+      },
+      "handoff": {
+        "chars": 450,
+        "lines": 22,
+        "draft": false,
+        "snapshot_id": "v1",
+        "snapshot_valid": true
+      },
+      "usage": {
+        "calls": 1,
+        "ok": 1,
+        "total_tokens": 2422,
+        "latest_request_id": "0217975202656980ee260dfd2a9fd54be3b56f3e8884a83764304"
+      },
+      "checks": {
+        "locked_constraints_present": true,
+        "acceptance_present": true,
+        "user_confirmation_notice_present": true,
+        "preview_download_snapshot_identical": true,
+        "persisted_after_reload": true,
+        "platform_mode": true,
+        "no_false_conflict": true,
+        "exhibition_item_out_of_scope": true,
+        "exhibition_item_not_in_handoff": true
+      }
+    },
+    {
+      "project_id": "demo-appointment",
+      "scenario_id": "appointment",
+      "scenario_name": "预约样例 · 两个入口共享名额",
+      "first_review": {
+        "mode": "platform",
+        "model": "deepseek-v4-1-flash-261017",
+        "created_at": "2026-12-17T23:11:48+08:00",
+        "summary": "A 分支的两条建议分别违反了名额共用、订单去重和短信发送时序三项硬约束，B 分支的建议基本满足约束，其中 B3 属于隔离的培训环境，不相关。",
+        "conflict_count": 3,
+        "conflicts": [
+          {
+            "constraint_code": "U1",
+            "item_code": "A1",
+            "branch": "A",
+            "verdict": "violated",
+            "severity": "blocking",
+            "source": "rule+platform",
+            "summary": "前台和小程序各自维护可用时段，只在各自入口确认，技师与时段占用无法统一，同一时段可能被重复占用，直接违反共用名额约束",
+            "evidence_quote": "前台和小程序分别维护自己的可用时段，每次只查本端余量，先各自在本端确认，晚上同步两端订单。"
+          },
+          {
+            "constraint_code": "U2a",
+            "item_code": "A1",
+            "branch": "A",
+            "verdict": "violated",
+            "severity": "blocking",
+            "source": "rule+platform",
+            "summary": "两个入口各自确认、晚上同步订单，同一客户重复提交或在两个入口各确认一次会产生两笔订单，违反同一预约只能生成一个订单的约束",
+            "evidence_quote": "前台和小程序分别维护自己的可用时段，每次只查本端余量，先各自在本端确认，晚上同步两端订单。"
+          },
+          {
+            "constraint_code": "U2b",
+            "item_code": "A2",
+            "branch": "A",
+            "verdict": "violated",
+            "severity": "blocking",
+            "source": "rule+platform",
+            "summary": "提交后立即发送预约成功短信，写入失败之后再解释，这使短信早于订单写入数据库，违反短信只能在预约成功后发出的约束",
+            "evidence_quote": "客户点击提交立即发送预约成功短信，写入失败再解释。"
+          }
+        ],
+        "check_count": 20,
+        "invalid_quotes": 0,
+        "rule_platform_disagreements": 0,
+        "constraint_count": 4,
+        "platform_call": {
+          "request_id": "021797520298280a2a01932f8660c245d7665ce97d575e23b7e9a",
+          "model": "deepseek-v4-1-flash-261017",
+          "latency_ms": 10589,
+          "finish_reason": "stop",
+          "usage": {
+            "prompt_tokens": 1172,
+            "completion_tokens": 2305,
+            "total_tokens": 3477,
+            "cached_tokens": 1152,
+            "reasoning_tokens": 740
+          }
+        },
+        "request_elapsed_ms": 34655
+      },
+      "workflow_actions": [
+        "resolve U1 × A1: modify",
+        "resolve U2a × A1: modify",
+        "resolve U2b × A2: modify",
+        "user adopt pending suggestions: BB1, BB2"
+      ],
+      "merge": {
+        "valid": true,
+        "rechecked": true,
+        "blocked_count": 0,
+        "pending_count": 0,
+        "adopted_steps": [
+          {
+            "branch": "A",
+            "code": "A1",
+            "modified": true,
+            "text": "两个入口共用同一张预约表，对技师与时段的有效占用做原子校验并写入；以客户和请求编号做幂等去重，保证同一请求只生成一个订单。"
+          },
+          {
+            "branch": "A",
+            "code": "A2",
+            "modified": true,
+            "text": "预约信息先写入同一预约表并持久化，事务提交后发送确认短信；短信发送失败时重试，沿用原订单号，不重复下单。"
+          },
+          {
+            "branch": "B",
+            "code": "B1",
+            "modified": false,
+            "text": "两个入口使用同一预约表，对技师与时段的有效占用做原子校验并写入，以客户和请求编号去重，提交成功后发送确认短信。"
+          },
+          {
+            "branch": "B",
+            "code": "B2",
+            "modified": false,
+            "text": "短信发送失败时重试发送，沿用原订单号。"
+          }
+        ],
+        "deferred_count": 0,
+        "excluded_count": 0,
+        "out_of_scope_codes": [
+          "BB3"
+        ],
+        "final_check_count": 16
+      },
+      "handoff": {
+        "chars": 852,
+        "lines": 31,
+        "draft": false,
+        "snapshot_id": "v1",
+        "snapshot_valid": true
+      },
+      "usage": {
+        "calls": 2,
+        "ok": 2,
+        "total_tokens": 8745,
+        "latest_request_id": "021797520298280a2a01932f8660c245d7665ce97d575e23b7e9a"
+      },
+      "checks": {
+        "locked_constraints_present": true,
+        "acceptance_present": true,
+        "user_confirmation_notice_present": true,
+        "preview_download_snapshot_identical": true,
+        "persisted_after_reload": true,
+        "platform_mode": true,
+        "duplicate_slot_conflict_detected": true,
+        "duplicate_order_conflict_detected": true,
+        "sms_before_commit_conflict_detected": true,
+        "sms_retry_not_false_positive": true,
+        "sms_retry_step_adopted": true
+      }
+    }
+  ],
+  "verification_summary": {
+    "scenarios_passed": 3,
+    "all_platform_mode": true,
+    "all_invalid_quotes_zero": true,
+    "all_handoff_sources_identical": true,
+    "all_persisted_after_reload": true,
+    "total_tokens_across_reviews": 8969,
+    "total_smoke_tokens": 79
+  },
+  "sanitization": {
+    "api_key_included": false,
+    "authorization_header_included": false,
+    "real_customer_materials_included": false,
+    "only_synthetic_fixture_text_included": true
+  }
+}

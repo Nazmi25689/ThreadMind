@@ -1,0 +1,4081 @@
+import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
+import { conversations } from './conversations.js'
+import { candidates, addIdeas, states, sensitiveLines } from './memory.js'
+import {unassigned,cleanName,topicKey,topicIndex,prepareTopics,resolveTopics} from './topics.js'
+import { changes } from './changes.js'
+import competition from './yancheng.json'
+import shell from './shell.html?raw'
+import {renderRail, renderOverviewScreen, renderAgentScreen, renderMcpScreen} from './hub-view.js'
+import './canvas.css'
+import './web.css'
+import './inline.css'
+import './hub.css'
+document.querySelector('#root').innerHTML = shell
+const root = document.getElementById('tm-shop'),
+  $ = (s) => root.querySelector(s)
+const area = $('#tm-area'),
+  stage = $('#tm-stage'),
+  zones = $('#tm-zones'),
+  nodes = $('#tm-nodes'),
+  lines = $('#tm-lines'),
+  labels = $('#tm-labels'),
+  source = $('#tm-source'),
+  q = $('#tm-q'),
+  results = $('#tm-results'),
+  shade = $('#tm-shade'),
+  dlg = $('#tm-dialog')
+const esc = (s) =>
+  String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+const clone = (o) => JSON.parse(JSON.stringify(o)),
+  clamp = (n, a, b) => Math.max(a, Math.min(b, n))
+const paths = {
+  menu: 'M3 6h18M3 12h18M3 18h18',
+  leaf: 'M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0m0 0c6 0 1 13 8 13m6 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0M11 14l7-7m-5 5c-1-6 2-9 9-10 0 7-3 10-9 10Z',
+  down: 'm6 9 6 6 6-6',
+  search: 'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0m-2 5 5 6',
+  undo: 'M9 5 3 11l6 6M3 11h11a7 7 0 0 1 7 7v1',
+  camera:
+    'M3 6h4l2-3h6l2 3h4q1 0 1 2v11q0 2-2 2H4q-2 0-2-2V8q0-2 1-2Zm13.3 7a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 1 1 8.6 0',
+  lock: 'M6 10h12q2 0 2 2v8q0 1-2 1H6q-2 0-2-1v-8q0-2 2-2Zm1 0V7a5 5 0 1 1 10 0v3m-5 5v2',
+  cloud: 'M6 19a5 5 0 0 1-.5-10A7 7 0 0 1 19 10a4.6 4.6 0 0 1-.5 9Z',
+  close: 'M5 5l14 14M19 5 5 19',
+  left: 'M20 12H4m7-7-7 7 7 7',
+  right: 'M4 12h16m-7-7 7 7-7 7',
+  chat: 'M6 3h12q4 0 4 4v7q0 4-4 4h-8l-5 4v-4q-3 0-3-4V7q0-4 4-4Zm1 8h.1m4.9 0h.1m4.9 0h.1',
+  edit: 'm4 16 13-13 4 4L8 20l-5 1Zm10-10 4 4',
+  expand: 'M6 18 18 6M7 6h11v11',
+  home: 'M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3m13-4a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+  tidy: 'M3 3h7v7H3zM14 14h7v7h-7zM3 14h7v7H3zM17.5 2v9M13 6.5h9',
+}
+const ico = (k) =>
+  '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' +
+  paths[k] +
+  '"/></svg>'
+const btn = (a, t, cls = '', attrs = '') =>
+  '<button type="button" class="' +
+  cls +
+  '" data-a="' +
+  a +
+  '" ' +
+  attrs +
+  '>' +
+  t +
+  '</button>'
+const ib = (a, k, label) => btn(a, ico(k), '', 'aria-label="' + label + '"')
+$('[data-a=menu]').innerHTML = ico('menu')
+$('[data-a=undo]').innerHTML =
+  ico('undo') + '<span class="undo-text">撤销</span>'
+$('#tm-mag').innerHTML = ico('search')
+for (const name of ['home', 'tidy'])
+  $('[data-a=' + name + ']').innerHTML = ico(name)
+
+const originalTopics = ['拍照记账', '隐私保护', '账单同步'],
+  originalIcons = ['camera', 'lock', 'cloud']
+let topics = originalTopics,
+  icons = originalIcons
+const idea = (c, type, title, summary, refs = []) => ({
+  c,
+  type,
+  title,
+  summary,
+  refs,
+})
+const seed = () => ({
+  projects: [
+    clone(competition),
+    {
+      name: '小店记账',
+      pos: {},
+      cards: {
+        cloud: idea(0, '提议', '云端复核照片', '把看不清的小票发到云端核对。', [
+          [0, 0],
+        ]),
+        rule: idea(
+          1,
+          '规则',
+          '原图不得外传',
+          '小票照片留在店内，不上传到云端。',
+          [
+            [1, 0],
+            [2, 0],
+            [3, 0],
+          ],
+        ),
+        money: idea(2, '决定', '只同步金额', '账单只传数字，不传照片。', [
+          [1, 1],
+          [3, 1],
+        ]),
+        test: idea(0, '测试', '上传测试', '检查模糊小票能否上传并返回结果。', [
+          [0, 1],
+        ]),
+        local: idea(1, '方案', '本地保存照片', '原图只保存在店里的设备上。', [
+          [2, 1],
+        ]),
+        day: idea(2, '方案', '每天打烊后同步', '每天关店时，核对当天的总额。', [
+          [3, 2],
+        ]),
+      },
+      edges: [
+        ['cloud', 'rule', '有冲突'],
+        ['rule', 'money', '因此'],
+        ['rule', 'local', '落实为'],
+        ['cloud', 'test', '需验证'],
+        ['money', 'day', '落实为'],
+      ],
+      chats: [
+        [
+          '识别方案讨论',
+          '小票拍糊了，能不能发到云端再认一遍？',
+          '先拿一张模糊的测试小票，看看上传后能否返回结果。',
+        ],
+        [
+          '店主访谈',
+          '照片只能留在店里，不能传到网上。',
+          '我在家只想看今天收了多少钱。',
+        ],
+        [
+          '隐私方案评审',
+          '顾客信息可能出现在小票上，原图不能离开店里。',
+          '把原图存在收银机上就行。',
+        ],
+        [
+          '同步需求确认',
+          '同步的时候也不许把小票照片传出去。',
+          '只需要同步每笔账的金额。',
+          '等每天打烊后再同步一次。',
+        ],
+      ],
+    },
+    {
+      name: '分店试点',
+      pos: {},
+      cards: {
+        a: idea(0, '方案', '补拍模糊票据', '识别失败后提示店员重新拍照。', [
+          [0, 0],
+        ]),
+        b: idea(1, '规则', '遮挡会员号', '拍照前盖住顾客的会员号。', [[0, 1]]),
+        c: idea(2, '决定', '按门店汇总', '只同步各分店的日汇总。', [[0, 2]]),
+      },
+      edges: [['b', 'a', '拍前检查']],
+      chats: [
+        [
+          '试点安排',
+          '看不清就请店员再拍一次。',
+          '会员号要先遮住。',
+          '各店每天给一个总数就好。',
+        ],
+      ],
+    },
+  ],
+  mode: 'normal',
+  theme: 'light',
+})
+const initial = (p = 0, screen) => ({
+  p,
+  screen: screen ?? (v ? v.screen : 'hub'),
+  agentId: '',
+  agentTab: 'overview',
+  folded: [],
+  detail: '',
+  picked: [],
+  multi: false,
+  box: false,
+  memory: false,
+  selectedImpact: '',
+  original: null,
+  proposal: null,
+  preview: false,
+  topic: -1,
+  id: '',
+  panel: false,
+  showAllRefs: false,
+  idx: 0,
+  z: 100,
+  x: 0,
+  y: 0,
+  query: '',
+  search: false,
+  scroll: 0,
+})
+let data = seed(),
+  v = initial(0, 'hub'),
+  past = [],
+  future = [],
+  views = [],
+  dialog = '',
+  timer = 0,
+  layout = [],
+  zoneBoxes = [],
+  hoverId = '',
+  stageTx = 0,
+  stageTy = 0,
+  stageScale = 1,
+  W,
+  H,
+  mobile,
+  unit,
+  base,
+  scale,
+  shown = [],
+  draft = null,
+  aiConfig = {
+    enabled: false,
+    useCustom: false,
+    baseUrl: '',
+    model: '',
+    apiKey: '',
+  },
+  aiServer = {
+    checked: false,
+    serverKeyConfigured: false,
+    defaultBaseUrl: 'https://opencsg.com/aigateway/v1',
+    defaultModel: 'deepseek-v4.1-flash-1017',
+  },
+  aiStats = { calls: 0, totalTokens: 0 },
+  aiBusy = false,
+  impactReqSeq = 0,
+  impactState = { loading: false, error: '', data: null, mode: 'local' }
+
+const aiStorageKey = 'threadmind:ai-config:v1'
+try {
+  const savedAi = JSON.parse(localStorage.getItem(aiStorageKey))
+  if (savedAi && typeof savedAi === 'object') {
+    aiConfig = { ...aiConfig, ...savedAi, apiKey: '' }
+  }
+} catch {}
+const saveAiConfig = () => {
+  try {
+    localStorage.setItem(aiStorageKey, JSON.stringify({ ...aiConfig, apiKey: "" }))
+  } catch {}
+}
+const isAiReady = () =>
+  !project().localOnly && aiConfig.enabled &&
+  (aiConfig.useCustom
+    ? Boolean(aiConfig.baseUrl && aiConfig.model && (aiConfig.ollama || aiConfig.apiKey))
+    : aiServer.serverKeyConfigured)
+const activeModelName = () =>
+  (aiConfig.useCustom
+    ? aiConfig.model
+    : aiConfig.model || aiServer.defaultModel) || 'deepseek-v4.1-flash-1017'
+const getApiPayload = () => ({
+  useCustom: !!aiConfig.useCustom,
+  ollama:!!aiConfig.ollama,
+  baseUrl: aiConfig.baseUrl,
+  model: aiConfig.model,
+  apiKey: aiConfig.apiKey,
+})
+function updateAiButton() {
+  const b = $('[data-a=aiConfig]')
+  if (!b) return
+  const ready = isAiReady()
+  b.innerHTML =
+    '<span class="ai-dot ' +
+    (ready ? 'on' : 'off') +
+    '"></span><span>' +
+    (project().localOnly?'仅本地':ready ? 'API 已配置' : 'AI 接入') +
+    '</span>'
+  b.title = ready
+    ? '当前模型：' + activeModelName()
+    : '点击配置或测试 AI 模型接入'
+}
+async function refreshAiStatus() {
+  try {
+    const resp = await aiRequest('/api/ai/status')
+    if (!resp.ok) return
+    const info = await resp.json()
+    aiServer = { ...aiServer, ...info, checked: true }
+    updateAiButton()
+    updateComposer()
+  } catch {
+    aiServer.checked = true
+    updateAiButton()
+  }
+}
+const project = () => data.projects[v.p],
+  cards = () => project().cards
+const refs = (id) =>
+  cards()[id].refs.map(([k, i]) => [
+    project().chats[k][0] +
+      (project().meta?.[k]?.[i] ? ' · ' + project().meta[k][i] : ' · 第 '+(i+1)+' 行'),
+    project().chats[k][i + 1],
+    k,
+  ])
+const capture = () => ({ ...v, scroll: source.scrollTop })
+function notify(msg) {
+  clearTimeout(timer)
+  $('#tm-toast').textContent = msg
+  timer = setTimeout(() => ($('#tm-toast').textContent = ''), 2100)
+}
+
+const desktop = window.threadmindDesktop
+if(desktop?.antigravity) $('[data-a=agents]').hidden=false
+const storageLabel = desktop ? '本机 SQLite 存储' : '仅保存在当前浏览器'
+const sourceIds = new WeakMap()
+let persisted = new Set()
+let readFailed = false
+let milestones=[]
+
+// Committed chat rows are immutable. Only the containing list changes on import.
+function snapshot(workspace) {
+  const projects = workspace.projects.map(({chats,...rest})=>({
+    ...clone(rest),chats:chats.slice()
+  }))
+  return {...workspace,projects}
+}
+function mapFrames(state,fn) {
+  function mapData(data) {
+    return {...data,projects:data.projects.map(p=>({...p,chats:p.chats.map(fn)}))}
+  }
+  const frame = f => ({...f,data:mapData(f.data)})
+  return {...frame(state),past:state.past.map(frame),future:state.future.map(frame),milestones:(state.milestones||[]).map(frame)}
+}
+function persistDesktop(state) {
+  const next = new Set(), sources = []
+  const packed = mapFrames(state,chat=>{
+    if (!sourceIds.has(chat)) sourceIds.set(chat, crypto.randomUUID())
+    const id = sourceIds.get(chat)
+    if (!persisted.has(id) && !next.has(id)) sources.push([id,chat])
+    next.add(id)
+    return id
+  })
+  if (!desktop.write({state:packed,sources})) throw Error('保存失败')
+  persisted = next
+}
+function loadDesktop() {
+  const result = desktop.read()
+  if (result.error) throw Error('读取失败')
+  if (!result.value) return null
+  const {state,sources} = result.value
+  const byId = new Map(sources)
+  persisted = new Set(byId.keys())
+  return mapFrames(state,id=>{
+    const chat = byId.get(id)
+    if (!Array.isArray(chat)) throw Error('原话缺失')
+    sourceIds.set(chat,id)
+    return chat
+  })
+}
+async function aiRequest(route,options) {
+  if (project().localOnly && options?.body) throw Error('仅本地项目已阻止 API 请求')
+  if (!desktop) return fetch(route,options)
+  const result = await desktop.ai(route,options?.body)
+  return {ok:result.ok,json:async()=>result}
+}
+
+const storageKey = 'threadmind:canvas-radial:v2'
+function save() {
+  if (readFailed) return false
+  try {
+    const state = {version:2,data,milestones,v:capture(),past:past.slice(-20),future:future.slice(-20),views:views.slice(-25)}
+    if (desktop) persistDesktop(state)
+    else localStorage.setItem(storageKey,JSON.stringify(state))
+  } catch {
+    notify('本地保存失败，数据仅在内存中，请勿关闭页面')
+    return false
+  }
+}
+function restore() {
+  try {
+    const existing=desktop || localStorage.getItem(storageKey)
+    const s = desktop ? loadDesktop() : JSON.parse(existing||localStorage.getItem('threadmind:workspace:v1'))
+    if (!s) return
+    if (!s.data?.projects?.[s.v?.p]) throw Error('无效项目')
+    data = s.data
+    milestones=s.milestones||[]
+    if (!s.version && data.theme === 'system') data.theme = 'light'
+    v = existing ? { ...initial(s.v.p), ...s.v } : initial(s.v.p)
+    if (s.v.era && s.v.era !== 'now') v = initial(s.v.p)
+    past = s.past || []
+    future = s.future || []
+    views = existing ? s.views || [] : []
+  } catch {
+    readFailed=true
+    throw Error('无法读取本地进度，已停止写入')
+  }
+}
+function go(patch, remember = true) {
+  if (remember) {
+    views.push(capture())
+    if (views.length > 80) views.shift()
+  }
+  v = { ...v, scroll: 0, ...patch }
+  draw()
+  save()
+}
+function back() {
+  if (dialog) {
+    closeDialog()
+    return
+  }
+  if (v.detail) return leaveInline()
+  v = views.pop() || initial(v.p)
+  draw()
+  save()
+}
+function home() {
+  go(initial(v.p, v.screen))
+}
+function focus(id, idx = 0) {
+  hoverId = ''
+  go({
+    ...v,
+    id,
+    idx,
+    topic: -1,
+    detail: '',
+    panel: false,
+    showAllRefs: false,
+    original: null,
+    proposal: null,
+    preview: false,
+    selectedImpact: '',
+    picked: [id],
+    folded:(v.folded||[]).filter(i=>i!==cards()[id].c),
+    search: false,
+    query: v.search ? v.query : '',
+  })
+}
+function commit(label, change, previous = data, previousView = capture()) {
+  past.push({ label, time:Date.now(), data: snapshot(previous), v: previousView })
+  if (past.length>20) past.shift()
+  future = []
+  change()
+  const p = project(),
+    old = past.at(-1).data.projects[v.p] || { cards: {} }
+  const diff = [
+    ...new Set([...Object.keys(old.cards), ...Object.keys(p.cards)]),
+  ].filter((k) => JSON.stringify(old.cards[k]) !== JSON.stringify(p.cards[k]))
+  if (diff.length)
+    (p.history ??= []).push({
+      time: new Date().toLocaleString('zh-CN'),
+      label,
+      changes: diff.map((k) => ({
+        key: k,
+        oldText: old.cards[k]?.summary,
+        before: old.cards[k]?.title,
+        after: p.cards[k]?.title,
+        description: p.cards[k]?.summary,
+        state:p.cards[k]?.state, previousState:old.cards[k]?.state,
+        locked:!!p.cards[k]?.locked,refs:p.cards[k]?.refs.length,
+      })),
+    })
+  views = []
+  closeDialog()
+  draw()
+  if (save() !== false) notify(label + ' · 可撤销')
+}
+function rewind(redo = false) {
+  const from = redo ? future : past,
+    to = redo ? past : future
+  if (!from.length) return
+  const snap = from.pop()
+  to.push({ label: snap.label, time:Date.now(), data: snapshot(data), v: capture() })
+  data = snap.data
+  v = snap.v
+  views = []
+  closeDialog()
+  draw()
+  if (save()===false) return
+  notify((redo ? '已重做' : '已撤销') + ' · ' + snap.label)
+}
+function highlight(t, word = v.query) {
+  const at = t.indexOf(word)
+  return at < 0 || !word
+    ? esc(t)
+    : esc(t.slice(0, at)) +
+        '<mark>' +
+        esc(word) +
+        '</mark>' +
+        esc(t.slice(at + word.length))
+}
+function matches() {
+  const term = v.query.trim().toLowerCase(),
+    alias =
+      /不(能|要|许).*(上传|联网|外传)|禁止外传|隐私要求|照片.*(外发|发出去)/.test(
+        term,
+      )
+  return Object.entries(cards())
+    .flatMap(([id, c]) => {
+      const r = refs(id),
+        i = r.findIndex(([n, t]) => (n + t).toLowerCase().includes(term))
+      const hit = (c.title + c.summary + topics[c.c] + c.type + (c.state || ""))
+        .toLowerCase()
+        .includes(term)
+      if (!hit && i < 0 && !(alias && id === 'rule')) return []
+      return [
+        {
+          id,
+          i: Math.max(i, 0),
+          line: i >= 0 ? r[i][0] + ' · ' + r[i][1] : c.summary,
+          rank: term && i >= 0 ? 0 : 1,
+        },
+      ]
+    })
+    .sort((a, b) => a.rank - b.rank)
+}
+function rawResults(){
+  const term=v.query.trim().toLowerCase(), found=[]
+  if(!term) return found
+  for (const [k,chat] of project().chats.entries()){
+    for(let i=1;i<chat.length;i++){
+      const pos=chat[i].toLowerCase().indexOf(term)
+      if(pos<0) continue
+      found.push(btn('chat:'+k+':'+(i-1),esc(chat[0])+' · 第 '+i+' 行<span>'+
+        highlight(chat[i].slice(Math.max(0,pos-40),pos+term.length+80))+'</span>','entry'))
+      if(found.length===80) return found
+    }
+  }
+  return found
+}
+function searchUI() {
+  results.hidden = !v.search
+  const found=v.search?matches():[]
+  if(v.search){
+    const raw=rawResults()
+    results.innerHTML=found.map(({id,i,line})=>btn('hit:'+id+':'+i,
+      highlight(cards()[id].title)+'<span>'+highlight(line)+'</span>','entry')).join('')+
+      (raw.length?'<h4>原始对话'+(raw.length===80?' · 前 80 条':'')+'</h4>'+raw.join(''):'') ||
+      '<div class="block">没有匹配的想法或原话</div>'
+  }
+  const hits = v.search && v.query ? found.map(m=>m.id) : []
+  for (const b of nodes.children) {
+    b.classList.toggle('match', hits.includes(b.dataset.id))
+  }
+  applySpotlight(hoverId)
+}
+function pop() {
+  source.hidden = !v.id
+  source.removeAttribute('style')
+  source.className = ''
+  source.innerHTML = ''
+  if (!v.id) return
+  if (v.detail) return showInline()
+  const r = refs(v.id),
+    c = cards()[v.id],
+    edges = project().edges.filter(
+      ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
+    ),
+    near = edges.filter(([a, b]) => a === v.id || b === v.id)
+  v.idx = clamp(v.idx, 0, Math.max(0, r.length - 1))
+  const [name, quote, k] = r[v.idx] || ['手动添加', '这条想法还没有对话来源。']
+  source.className = mobile ? 'detail-drawer sheet' : 'detail-drawer'
+  const top =
+    '<div class="headline">' +
+    '<span class="tag c' +
+    (topics.length===3 ? c.c : 1) +
+    '">' +
+    esc(c.type) +
+    '</span>' +
+    '<span class="detail-title">' +
+    esc(c.title) +
+    '</span>' +
+    (c.locked?'':btn('edit', ico('edit') + '编辑', 'green push')) +
+    ib('closeSource', 'close', '关闭') +
+    '</div>'
+  const mark = (t) =>
+    highlight(
+      t,
+      v.query && t.includes(v.query)
+        ? v.query
+        : v.p === 0
+          ? [
+              '找很久很久',
+              '太多会话',
+              '所有操作都要可以撤回',
+              '纯2d',
+              '还有鼠标滚轮缩放',
+              '就确定这个了',
+              '3d有必要吗',
+            ].find((s) => t.includes(s)) || ''
+          : '不能传到网上',
+    )
+  const summaryHtml =
+    '<div class="detail-summary">' +
+    esc(c.summary || '暂无补充说明') +
+    '</div>'
+  let globalImpactHtml = ''
+  if (c.globalImpact) {
+    const gi = c.globalImpact
+    const affectedList = (gi.affectedCards || [])
+      .filter((a) => cards()[a.key])
+      .map(
+        (a) =>
+          '<button type="button" class="global-affected-item ' +
+          (a.level === 'indirect' ? 'tone1' : 'tone0') +
+          '" data-a="card:' +
+          esc(a.key) +
+          '">' +
+          '<div class="row"><b>' +
+          (a.level === 'indirect' ? '连带影响' : '直接影响') +
+          ' · ' +
+          esc(cards()[a.key].title) +
+          '</b>' +
+          ico('right') +
+          '</div>' +
+          '<p>' +
+          esc(a.reason) +
+          '</p>' +
+          (a.suggestion
+            ? '<p class="ai-suggestion">建议调整：' + esc(a.suggestion) + '</p>'
+            : '') +
+          '</button>',
+      )
+      .join('')
+    globalImpactHtml =
+      '<div class="global-impact-box">' +
+      '<div class="ai-meta-pill">AI 全局分析 · ' +
+      esc(gi.model) +
+      ' · ' +
+      (gi.latencyMs / 1000).toFixed(1) +
+      's · ' +
+      (gi.usage?.total_tokens || 0) +
+      ' tokens</div>' +
+      '<div class="ai-summary-box"><b>全局影响：</b>' +
+      esc(gi.reply) +
+      '</div>' +
+      (gi.redlineAlerts?.length
+        ? '<div class="ai-redline-alert"><b>红线预警：</b>' +
+          gi.redlineAlerts.map((a) => '<p>' + esc(a) + '</p>').join('') +
+          '</div>'
+        : '') +
+      (gi.newRedline
+        ? '<div class="ai-meta-pill">已新增项目红线：' +
+          esc(gi.newRedline) +
+          '</div>'
+        : '') +
+      (affectedList
+        ? '<h4>波及的现有线索 · ' +
+          gi.affectedCards.filter((a) => cards()[a.key]).length +
+          '</h4><div class="global-affected-list">' +
+          affectedList +
+          '</div>'
+        : '') +
+      '</div>'
+  }
+  const actionsHtml =
+    '<div class="inline-actions drawer-actions">' +
+    (c.origin==='antigravity'&&r.length?btn('organizeSaved:'+k,'提取想法','green'):'')+
+    btn('decision', (c.locked?'已锁定 · ':'')+(c.state || '核对状态'),'green') +
+    btn('trace', ico('undo') + '回溯过去', '', '') +
+    btn('trial', ico('edit') + '推演未来', 'green', 'hidden') +
+    '</div>'
+  let quotesHtml = ''
+  if (r.length) {
+    if (v.showAllRefs) {
+      quotesHtml =
+        '<div class="row detail-sec-head"><h4>原话出处 · ' +
+        r.length +
+        ' 段</h4>' +
+        btn('toggleRefs', '收起', 'green push') +
+        '</div>' +
+        r
+          .map(
+            ([n, t, chat], i) =>
+              '<div class="block ' +
+              (v.idx === i ? 'chosen' : '') +
+              '"><b>' +
+              esc(n) +
+              '</b><p>“' +
+              mark(t) +
+              '”</p>' +
+              btn('chat:' + chat+':'+c.refs[i][1], '查看对话 ' + ico('right'), 'green') +
+              '</div>',
+          )
+          .join('')
+    } else {
+      quotesHtml =
+        '<div class="row detail-sec-head"><h4>原话出处 · ' +
+        esc(name) +
+        '</h4>' +
+        (r.length > 1
+          ? btn('toggleRefs', '展开全部 (' + r.length + ')', 'green push')
+          : '') +
+        '</div>' +
+        '<div class="quote quote-card">“' +
+        mark(quote) +
+        '”</div>' +
+        '<div class="row">' +
+        (r.length > 1
+          ? ib('prev', 'left', '上一条来源') +
+            '<span class="dim">' +
+            (v.idx + 1) +
+            ' / ' +
+            r.length +
+            '</span>' +
+            ib('next', 'right', '下一条来源')
+          : '') +
+        btn('chat:' + k, '查看原对话 ' + ico('right'), 'push green') +
+        '</div>'
+    }
+  } else {
+    quotesHtml =
+      '<h4>原话出处</h4><div class="dim">这条想法为手动添加，暂无对话摘录。</div>'
+  }
+  const neighborsHtml = near.length
+    ? '<h4>关联想法 · ' +
+      near.length +
+      '</h4><div class="related">' +
+      near
+        .map(([a, b, label]) => {
+          const other = v.id === a ? b : a
+          const relation = v.id === a ? '→ ' + label : '← ' + label
+          const targetCard = cards()[other]
+          const cIdx = targetCard?.c ?? +other.slice(1)
+          return btn(
+            targetCard ? 'card:' + other : 'topic:' + cIdx,
+            '<span>' +
+              esc(relation) +
+              '</span>' +
+              esc(targetCard?.title || topics[cIdx]) +
+              ico('right'),
+            'neighbor c' + (topics.length===3 ? cIdx : 1),
+          )
+        })
+        .join('') +
+      '</div>'
+    : ''
+  let contextHtml = ''
+  if (c.context) {
+    contextHtml =
+      '<details class="local-context"><summary>本地草稿 · 查看分支依据</summary>' +
+      c.context.items
+        .map((o) => '<p><b>' + esc(o.title) + '</b> ' + esc(o.summary) + '</p>')
+        .join('') +
+      '<p>红线 · ' +
+      esc(c.context.limits.join('、') || '未选择') +
+      '</p><p>' +
+      esc(
+        c.context.conflictNote ||
+          (c.context.mode === 'live'
+            ? '已通过 ' + c.context.model + ' 生成。'
+            : '仅拼接所选内容，尚未检查冲突。'),
+      ) +
+      '</p></details>'
+  }
+  source.innerHTML =
+    top +
+    summaryHtml +
+    globalImpactHtml +
+    actionsHtml +
+    quotesHtml +
+    neighborsHtml +
+    contextHtml
+  source.scrollTop = v.scroll || 0
+}
+const at = (id) => layout.find((n) => n.id === id)
+function isTopic(id,names) {
+  return /^t(0|[1-9]\d*)$/.test(id) && Number(id.slice(1))<names.length
+}
+const posKey = () => (mobile ? 'm/global' : 'd/global')
+function draw() {
+  W = root.clientWidth || 736
+  topics = project().topics || (v.p === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
+  icons = v.p === 0 ? ['leaf', 'chat', 'home'] : originalIcons
+
+  root.style.colorScheme = data.theme === 'system' ? 'light dark' : data.theme
+  const sys = parseFloat(getComputedStyle(root).fontSize)
+  unit = data.mode === 'large' ? 1.22 : data.mode === 'small' ? 0.9 : 1
+  root.style.setProperty('--sz', unit)
+  base = clamp((sys > 5 ? sys : 15) * unit, 13, 21)
+  $('.bar').classList.toggle('compact', W > 815 && W < base * 54)
+  mobile = W < Math.max(695, base * 45)
+  scale = v.z / 100
+  if (v.id && !cards()[v.id]) v = initial(v.p)
+  if (v.detail === 'impact' && !v.proposal) v = initial(v.p)
+  const isCanvas = v.screen === 'canvas'
+  const hubEl = $('#tm-hub')
+  if (hubEl) hubEl.hidden = isCanvas
+  $('.bar').hidden = !isCanvas
+  area.hidden = !isCanvas
+  $('#tm-nav').hidden = !isCanvas
+  $('footer').hidden = !isCanvas
+  renderRail({ railAgentsEl: $('#tm-rail-agents'), project: project(), view: v })
+  const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewCanvas]'), vm = $('[data-a=mcpGuide]')
+  if (vh) vh.classList.toggle('is-on', v.screen === 'hub')
+  if (vc) vc.classList.toggle('is-on', v.screen === 'canvas')
+  if (vm) vm.classList.toggle('is-on', v.screen === 'mcp')
+  $('[data-a=project]').innerHTML =
+    ico('leaf') +
+    '<span>' +
+    esc(project().name) +
+    '</span>' +
+    ico('down')
+  $('[data-a=undo]').disabled = !past.length
+  updateAiButton()
+  if (!isCanvas) {
+    renderHub()
+    return
+  }
+  $('[data-a=minus]').disabled = v.z <= 60
+  $('[data-a=plus]').disabled = v.z >= 160
+  $('#tm-scale').textContent = v.z + '%'
+  $('#tm-nav').innerHTML =
+    views.length || v.id || v.topic >= 0 || v.z !== 100 || v.x || v.y || v.search
+      ? btn('back', ico('left') + '返回', 'paper') +
+        btn('home', '重置视角', 'paper')
+      : ''
+  if (q.value !== v.query) q.value = v.query
+  updateComposer()
+  nodes.replaceChildren()
+  zones.replaceChildren()
+  layout = []
+  zoneBoxes = []
+  shown = []
+  pop()
+  const groups = topics.map((_, i) =>
+    Object.keys(cards()).filter((k) => cards()[k].c === i),
+  )
+  const edges = project().edges.filter(
+    ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
+  )
+  const add = (id, x, y, w, sz, isLead = false) => {
+    if (id === 'hub') {
+      const el = document.createElement('button')
+      el.type = 'button'
+      el.dataset.id = 'hub'
+      el.dataset.a = 'hub'
+      el.className = 'node hub-node'
+      el.style.width = w + 'px'
+      el.style.fontSize = sz + 'px'
+      el.innerHTML =
+        '<div class="hub-badge">' +
+        ico('leaf') +
+        '<span>核心主题</span></div>' +
+        '<strong class="hub-title">' +
+        esc(project().name) +
+        '</strong>' +
+        '<span class="hub-meta">' +
+        topics.length +
+        ' 条分支 · ' +
+        Object.keys(cards()).length +
+        ' 条线索</span>'
+      nodes.append(el)
+      const h = el.offsetHeight || Math.ceil(sz * 4.4 + 28)
+      const n = { id, el, x, y, w, h }
+      layout.push(n)
+      return n
+    }
+    const item = cards()[id],
+      c = item ? item.c : Number(id.slice(1))
+    const el = document.createElement('button')
+    el.type = 'button'
+    el.dataset.id = id
+    el.dataset.a = (item ? 'card:' : 'topic:') + (item ? id : c)
+    el.className =
+      'node c' +
+      (topics.length===3 ? c : 1) +
+      (!item ? ' topic' : '') +
+      (isLead ? ' is-lead' : '') +
+      (v.id === id ? ' active' : '')
+    el.style.width = w + 'px'
+    el.style.fontSize = sz + 'px'
+    if (item) {
+      const refCount = item.refs?.length || 0
+      el.innerHTML =
+        '<div class="card-top"><span class="tag">' +
+        esc(item.type)+(item.locked?' · 锁定':item.state?' · '+esc(item.state):'') +
+        '</span>' +
+        (refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
+        '</div><strong>' +
+        esc(item.title) +
+        '</strong>'
+    } else {
+      el.title=topics[c]
+      el.innerHTML =
+        ico(icons[c] || 'leaf') +
+        '<span>' +
+        esc(topics[c]) +
+        '</span><span class="topic-count">' +
+        groups[c].length +
+        '</span>'
+    }
+    nodes.append(el)
+    const h =
+      el.offsetHeight ||
+      Math.ceil(item ? sz * 2.9 + 26 : sz * 1.4 + 24)
+    const n = { id, el, x, y, w, h }
+    layout.push(n)
+    return n
+  }
+  const rel = (a, b, t, kind = 'edge', colorIdx = -1) => {
+    if (at(a) && at(b) && !shown.some((e) => e[0] === a && e[1] === b))
+      shown.push([a, b, t, kind, colorIdx])
+  }
+  const tie = (i, id) =>
+    rel(
+      't' + i,
+      id,
+      {
+        规则: '要求',
+        痛点: '表现为',
+        决定: '已选定',
+        方案: '落实为',
+        候选: '曾考虑',
+        反馈: '源自',
+        需求: '关注',
+      }[cards()[id].type] || '包含',
+      'topic',
+      i,
+    )
+  const sortBranchRest = (wingIdx, rest) => {
+    const score = (id) => {
+      let s = 0
+      for (const [a, b] of edges) {
+        const other = a === id ? b : b === id ? a : ''
+        if (!other || !cards()[other]) continue
+        const oc = cards()[other].c
+        if (wingIdx === 1) {
+          const w = other !== groups[oc]?.[0] ? 3 : 2
+          if (oc === 0) s -= w
+          else if (oc === 2) s += w
+        } else {
+          if (oc === 1) s += 2
+        }
+      }
+      return s
+    }
+    return rest.slice().sort((a, b) => score(a) - score(b))
+  }
+
+  const sz = base * (mobile ? 0.96 : 0.98)
+  const viewport = area.clientHeight || 560
+
+  if (mobile) {
+    const hub = add('hub', 0, 54, Math.min(W - 64, 210), base * 1.02)
+    let cursorY = hub.y + hub.h / 2 + 28
+    const tw = Math.min(W - 44, base * 11.4)
+    const cw = Math.min(W - 48, 320)
+    for (let i = 0; i < groups.length; i++) {
+      const list = groups[i]
+      const t = add('t' + i, 0, cursorY + 22, tw, base * 1.04)
+      rel('hub', 't' + i, '', 'trunk', i)
+      cursorY = t.y + t.h / 2 + 22
+      list.forEach((id, idx) => {
+        const n = add(id, 0, 0, cw, sz, idx === 0)
+        n.y = cursorY + n.h / 2
+        cursorY = n.y + n.h / 2 + 18
+        if (idx === 0) tie(i, id)
+        else if (!edges.some(([a, b]) => a === id || b === id)) {
+          rel(list[0], id, '同主题', 'twig', i)
+        }
+      })
+      cursorY += 20
+    }
+    const off = project().pos[posKey()] || {}
+    for (const n of layout) {
+      const d = off[n.id] || [0, 0]
+      n.x += d[0]
+      n.y += d[1]
+    }
+    const minX = Math.min(...layout.map((n) => n.x - n.w / 2))
+    const maxX = Math.max(...layout.map((n) => n.x + n.w / 2))
+    const fitScale = Math.min(1, (W - 24) / Math.max(1, maxX - minX))
+    stageScale = fitScale * scale
+    stageTx = W / 2 + v.x
+    stageTy = 20 + v.y
+    H = Math.max(viewport, cursorY * stageScale + 40)
+  } else {
+    const hub = add('hub', 0, -78, 192, base * 1.02)
+
+    if (groups.length!==3) {
+      // Reserve a row for each topic and its cards, even when collapsed.
+      // Two balanced columns keep the central project visible.
+      const sides=[[],[]], heights=[0,0]
+      groups.forEach((ids,i)=>{
+        const side=heights[0]<=heights[1]?0:1
+        const dir=side===0?-1:1
+        const bubble=add('t'+i,dir*260,0,184,base)
+        rel('hub',bubble.id,'','trunk',i)
+        const members=ids.map((id,n)=>{
+          const card=add(id,dir*(506+226*(n%2)),0,198,sz,n===0)
+          tie(i,id)
+          return card
+        })
+        let height=0
+        for (let n=0;n<members.length;n+=2) {
+          const pair=members.slice(n,n+2)
+          const h=Math.max(...pair.map(card=>card.h))
+          for(const card of pair) card.y=height+h/2
+          height+=h+22
+        }
+        const span=Math.max(bubble.h,height-22)
+        sides[side].push({bubble,members,span})
+        heights[side]+=span+54
+      })
+      sides.forEach((blocks,side)=>{
+        let y=hub.y-(heights[side]-54)/2
+        for(const {bubble,members,span} of blocks) {
+          bubble.y=y+span/2
+          for(const member of members) member.y+=y
+          y+=span+54
+        }
+      })
+    } else {
+      for (const i of [0, 2]) {
+        const dir = i === 0 ? -1 : 1
+        const list = groups[i]
+        add('t' + i, dir * 245, -172, 144, base * 1.0)
+        rel('hub', 't' + i, '', 'trunk', i)
+        if (!list.length) continue
+        const leadId = list[0]
+        const lead = add(leadId, dir * 255, -56, 176, sz, true)
+        tie(i, leadId)
+
+        const rest = sortBranchRest(i, list.slice(1))
+        if (rest.length === 1) {
+          add(rest[0], dir * 510, -56, 172, sz * 0.94, false)
+          if (!edges.some(([a, b]) => a === rest[0] || b === rest[0])) {
+            rel(leadId, rest[0], '同主题', 'twig', i)
+          }
+        } else if (rest.length === 2) {
+          add(rest[0], dir * 510, -130, 172, sz * 0.94, false)
+          add(rest[1], dir * 510, 25, 172, sz * 0.94, false)
+          for (const id of rest) {
+            if (!edges.some(([a, b]) => a === id || b === id)) {
+              rel(leadId, id, '同主题', 'twig', i)
+            }
+          }
+        } else if (rest.length >= 3) {
+          const yStart = -185
+          const yEnd = Math.max(78, yStart + (rest.length - 1) * 130)
+          rest.forEach((id, idx) => {
+            const tNorm = (idx / (rest.length - 1)) * 2 - 1
+            const x = dir * (530 - Math.abs(tNorm) * 32)
+            const y = yStart + (yEnd - yStart) * (idx / (rest.length - 1))
+            add(id, x, y, 172, sz * 0.94, false)
+            if (!edges.some(([a, b]) => a === id || b === id)) {
+              rel(leadId, id, '同主题', 'twig', i)
+            }
+          })
+        }
+      }
+
+      const list1 = groups[1]
+      add('t1', 0, 34, 144, base * 1.0)
+      rel('hub', 't1', '', 'trunk', 1)
+      if (list1.length) {
+        const lead1Id = list1[0]
+        add(lead1Id, 0, 146, 176, sz, true)
+        tie(1, lead1Id)
+        const rest1 = sortBranchRest(1, list1.slice(1))
+        const subGapX = 246
+        rest1.forEach((id, idx) => {
+          const x = (idx - (rest1.length - 1) / 2) * subGapX
+          const arcDip = rest1.length >= 3 && idx > 0 && idx < rest1.length - 1 ? 22 : 0
+          const y = 254 + arcDip
+          add(id, x, y, 172, sz * 0.94, false)
+          if (!edges.some(([a, b]) => a === id || b === id)) {
+            rel(lead1Id, id, '同主题', 'twig', 1)
+          }
+        })
+      }
+
+    }
+    const off = project().pos[posKey()] || {}
+    for (const n of layout) {
+      const d = off[n.id] || [0, 0]
+      n.x += d[0]
+      n.y += d[1]
+    }
+
+    const minX = Math.min(...layout.map((n) => n.x - n.w / 2))
+    const maxX = Math.max(...layout.map((n) => n.x + n.w / 2))
+    const minY = Math.min(...layout.map((n) => n.y - n.h / 2))
+    const maxY = Math.max(...layout.map((n) => n.y + n.h / 2))
+    const fitScale = Math.min(
+      1,
+      (W - 48) / Math.max(1, maxX - minX),
+      (viewport - 48) / Math.max(1, maxY - minY),
+    )
+    stageScale = fitScale * scale
+    const worldMidX = (minX + maxX) / 2
+    const worldMidY = (minY + maxY) / 2
+    stageTx = W / 2 - worldMidX * stageScale + v.x
+    stageTy = viewport / 2 - worldMidY * stageScale + v.y
+
+    // Move the drawer, never the camera, when a card is selected.
+    const target = at(v.id)
+    if(target && !source.hidden){
+      const screenX = stageTx + target.x * stageScale
+      source.classList.toggle('dock-left',screenX>W/2)
+    }
+    zoneBoxes.push({
+      x: hub.x - 210,
+      y: hub.y - 210,
+      w: 420,
+      h: 420,
+    })
+    H = viewport
+  }
+
+  // Reserve the complete radial footprint. Folding affects visibility only.
+  const hidden = new Set(v.detail==='impact'?[]:v.folded||[])
+  if(v.id&&cards()[v.id])hidden.delete(cards()[v.id].c)
+  for(const i of hidden){
+    for(const id of groups[i].slice(1))at(id)?.el.remove()
+  }
+  layout=layout.filter(n=>n.el.parentNode===nodes)
+  shown=shown.filter(([a,b])=>at(a)&&at(b))
+  for(const [i,group] of groups.entries()){
+    if(group.length<=1||v.detail)continue
+    const topic=at('t'+i)
+    const control=document.createElement('button')
+    control.className='fold-toggle'
+    control.dataset.a='fold:'+i
+    control.setAttribute('aria-expanded',String(!hidden.has(i)))
+    control.setAttribute('aria-label',(hidden.has(i)?'展开':'收起')+topics[i])
+    control.textContent=hidden.has(i)?'+':'−'
+    control.title=control.getAttribute('aria-label')
+    nodes.append(control)
+    topic.control=control
+  }
+
+  stage.style.transform =
+    'translate(' + stageTx + 'px,' + stageTy + 'px) scale(' + stageScale + ')'
+
+  edges.forEach((e) => rel(e[0], e[1], e[2], 'edge', -1))
+
+  if (v.detail === 'impact') {
+    const rows = impactRows()
+    const selected = rows.find((r) => r.key === v.selectedImpact) || rows[0]
+    const primary = at(v.id)
+    if (primary) {
+      primary.el.dataset.a = 'modify'
+      primary.el.querySelector('.tag').textContent = '试改中'
+      primary.el.querySelector('strong').textContent = v.proposal.title
+    }
+    for (const { key, level } of rows) {
+      const n = at(key)
+      if (!n) continue
+      n.el.dataset.a = 'impact:' + key
+      n.el.classList.add('tone' + level)
+      if (selected && selected.key === key) n.el.classList.add('inspected')
+      const tag = n.el.querySelector('.tag')
+      if (tag) tag.textContent = levels[level]
+      if (!shown.some(([a, b]) => (a === v.id && b === key) || (b === v.id && a === key))) {
+        shown.push([v.id, key, ['直接', '连带', '保留'][level], 'edge', -1])
+      }
+    }
+  }
+
+  renderPositions()
+  showSelection()
+  searchUI()
+  applySpotlight(hoverId)
+}
+function applySpotlight(activeHoverId = '') {
+  const impactSet =
+    v.detail === 'impact' ? new Set([v.id, ...impactRows().map((r) => r.key)]) : null
+  const hits = v.search && v.query.trim() ? new Set(matches().map((m) => m.id)) : null
+
+  let mode = 'idle'
+  const crisp = new Set()
+  const neighbors = new Set()
+  const activeEdges = new Set()
+
+  if (impactSet) {
+    mode = 'impact'
+    for (const id of impactSet) crisp.add(id)
+    if (cards()[v.id]) crisp.add('t' + cards()[v.id].c)
+    shown.forEach(([a, b], idx) => {
+      if ((a === v.id && impactSet.has(b)) || (b === v.id && impactSet.has(a))) {
+        activeEdges.add(idx)
+      }
+    })
+  } else if (v.id && cards()[v.id]) {
+    mode = 'card'
+    crisp.add(v.id)
+    const ownTopic = 't' + cards()[v.id].c
+    neighbors.add(ownTopic)
+    neighbors.add('hub')
+    shown.forEach(([a, b], idx) => {
+      if (a === v.id) {
+        neighbors.add(b)
+        activeEdges.add(idx)
+      } else if (b === v.id) {
+        neighbors.add(a)
+        activeEdges.add(idx)
+      } else if (a === 'hub' && b === ownTopic) {
+        activeEdges.add(idx)
+      }
+    })
+  } else if (v.topic >= 0) {
+    mode = 'topic'
+    const tId = 't' + v.topic
+    crisp.add(tId)
+    crisp.add('hub')
+    const topicSet = new Set([tId])
+    for (const [id, c] of Object.entries(cards())) {
+      if (c.c === v.topic) topicSet.add(id)
+    }
+    shown.forEach(([a, b], idx) => {
+      if (a === 'hub' && b === tId) {
+        activeEdges.add(idx)
+      } else if (a !== 'hub' && (topicSet.has(a) || topicSet.has(b))) {
+        activeEdges.add(idx)
+        if (!topicSet.has(a)) neighbors.add(a)
+        if (!topicSet.has(b)) neighbors.add(b)
+      }
+    })
+    for (const id of topicSet) if (id !== tId) neighbors.add(id)
+  } else if (hits) {
+    mode = 'search'
+    for (const id of hits) crisp.add(id)
+  } else if (activeHoverId && cards()[activeHoverId]) {
+    mode = 'hover'
+    crisp.add(activeHoverId)
+    neighbors.add('t' + cards()[activeHoverId].c)
+    shown.forEach(([a, b], idx) => {
+      if (a === activeHoverId) {
+        neighbors.add(b)
+        activeEdges.add(idx)
+      } else if (b === activeHoverId) {
+        neighbors.add(a)
+        activeEdges.add(idx)
+      }
+    })
+  }
+
+  for (const n of layout) {
+    const isCrisp = crisp.has(n.id)
+    const isNbr = neighbors.has(n.id)
+    n.el.classList.toggle('is-neighbor', isNbr && !isCrisp)
+    n.el.classList.toggle(
+      'is-dimmed',
+      (mode === 'card' || mode === 'topic' || mode === 'impact' || mode === 'search') &&
+        !isCrisp &&
+        !isNbr,
+    )
+    n.el.classList.toggle('is-hover-dim', mode === 'hover' && !isCrisp && !isNbr)
+  }
+
+  for (const zEl of zones.children) {
+    zEl.classList.toggle('is-zone-dimmed', mode === 'search')
+  }
+
+  const edgePaths = lines.querySelectorAll('path.edge-path')
+  const edgeLabels = labels.querySelectorAll('.rel')
+  edgePaths.forEach((p) => {
+    const idx = Number(p.dataset.edgeIdx)
+    const isAct = activeEdges.has(idx)
+    p.classList.toggle('is-edge-active', isAct)
+    p.classList.toggle(
+      'is-edge-dimmed',
+      (mode === 'card' || mode === 'topic' || mode === 'impact' || mode === 'search') &&
+        !isAct,
+    )
+    p.classList.toggle('is-hover-dim', mode === 'hover' && !isAct)
+  })
+  edgeLabels.forEach((lbl) => {
+    const idx = Number(lbl.dataset.edgeIdx)
+    const isAct = activeEdges.has(idx)
+    lbl.classList.toggle('is-edge-active', isAct)
+    lbl.classList.toggle(
+      'is-edge-dimmed',
+      (mode === 'card' || mode === 'topic' || mode === 'impact' || mode === 'search') &&
+        !isAct,
+    )
+    lbl.classList.toggle('is-hover-dim', mode === 'hover' && !isAct)
+  })
+}
+function renderPositions() {
+  for (const n of layout) {
+    n.el.style.left = n.x + 'px'
+    n.el.style.top = n.y + 'px'
+    if(n.control){
+      n.control.style.left=(n.x+n.w/2+17)+'px'
+      n.control.style.top=n.y+'px'
+    }
+  }
+  zones.innerHTML = zoneBoxes
+    .map(
+      (zb) =>
+        '<div class="hub-aura" style="left:' +
+        zb.x +
+        'px;top:' +
+        zb.y +
+        'px;width:' +
+        zb.w +
+        'px;height:' +
+        zb.h +
+        'px"></div>',
+    )
+    .join('')
+  let svg =
+      '<defs><marker id="tm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" stroke="var(--link)" stroke-width="1.6" fill="none"/></marker></defs>',
+    chips = ''
+  const used = []
+  shown.forEach(([a, b, label, kind, colorIdx], edgeIdx) => {
+    const m = at(a),
+      n = at(b)
+    if (!m || !n) return
+    const isTrunk = kind === 'trunk'
+    const isTopicEdge = kind === 'topic' || kind === 'twig'
+    const dx = n.x - m.x,
+      dy = n.y - m.y
+    const vert =
+      Math.abs(dy) - (m.h + n.h) / 2 > 22 &&
+      (Math.abs(dx) < (m.w + n.w) / 2 + 24 || isTopicEdge)
+    const sx = vert
+      ? m.x + clamp(dx * 0.22, -m.w * 0.28, m.w * 0.28)
+      : m.x + (Math.sign(dx) * m.w) / 2
+    const sy = vert
+      ? m.y + (Math.sign(dy) * m.h) / 2
+      : m.y + clamp(dy * 0.2, -m.h * 0.28, m.h * 0.28)
+    const ex = vert
+      ? n.x - clamp(dx * 0.19, -n.w * 0.26, n.w * 0.26)
+      : n.x - Math.sign(dx) * (n.w / 2 + (isTrunk ? 0 : 3))
+    const ey = vert
+      ? n.y - Math.sign(dy) * (n.h / 2 + (isTrunk ? 0 : 3))
+      : n.y - clamp(dy * 0.2, -n.h * 0.28, n.h * 0.28)
+    const mx = (sx + ex) / 2,
+      my = (sy + ey) / 2
+    const cx1 = vert ? sx + 8 : mx,
+      cy1 = vert ? my : sy + 4,
+      cx2 = vert ? ex - 8 : mx,
+      cy2 = vert ? my : ey - 4
+    const isConflict = label === '有冲突'
+    svg +=
+      '<path class="edge-path' +
+      (isTrunk ? ' is-trunk-edge c' + (topics.length===3 ? colorIdx : 1) : '') +
+      (isTopicEdge ? ' is-topic-edge' : '') +
+      (isConflict ? ' is-conflict' : '') +
+      '" data-edge-idx="' +
+      edgeIdx +
+      '" data-a="' +
+      esc(a) +
+      '" data-b="' +
+      esc(b) +
+      '" d="M' +
+      sx +
+      ' ' +
+      sy +
+      ' C' +
+      [cx1, cy1, cx2, cy2, ex, ey].join(' ') +
+      '" fill="none" stroke="var(--link)" stroke-width="1.5"' +
+      (isTrunk ? '' : ' marker-end="url(#tm-arrow)"') +
+      '/>'
+    if (!label) return
+    const pad = label.length * base * 0.44 + 10
+    let lx = mx,
+      ly = my
+    const isClear = (x, y) =>
+      !layout.some(
+        (r) =>
+          Math.abs(r.x - x) < r.w / 2 + pad &&
+          Math.abs(r.y - y) < r.h / 2 + 13,
+      ) &&
+      !used.some(
+        (p) => Math.abs(p.x - x) < pad + p.pad && Math.abs(p.y - y) < 26,
+      )
+    let found = false
+    for (const f of [0.5, 0.42, 0.58, 0.34, 0.66, 0.25, 0.75, 0.18, 0.82]) {
+      const g = 1 - f,
+        x =
+          g ** 3 * sx + 3 * g * g * f * cx1 + 3 * g * f * f * cx2 + f ** 3 * ex,
+        y =
+          g ** 3 * sy + 3 * g * g * f * cy1 + 3 * g * f * f * cy2 + f ** 3 * ey
+      if (isClear(x, y)) {
+        lx = x
+        ly = y
+        found = true
+        break
+      }
+    }
+    if (!found) {
+      const len = Math.max(1, Math.hypot(ex - sx, ey - sy))
+      const nx = -(ey - sy) / len,
+        ny = (ex - sx) / len
+      for (const offset of [16, -16, 28, -28]) {
+        if (isClear(mx + nx * offset, my + ny * offset)) {
+          lx = mx + nx * offset
+          ly = my + ny * offset
+          break
+        }
+      }
+    }
+    used.push({ x: lx, y: ly, pad })
+    chips +=
+      '<span class="rel' +
+      (isTopicEdge ? ' is-topic-edge' : '') +
+      (isConflict ? ' conflict' : '') +
+      '" data-edge-idx="' +
+      edgeIdx +
+      '" data-a="' +
+      esc(a) +
+      '" data-b="' +
+      esc(b) +
+      '" style="left:' +
+      lx +
+      'px;top:' +
+      ly +
+      'px">' +
+      esc(label) +
+      '</span>'
+  })
+  lines.innerHTML = svg
+  labels.innerHTML = chips
+}
+function closeDialog() {
+  dialog = ''
+  shade.hidden = true
+  dlg.replaceChildren()
+  root
+    .querySelectorAll('header,footer,#tm-area,#tm-nav')
+    .forEach((e) => (e.inert = false))
+}
+function modal(name, title, body, cls = '') {
+  v.search = false
+  results.hidden = true
+  dialog = name
+  shade.hidden = false
+  shade.className = cls
+  root
+    .querySelectorAll('header,footer,#tm-area,#tm-nav')
+    .forEach((e) => (e.inert = true))
+  dlg.innerHTML =
+    '<div class="row"><h3>' +
+    esc(title) +
+    '</h3>' +
+    ib('dismiss', 'close', '关闭窗口') +
+    '</div>' +
+    body
+  dlg.setAttribute('aria-label', title)
+  dlg.scrollTop = 0
+  ;(dlg.querySelector('input,textarea') || dlg.querySelector('button')).focus({
+    preventScroll: true,
+  })
+}
+const field = (label, html) =>
+  '<label class="field">' + label + html + '</label>'
+const pick = (key, list, val) =>
+  '<select id="tm-' +
+  key +
+  '">' +
+  list
+    .map(
+      ([k, s]) =>
+        '<option value="' +
+        k +
+        '" ' +
+        (k == val ? 'selected' : '') +
+        '>' +
+        esc(s) +
+        '</option>',
+    )
+    .join('') +
+  '</select>'
+const end = (act, text, first = '') =>
+  '<div class="row end">' + first + btn(act, text, 'solid') + '</div>'
+function menu() {
+  modal(
+    'menu',
+    '历史记录与设置',
+    '<div class="row">' +
+      btn(
+        'undo',
+        ico('undo') + '撤销',
+        'outline',
+        past.length ? '' : 'disabled',
+      ) +
+      btn('redo', '重做', 'outline', future.length ? '' : 'disabled') +
+      '</div>' +
+      btn('inbox','待核对 · '+Object.values(cards()).filter(c=>c.state==='待确认'&&!c.locked).length,'entry')+
+      btn('versions','项目版本与恢复','entry')+
+      '<h4>当前项目管理</h4>' +
+      btn('topics','管理当前主题','entry') +
+      btn('projectPrivacy',project().localOnly?'仅本地 · 管理保护':'设置仅本地保护','entry') +
+      (desktop ? btn('sources','绑定文件与增量同步','entry') : '')+
+      btn('importProject','导入项目副本','entry') +
+      btn('exportProject','导出当前项目（含原文）','entry') +
+      btn('exportNotes','导出 Markdown 摘要','entry') +
+      '<h4>显示</h4><div class="row">' +
+      field(
+        '外观',
+        pick(
+          'theme',
+          [
+            ['system', '跟随系统'],
+            ['light', '浅色'],
+            ['dark', '暖灰深色'],
+          ],
+          data.theme,
+        ),
+      ) +
+      field(
+        '界面与字号',
+        pick(
+          'mode',
+          [
+            ['normal', '跟随系统'],
+            ['large', '大字'],
+            ['small', '紧凑'],
+          ],
+          data.mode,
+        ),
+      ) +
+      '</div>' +
+      '<h4>项目对话</h4>' +
+      project()
+        .chats.map(([name], k) => btn('chat:' + k, ico('chat') + esc(name)))
+        .join('') +
+      '<h4>最近改动</h4>' +
+      (past
+        .slice()
+        .reverse()
+        .map(
+          (s) =>
+            '<div class="block">' +
+            esc(s.label) +
+            '<div class="dim">' +
+            esc(s.data.projects[s.v.p].name) +
+            '</div></div>',
+        )
+        .join('') || '<div class="dim">还没有改动</div>') +
+      '<h4>示例引导</h4>' +
+      btn('guide', '从半句原话找回想法 ' + ico('right'), 'green') +
+      '<div class="row end">' +
+      btn('resetDemo', '恢复默认示例', 'outline') +
+      '</div>',
+    'drawer',
+  )
+}
+function chat(k) {
+  const [name, ...texts] = project().chats[k]
+  modal(
+    'chat',
+    name,
+    '<div class="chat-scroll-body">' +
+      texts
+        .map(
+          (t, i) =>
+            '<div class="block"><div class="dim">' +
+            esc(project().meta?.[k]?.[i] || '') +
+            '</div><p>' +
+            highlight(t) +
+            '</p>' +
+            Object.entries(cards())
+              .map(([id, c]) => {
+                const j = c.refs.findIndex(([a, b]) => a === k && b === i)
+                return j < 0
+                  ? ''
+                  : btn(
+                      'hit:' + id + ':' + j,
+                      esc(c.title) + ico('right'),
+                      'green',
+                    )
+              })
+              .join('') +
+            '</div>',
+        )
+        .join('') +
+      '</div>' +
+      '<div class="chat-sticky-footer">' +
+      (texts.length?btn('organizeSaved:'+k,'提取想法','solid'):'')+
+      btn('menu', ico('left') + '返回全部对话', 'outline') +
+      '</div>',
+  )
+}
+function editor(id = '', prior = null) {
+  const c = prior || cards()[id] || idea(Math.max(0, v.topic), '提议', '', '')
+  draft = { id }
+  modal(
+    'edit',
+    id ? '编辑想法' : '新想法',
+    field(
+      '标题',
+      '<input id="tm-title" maxlength="40" value="' +
+        esc(c.title) +
+        '" placeholder="一句话概括想法">',
+    ) +
+      field(
+        '摘要',
+        '<textarea id="tm-summary" maxlength="600">' +
+          esc(c.summary) +
+          '</textarea>',
+      ) +
+      '<div class="row">' +
+      field(
+        '主题',
+        pick(
+          'topic',
+          topics.map((s, k) => [k, s]),
+          c.c,
+        ),
+      ) +
+      field(
+        '类型',
+        pick(
+          'type',
+          [...new Set([c.type, '提议', '规则', '决定', '方案', '测试'])].map(
+            (s) => [s, s],
+          ),
+          c.type,
+        ),
+      ) +
+      '</div>' +
+      (id === 'cloud' && cards().rule
+        ? btn('staff', '试改为店员核对', 'green')
+        : '') +
+      '<div role="alert" class="red" id="tm-err"></div>' +
+      end(
+        'review',
+        id ? '查看影响' : '添加想法',
+        id ? btn('delete', '删除想法', 'red') : '',
+      ),
+  )
+}
+function review(del = false) {
+  const id = draft.id,
+    old = cards()[id],
+    title = $('#tm-title').value.trim()
+  if (!del && !title) {
+    $('#tm-err').textContent = '请先填写标题'
+    return
+  }
+  const c = idea(
+    +$('#tm-topic').value,
+    $('#tm-type').value,
+    title,
+    $('#tm-summary').value.trim(),
+    old?.refs || [],
+  )
+  if (!id) {
+    c.state='待确认'
+    const key = 'n' + Date.now()
+    commit('添加想法', () => {
+      cards()[key] = c
+      v = { ...initial(v.p), id: key, picked: [key] }
+    })
+    return
+  }
+  if (!del) {
+    if (JSON.stringify({ ...old, ...c }) === JSON.stringify(old)) {
+      $('#tm-err').textContent = '请先调整想法内容'
+      return
+    }
+    closeDialog()
+    openInline('impact', { ...old, ...c })
+    return
+  }
+  const adjacent = new Set()
+  for (const [a, b] of project().edges) {
+    if (a === id) adjacent.add(b)
+    if (b === id) adjacent.add(a)
+  }
+  draft = { id, c }
+  const list = [...adjacent]
+    .map((key) => cards()[key]?.title || topics[+key.slice(1)])
+    .join('、')
+  modal(
+    'review',
+    '确认删除',
+    '<p>删除「' +
+      esc(old.title) +
+      '」，原始对话仍可查阅。</p>' +
+      (list
+        ? '<h4>将解除关联</h4><div class="block">' + esc(list) + '</div>'
+        : '') +
+      end('apply', '确认删除', btn('revise', '返回编辑')),
+  )
+}
+function applyEdit() {
+  const { id } = draft
+  commit('删除想法', () => {
+    const p = project()
+    delete p.cards[id]
+    p.edges = p.edges.filter(([a, b]) => a !== id && b !== id)
+    for (const positions of Object.values(p.pos)) delete positions[id]
+    v = initial(v.p)
+  })
+}
+function exportProject(){
+  const {name,chats,meta,cards,edges,limits}=project()
+  const safeAgents = {}
+  for (const [k, a] of Object.entries(project().agents || {})) {
+    safeAgents[k] = { ...a, workspacePath: '' }
+  }
+  const safeHandoffs = (Array.isArray(project().handoffs) ? project().handoffs : []).map((h) => ({ ...h, workspacePath: '' }))
+  const p = {name,chats,meta,cards,edges,topics,antigravity:project().antigravity,codex:project().codex,organized:project().organized,agents:safeAgents,handoffs:safeHandoffs,localOnly:!!project().localOnly,limits:limits || defaultLimits[v.p] || []}
+  downloadText(JSON.stringify({format:'threadmind-project-v1',project:p}),'.threadmind.json','application/json')
+}
+function downloadText(text,extension,type,base=project().name) {
+  const url=URL.createObjectURL(new Blob([text],{type}))
+  const a=document.createElement('a')
+  a.href=url
+  a.download=base.replace(/[\\/:*?"<>|]/g,'_')+extension
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
+function exportNotes(){
+  const clean=s=>String(s).replace(/[\r\n]+/g,' ').replace(/[<>&]/g,x=>({'<':'&lt;','>':'&gt;','&':'&amp;'})[x])
+  const p=project()
+  const text=['# '+clean(p.name),'','项目摘要 · '+new Date().toLocaleString('zh-CN'),'']
+  for(const [index,name] of topics.entries()){
+    text.push('## '+clean(name),'')
+    for(const [id,c] of Object.entries(cards())){
+      if(c.c!==index)continue
+      text.push('### '+clean(c.title),'',clean(c.type)+' · '+(c.state||'未核对')+(c.locked?' · 已锁定':''),'',clean(c.summary),'')
+      if(c.refs.length) text.push('出处 · '+refs(id).map(([name])=>clean(name)).join('、'),'')
+    }
+  }
+  downloadText(text.join('\n'),'.md','text/markdown;charset=utf-8')
+}
+function reviewInbox(){
+  const entries=Object.entries(cards()).filter(([,c])=>c.state==='待确认'&&!c.locked)
+  modal('inbox','待核对 · '+entries.length,
+    '<p class="dim">点击想法回到画布，查看依据后选择状态。已锁定的卡片不会出现在这里。</p>'+
+    (entries.map(([id,c])=>btn('hit:'+id+':0',esc(topics[c.c]+' · '+c.title)+
+      '<span class="dim"> · '+c.refs.length+' 段出处</span>','entry')).join('')||'<p>没有待核对的想法。</p>'))
+}
+function checkProject(raw){
+  const {format,project:p} = JSON.parse(raw)
+  const strings = a => Array.isArray(a) && a.every(t=>typeof t==='string')
+  if (format!=='threadmind-project-v1' || typeof p.name!=='string' || !p.name.trim() ||
+      !strings(p.topics) || !p.topics.length || !p.topics.every(t=>t.trim()) ||
+      !Array.isArray(p.chats) || !p.chats.every(c=>strings(c)&&c.length) ||
+      !Array.isArray(p.edges) || !p.cards || Array.isArray(p.cards) || typeof p.cards!=='object' ||
+      !strings(p.limits || [])) throw Error('项目格式不受支持')
+  const cards = {}
+  for (const [id,c] of Object.entries(p.cards)) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(id) || id in cards || /^(hub|t\d+)$/.test(id) ||
+        !Number.isInteger(c.c) || !p.topics[c.c] || !strings([c.title,c.summary,c.type]) ||
+        !Array.isArray(c.refs) || !c.refs.every(([k,i])=>Number.isInteger(k)&&Number.isInteger(i)&&i>=0&&typeof p.chats[k]?.[i+1]==='string'))
+      throw Error('想法或原话引用无效')
+    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),origin:['api','antigravity'].includes(c.origin)?c.origin:'import',locked:c.locked===true,state:states.includes(c.state)?c.state:undefined}
+  }
+  const valid = id=>Object.hasOwn(cards,id) || isTopic(id,p.topics)
+  if (!p.edges.every(e=>strings(e)&&e.length===3&&valid(e[0])&&valid(e[1]))) throw Error('关系引用无效')
+  const meta = p.meta && Object.values(p.meta).every(strings) ? p.meta : {}
+  const antigravity={}
+  for(const [id,item] of Object.entries(p.antigravity||{})){
+    if(/^[a-f0-9-]{36}$/i.test(id)&&Number.isInteger(item?.chat)&&p.chats[item.chat]&&Array.isArray(meta[item.chat])) antigravity[id]={chat:item.chat}
+  }
+  const agents = p.agents && typeof p.agents === 'object' ? p.agents : {}
+  const handoffs = Array.isArray(p.handoffs) ? p.handoffs : []
+  const organized = p.organized && typeof p.organized === 'object' ? p.organized : {}
+  return {id:crypto.randomUUID(),name:p.name,antigravity,codex:p.codex||{},agents,handoffs,organized,localOnly:p.localOnly===true,topics:p.topics,chats:p.chats,meta,cards,edges:p.edges,limits:p.limits||[],history:[],pos:{}}
+}
+function importProject(){
+  modal('importProject','从项目文件新建副本',
+    field('选择 .threadmind.json 文件','<input id="tm-project-file" type="file" accept=".json">')+
+    '<p class="dim">迁移原文、卡片、主题、关系与红线。布局重新排列，不迁移历史版本或密钥。</p><div id="project-preview"></div>')
+  const el=$('#tm-project-file'), preview=$('#project-preview')
+  el.onchange=async()=>{
+    const file=el.files[0]
+    preview.replaceChildren()
+    if (!file) return
+    try {
+      const p=checkProject(await file.text())
+      if (!el.isConnected || el.files[0]!==file) return
+      const base=p.name
+      let i=1
+      while (data.projects.some(q=>q.name===p.name)) p.name=base+'（副本 '+i+++'）'
+      preview.innerHTML='<p>'+esc(p.name)+' · '+p.chats.length+' 个对话 · '+Object.keys(p.cards).length+' 个想法</p><button type="button" class="solid">导入为新项目</button>'
+      preview.querySelector('button').onclick=()=>commit('导入项目',()=>{
+        data.projects.push(p)
+        v=initial(data.projects.length-1)
+      })
+    } catch { preview.textContent='无法导入，请检查文件格式和原话引用。现有项目未变动。' }
+  }
+}
+
+async function agentSessions(defaultProvider = 'codex'){
+  const hasCodex = Boolean(desktop?.codex)
+  const provider = (defaultProvider === 'codex' && hasCodex) ? 'codex' : 'antigravity'
+  const label = provider === 'codex' ? 'Codex' : 'Antigravity · 反重力'
+  modal('agents','Agent 会话 · 同步到共享仓库',
+    '<div class="row">'+
+      (hasCodex ? btn('agents:codex','Codex',provider==='codex'?'solid':'outline') : '')+
+      btn('agents:antigravity','Antigravity',provider==='antigravity'?'solid':'outline')+
+      btn('agents:'+provider,'刷新','green push')+
+    '</div>'+
+    '<p class="dim">只读本机 '+label+' 记录。选择项目和会话后预览正文，导入后自动登记到本项目的 Agent 列表。</p>'+
+    '<section id="ag-body">正在读取 '+label+' 项目列表…</section>','agent-panel')
+  const body=$('#ag-body')
+  const response= provider==='codex' ? await desktop.codex() : await desktop.antigravity()
+  if(!body.isConnected)return
+  if(!response.items?.length){
+    body.textContent=response.error||'当前用户下没有找到可读取的会话。'
+    return
+  }
+  const groups=response.items
+  const first=groups.findIndex(g=>g.label.toLowerCase()===project().name.toLowerCase())
+  body.innerHTML=field(label+' 项目',pick('ag-group',groups.map((g,i)=>[i,g.label+' · '+g.sessions.length+' 个会话']),Math.max(first,0)))+
+    '<div id="ag-location" class="dim"></div>'+
+    '<div class="row"><b id="ag-count"></b><button type="button" id="ag-all" class="green push">全选</button></div>'+
+    '<div id="ag-list"></div><div id="ag-actions"></div>'
+  const group=$('#tm-ag-group'),list=$('#ag-list'),actions=$('#ag-actions')
+  let revision=0
+  const update=()=>{
+    const seq=++revision
+    const g=groups[group.value]
+    const ids=[...list.querySelectorAll('input:checked')].map(el=>el.value)
+    $('#ag-count').textContent='已选 '+ids.length+' / '+g.sessions.length
+    $('#ag-all').textContent=ids.length===g.sessions.length?'取消全选':'全选'
+    actions.innerHTML='<button type="button" class="solid" id="ag-preview" '+(ids.length?'':'disabled')+'>预览所选会话</button>'
+    $('#ag-preview').onclick=async()=>{
+      actions.textContent='正在提取用户消息和助手正文…'
+      const result= provider==='codex' ? await desktop.codex(g.location,ids) : await desktop.antigravity(g.location,ids)
+      if(!body.isConnected || seq!==revision)return
+      if(result.error){actions.textContent=result.error;return}
+      const valid=result.items.filter(t=>!t.error)
+      actions.innerHTML=result.items.filter(t=>t.error).map(t=>'<p class="red">'+esc(t.title)+' · '+esc(t.error)+'</p>').join('')
+      if(!valid.length)return
+      const mapKey = provider==='codex' ? 'codex' : 'antigravity'
+      const overlap=p=>valid.some(t=>p[mapKey]?.[t.id])
+      let matched=overlap(project())?v.p:data.projects.findIndex(overlap)
+      if(matched<0 && provider==='antigravity') matched=data.projects.findIndex(p=>p.agWorkspace===g.location)
+      if(matched<0) matched=data.projects.findIndex(p=>p.agents?.[provider]?.workspacePath===g.location)
+      const proposed='新建项目 · '+g.label
+      const targets=[[-1,proposed],...data.projects.map((p,i)=>[i,p.name+(v.p===i?'（当前）':'')])]
+      const preview=document.createElement('section')
+      actions.append(preview)
+      preview.innerHTML=field('导入到思绪',pick('ag-target',targets,matched))+
+        '<div id="ag-diff"></div><p class="dim">只导入可见文字和附件占位。导出包含所选会话的正文，不会写回源应用。</p>'+
+        '<div class="row"><button type="button" class="outline" id="ag-md">导出 Markdown</button>'+
+        '<button type="button" class="outline" id="ag-json">导出 JSON</button>'+
+        '<button type="button" class="solid push" id="ag-import">确认导入</button></div>'
+      const dest=$('#tm-ag-target'),submit=$('#ag-import')
+      dest.onchange=()=>{
+        let added=0
+        $('#ag-diff').innerHTML=valid.map(t=>{
+          const plan=inspectSession(data.projects[dest.value],t,provider)
+          added+=plan.added
+          const count=t.messages.length
+          const sensitive=sensitiveLines(t.messages.map(m=>m.content)).length
+          return '<details class="ag-detail"><summary>'+esc(t.title)+' · '+count+' 条 · '+plan.kind+
+            (plan.added?' '+plan.added+' 条':'')+(t.reduced?' · 精简日志':'')+
+            (sensitive?' · 请检查敏感信息':'')+'</summary><div class="ag-preview-text">'+
+            t.messages.map(m=>'<div><small>'+m.role+' · '+esc(m.at)+' · 步骤 '+m.step+'</small><p>'+esc(m.content)+'</p></div>').join('')+'</div></details>'
+        }).join('')
+        submit.disabled=!added
+        submit.textContent=added?'导入 '+added+' 条消息':'没有新消息'
+      }
+      dest.onchange()
+      $('#ag-md').onclick=()=>downloadText(asMarkdown(valid),'.md','text/markdown;charset=utf-8',g.label+'-'+provider)
+      $('#ag-json').onclick=()=>{
+        const p=blankProject(g.label,crypto.randomUUID())
+        ingest(p,valid,undefined,provider,g.location)
+        downloadText(JSON.stringify({format:'threadmind-project-v1',project:p}),'.threadmind.json','application/json',g.label+'-'+provider)
+      }
+      submit.onclick=()=>{
+        let index=Number(dest.value)
+        const imported=[]
+        commit('导入 '+label+' 会话',()=>{
+          if(index<0){
+            let name=g.label,n=1
+            while(data.projects.some(p=>p.name===name))name=g.label+'（'+n+++'）'
+            const p=blankProject(name,crypto.randomUUID())
+            if(provider==='antigravity') p.agWorkspace=g.location
+            index=data.projects.push(p)-1
+          }
+          v={...initial(index),screen:v.screen,agentId:provider}
+          const p=project()
+          p.topics??=index===0?['比赛选题','用户痛点','界面决策']:[...originalTopics]
+          imported.push(...ingest(p,valid,undefined,provider,g.location))
+        })
+        modal('agDone','已导入 · '+project().name,
+          '<p>已同步到共享仓库，并更新了 '+label+' 的项目位置与状态。选择下方会话继续提取想法。</p>'+
+          imported.map(k=>btn('organizeSaved:'+k,esc(project().chats[k][0])+' · 整理','entry')).join('')+
+          end('dismiss','完成'))
+      }
+      dlg.scrollTop=dlg.scrollHeight
+    }
+  }
+  group.onchange=()=>{
+    const g=groups[group.value]
+    $('#ag-location').textContent=g.location
+    list.innerHTML=g.sessions.map(t=>'<label><input type="checkbox" value="'+esc(t.id)+'"><span>'+esc(t.title)+'</span><small>'+esc(String(t.modified||'').slice(0,10))+'</small></label>').join('')
+    update()
+  }
+  list.onchange=update
+  $('#ag-all').onclick=()=>{
+    const all=[...list.querySelectorAll('input')],value=all.some(el=>!el.checked)
+    all.forEach(el=>el.checked=value)
+    update()
+  }
+  group.onchange()
+}
+function organizeSaved(k){
+  const p = project()
+  const [name,...rows]=p.chats[k]
+  const { done, pending } = getPendingRange(p, k)
+  const batches=[]
+  const pushSlice = (start, end, labelPrefix) => {
+    let size=0
+    for(let i=start;i<end;i++){
+      const s=rows[i]
+      if(batches.length===0 || batches.at(-1).group!==labelPrefix || size+s.length+1>24000 || batches.at(-1).indices.length>=1000){
+        batches.push({ group: labelPrefix, indices: [] })
+        size=0
+      }
+      batches.at(-1).indices.push(i)
+      size+=s.length+1
+    }
+  }
+  if (pending > 0 && done > 0) {
+    pushSlice(done, rows.length, '仅新增')
+  }
+  pushSlice(0, rows.length, '全量')
+  modal('organizeSaved','整理 · '+name,
+    field('消息范围',pick('saved-range',batches.map((b,i)=>[i,(b.group==='仅新增'?'仅整理新增：':'')+'第 '+(b.indices[0]+1)+' 至 '+(b.indices.at(-1)+1)+' 条消息']),0))+
+    '<textarea readonly id="tm-text" rows="7"></textarea><p class="dim">复用原始对话，不重复保存。API 只发送本批正文和当前主题名。</p>'+
+    '<div id="tm-err" class="red" role="alert"></div>'+btn('addChat','离线预览','outline')+
+    (isAiReady()?btn('organize','发送本批给 API 整理','solid'):'')+
+    '<section id="tm-review"></section>')
+  const range=$('#tm-saved-range'),input=$('#tm-text')
+  range.onchange=()=>{
+    draft=null
+    $('#tm-review').replaceChildren()
+    const indices=batches[range.value].indices
+    const batch=indices.map(i=>rows[i])
+    input.value=batch.join('\n\n')
+    input.syncPlan={saved:k,owner:project(),plan:{start:0,indices,batch}}
+    $('#tm-err').textContent=sensitiveLines(batch).length?'疑似含敏感信息，请核对。':''
+  }
+  range.onchange()
+}
+
+function sourcesPanel(message='') {
+  const list=project().bindings || []
+  modal('sources','绑定本地文件',
+    (desktop?.antigravity?btn('agents','从 Antigravity 导入或导出','entry'):'')+
+    '<p class="dim">仅在手动检查时读取文件。解除绑定保留已导入的原话与卡片。</p>'+
+    btn('bindFiles','＋ 选择对话文件','solid')+btn('bindFolder','＋ 绑定目录','outline')+
+    (project().folders||[]).map((folder,i)=>'<div class="block"><b>'+esc(folder.name)+'</b>'+
+      '<p class="dim">'+esc(folder.path)+'</p>'+btn('listFolder:'+i,'选择文件','green')+
+      btn('unbindFolder:'+i,'解除目录绑定','outline')+'</div>').join('')+
+    '<p id="binding-status" role="status">'+esc(message)+'</p>'+
+    list.map((b,i)=>'<div class="block"><b>'+esc(b.name)+'</b>'+
+      '<p class="dim" style="overflow-wrap:anywhere">'+esc(b.path)+'</p>'+
+      '<p>'+esc(b.updated?'最近同步 '+b.updated:'未同步')+'</p>'+
+      btn('syncFile:'+i,'检查变化','green')+btn('unbindFile:'+i,'解除绑定','outline')+'</div>').join('')+
+    btn('import','粘贴或单次导入','outline'))
+}
+async function bindFolder(){
+  const owner=project(),status=$('#binding-status')
+  try {
+    const folder=await desktop.folder()
+    if(!folder || !status.isConnected || owner!==project()) return
+    if(owner.folders?.some(f=>f.id===folder.id)) return sourcesPanel('目录已绑定')
+    commit('绑定资料目录',()=>{(owner.folders??=[]).push(folder)})
+    sourcesPanel('目录已绑定，请选择需要整理的文件。')
+  } catch {status.textContent='无法选择目录'}
+}
+async function listFolder(i){
+  const owner=project(),folder=owner.folders[i],status=$('#binding-status')
+  try {
+    const entries=await desktop.folder(folder.id)
+    if(!status.isConnected || owner!==project()) return
+    const bound=new Set((owner.bindings||[]).map(b=>b.path))
+    const available=entries.filter(e=>!bound.has(e.path))
+    modal('folder',folder.name,
+      '<p class="dim">只列出本层未绑定的 TXT、MD、JSON、JSONL 文件。勾选后再逐个检查变化。</p>'+
+      available.map((e,j)=>'<label class="block"><input type="checkbox" class="folder-choice" value="'+j+'"> '+esc(e.name)+'</label>').join('')+
+      (available.length?'<button type="button" id="choose-files" class="solid">绑定所选文件</button>':'<p>没有新的可选文件</p>')+
+      btn('sources','返回','outline'))
+    const button=$('#choose-files')
+    if(!button)return
+    button.onclick=async()=>{
+      const names=[...dlg.querySelectorAll('.folder-choice:checked')].map(el=>available[el.value].name)
+      if(!names.length) return notify('请先勾选文件')
+      try {
+        const files=await desktop.folder(folder.id,names)
+        if(!button.isConnected || owner!==project()) return
+        if(files.length!==names.length) return sourcesPanel('目录已变化，请重新选择')
+        commit('绑定目录内文件',()=>{(owner.bindings??=[]).push(...files.map(f=>({...f,chunks:[]})))})
+        sourcesPanel('已添加 '+files.length+' 个文件')
+      } catch {sourcesPanel('无法读取目录，请检查路径')}
+    }
+  } catch {status.textContent='目录不可用，请检查路径'}
+}
+function versionList(){
+  const owner=project()
+  const entries=[]
+  const key=p=>p.id || '示例/'+p.name
+  for(const frame of [...milestones,...past].sort((a,b)=>(b.time||0)-(a.time||0))){
+    const p=frame.data.projects.find(p=>key(p)===key(owner))
+    if(!p || (!frame.named && frame.data.projects[frame.v.p]!==p)) continue
+    entries.push({p,label:(frame.named?'★ ':'变更前 · ')+frame.label+' · '+(frame.time?new Date(frame.time).toLocaleString('zh-CN'):'旧记录')})
+  }
+  return entries
+}
+function markVersion(label){
+  const p=snapshot({projects:[project()]}).projects[0]
+  delete p.bindings
+  delete p.folders
+  milestones.push({named:true,label,time:Date.now(),data:{projects:[p]}})
+}
+function versions(){
+  const entries=versionList()
+  modal('versions','项目版本 · '+project().name,
+    field('命名当前版本','<input id="version-name" maxlength="50" placeholder="例如：第一次整理完成">')+
+    btn('markVersion','保存里程碑','solid')+
+    '<p class="dim">显示手动里程碑和最近操作前的快照。恢复前会保存当前状态，只改变本项目，不改动源文件。</p>'+
+    (entries.map((e,i)=>btn('compareVersion:'+i,esc(e.label)+' · '+Object.keys(e.p.cards).length+' 张卡片','entry')).join('')||'<p>还没有版本</p>'))
+}
+function compareVersion(index){
+  const entry=versionList()[index], old=project(), next=entry.p
+  const list=[]
+  const describe=(card,p)=>card? [card.title,card.type,p.topics?.[card.c]||topics[card.c],card.state,
+    card.locked?'已锁定':'',card.refs.length+' 段来源',card.summary].filter(Boolean).join(' · '):'无'
+  for(const id of new Set([...Object.keys(old.cards),...Object.keys(next.cards)])){
+    const a=old.cards[id],b=next.cards[id]
+    if(JSON.stringify(a)!==JSON.stringify(b))
+      list.push('<div class="block">'+esc(describe(a,old))+'<br>→ '+esc(describe(b,next))+'</div>')
+  }
+  modal('compare','当前 → '+entry.label,
+    '<p>对话 '+old.chats.length+' → '+next.chats.length+' · 关系 '+old.edges.length+' → '+next.edges.length+
+    ' · 卡片变化 '+list.length+'</p><p>目标主题：'+esc((next.topics||topics).join('、'))+'</p>'+
+    '<p class="dim">恢复卡片、主题、原话、关系和布局。保留当前绑定，重置文件同步位置，下次检查需核对重复项。</p>'+
+    end('restoreVersion:'+index,'保存当前并恢复',btn('versions','返回','outline'))+list.join(''))
+}
+function restoreVersion(index){
+  const target=versionList()[index]
+  const next=snapshot({projects:[target.p]}).projects[0]
+  next.localOnly=!!(next.localOnly || project().localOnly)
+  next.folders=project().folders||[]
+  next.bindings=(project().bindings||[]).map(({id,name,path})=>({id,name,path,chunks:[]}))
+  markVersion('恢复前 · '+project().name)
+  commit('恢复项目版本',()=>{data.projects[v.p]=next;v=initial(v.p)})
+}
+
+async function bindFiles(){
+  const owner=project(), status=$('#binding-status')
+  try {
+    const files=await desktop.pickFiles()
+    if (!status.isConnected || owner!==project() || !files.length) return
+    const ids=new Set((owner.bindings || []).map(b=>b.id))
+    const fresh=files.filter(f=>!ids.has(f.id) && ids.add(f.id))
+    if (!fresh.length) {status.textContent='文件已绑定到当前项目';return}
+    commit('绑定来源',()=>{
+      owner.bindings=[...(owner.bindings||[]),...fresh.map(f=>({...f,chunks:[]}))]
+    })
+    sourcesPanel('已绑定 '+fresh.length+' 个文件。点击检查变化预览原文。')
+  } catch { status.textContent='选择失败，请选择本机 TXT、MD、JSON 或 JSONL 文件。' }
+}
+async function syncFile(index,choice) {
+  const owner=project(), binding=owner.bindings[index],status=$('#binding-status')
+  status.textContent='正在本机检查 '+binding.name
+  try {
+    const result=await desktop.readFile(binding.id)
+    if (!status.isConnected || owner!==project()) return
+    if (result.error) throw Error(result.error)
+    const threads=conversations(binding.name,result.text)
+    if(threads.length>1 && choice===undefined) {
+      modal('selectSource','选择会话',
+        '<p class="dim">每次只整理所选会话，分别记录同步位置。仅提取当前分支用户和助手的文字。</p>'+
+        threads.map((t,i)=>btn('thread:'+index+':'+i,esc(t.name)+' · '+t.text.split('\n').length+' 行','entry')).join(''))
+      dlg.querySelectorAll('[data-a^="thread:"]').forEach((el,i)=>{
+        el.onclick=event=>{
+          event.stopPropagation()
+          sourcesPanel()
+          syncFile(index,threads[i].id || threads[i].name)
+        }
+      })
+      return
+    }
+    const found=choice===undefined?threads:threads.filter(t=>(t.id||t.name)===choice)
+    if(found.length!==1) throw Error('无法唯一定位会话，请使用单会话文件')
+    const thread=found[0]
+    const threadKey=thread.id || (threads.length>1 || binding.sessions?.length?thread.name:'')
+    const saved=threadKey?binding.sessions?.find(t=>t.key===threadKey):binding
+    const plan=changes(owner.chats,saved || {chunks:[]},thread.text)
+    if (plan.kind==='same') {
+      status.textContent=thread.name+(saved?.updated?' · 无变化':' · 文件为空')
+      return
+    }
+    const rewrite=plan.kind==='rewrite'
+    const label={initial:'首次导入',append:'追加',rewrite:'改写'}[plan.kind]
+    const rows=plan.batch
+    draft=null
+    modal('syncFile',label+' · '+thread.name,
+      '<p>'+rows.length+' 行待处理'+(plan.remaining?'，本批后还有 '+plan.remaining+' 行，请再次检查变化':'')+'</p>'+
+      (rewrite?'<p>原文件有改动。确认后保留旧版原话与已有卡片，按新版本继续同步。请核对已失效的决定。</p>'+
+        '<details><summary>旧版减少 '+plan.removed.length+' 行</summary><pre style="white-space:pre-wrap">'+
+        esc(plan.removed.slice(0,100).map(r=>r.line+' · '+r.text).join('\n'))+'</pre>'+
+        (plan.removed.length>100?'仅显示前 100 行':'')+'</details>':'')+
+      field('本批原文（只读）','<textarea readonly rows="6" id="tm-text"></textarea>')+
+      '<p class="dim">仅保存原文也会更新同步位置。已导入的行不会再次推荐。</p>'+
+      '<div id="tm-err" role="alert" class="red"></div>'+
+      (rows.join('').trim()?btn('addChat','离线预览','outline')+
+        (isAiReady()?btn('organize','发送本批原文和主题名给 API','solid'):''):'')+
+      '<div class="row">'+btn('sources','取消','outline')+
+      btn('sourceOnly',rewrite?'仅保存新版本':'仅保存原文','green')+'</div><section id="tm-review"></section>')
+    const input=$('#tm-text')
+    input.value=rows.join('\n')
+    input.syncPlan={binding,plan,owner,label,threadKey,threadName:thread.name}
+    if(sensitiveLines(plan.stored).length) $('#tm-err').textContent='可能包含联系方式或密钥，请先检查源文件。'
+  } catch(error){status.textContent=error.message}
+}
+function acceptSync(sync,selected,ai,names) {
+  const {binding,plan,owner,label,threadKey,threadName}=sync
+  if (owner!==project() || !owner.bindings.includes(binding)) return
+  const name=threadName+' · '+label+' · '+(plan.start+1)+' 行起 · '+new Date().toLocaleString('zh-CN')
+  commit(label+'对话',()=>{
+    if(names) owner.topics=names
+    const k=owner.chats.push([name,...plan.stored])-1
+    let target=binding
+    if(threadKey){
+      binding.sessions??=[]
+      target=binding.sessions.find(t=>t.key===threadKey)
+      if(!target) {
+        target={key:threadKey,chunks:[]}
+        binding.sessions.push(target)
+      }
+    }
+    target.chunks=plan.kind==='rewrite'?[k]:[...target.chunks,k]
+    binding.updated=target.updated=new Date().toLocaleString('zh-CN')
+    addIdeas(owner,selected,k,ai,plan.indices)
+    if(selected.length) v={...initial(v.p),topic:selected[0].topic}
+    draft=null
+  })
+}
+
+function importChat() {
+  const ai = isAiReady()
+  modal('import','导入并整理对话',
+    (desktop?.antigravity?btn('agents','从 Antigravity 导入或导出','entry'):'')+
+    (desktop ? btn('sources','绑定文件与增量同步','green') : '')+
+    field('来源名称','<input id="tm-name" maxlength="80" placeholder="例如：产品讨论">') +
+    field('对话文件（TXT、MD、JSON、JSONL）','<input type="file" id="tm-file" accept=".md,.txt,.json,.jsonl">') +
+    '<div id="tm-threads"></div>'+
+    field('对话原文 · 建议保留发言人','<textarea id="tm-text" rows="6" placeholder="粘贴对话，每行一条"></textarea>') +
+    '<p class="dim">'+storageLabel+'。每次最多 1000 行、24000 字。请先移除敏感信息。</p>' +
+    btn('example','填入示例','green') +
+    '<p id="tm-count" class="dim"></p><div id="tm-err" class="red" role="alert"></div>' +
+    '<div class="row">' + btn('addChat','离线预览','outline') +
+    (ai ? btn('organize','发送全文与主题名给 API 整理','solid') : '<span class="dim">可在 AI 接入中启用整理</span>') +
+    '</div><section id="tm-review"></section>')
+  const input = $('#tm-text')
+  input.oninput = () => {
+    draft = null
+    $('#tm-review').replaceChildren()
+    $('#tm-err').textContent = ''
+    const flagged=sensitiveLines(input.value.split('\n'))
+    if(flagged.length) $('#tm-err').textContent='疑似敏感内容，建议脱敏。行号 '+flagged.slice(0,12).join('、')
+    $('#tm-count').textContent = input.value.split('\n').filter(s=>s.trim()).length + ' 行非空文字 · ' + input.value.length + ' 字'
+  }
+  $('#tm-file').onchange = async e => {
+    const file = e.target.files[0]
+    if (!file) return
+    try {
+      $('#tm-threads').replaceChildren()
+      input.value=''
+      input.oninput()
+      if (file.size > 8*1024*1024) throw Error('文件超过 8 MiB，请分段导入')
+      const threads=conversations(file.name,await file.text())
+      if (!input.isConnected || e.target.files[0]!==file) return
+      const choose=i=>{
+        input.value=threads[i].text
+        $('#tm-name').value=threads[i].name
+        input.oninput()
+      }
+      if(threads.length>1) {
+        $('#tm-threads').innerHTML=field('选择会话（仅当前分支的用户和助手文字）',pick('thread',threads.map((t,i)=>[i,t.name]),0))
+        $('#tm-thread').onchange=ev=>choose(+ev.target.value)
+      }
+      choose(0)
+    } catch (err) {
+      if (input.isConnected) $('#tm-err').textContent = err.message
+    }
+  }
+}
+function matchOptions(item,i) {
+  if(!item.matches.length) return ''
+  const choices=[['new','新建独立卡片']]
+  const details=item.matches.map(({id,exact})=>{
+    const card=cards()[id]
+    const label=topics[card.c]+' · '+card.title
+    if (!card.locked) choices.push(['append:'+id,'仅补充出处 → '+label])
+    choices.push(['link:'+id,'新建并关联 → '+label])
+    return '<p><b>'+esc(label)+'</b> · '+(exact?'原话相同':'文字相近')+
+      (card.locked?' · 已锁定':'')+'<br>'+esc(card.summary)+'</p>'
+  }).join('')
+  return '<div class="block"><b>'+ (item.auto?'重复内容，建议补充出处':'发现相似记录，请核对')+
+    '</b>'+details+pick('match'+i,choices,item.auto?'append:'+item.matches[0].id:'new')+
+    '<p class="dim">补充出处保留原卡标题、状态和主题。</p></div>'
+}
+async function previewChat(ai) {
+  const input = $('#tm-text'), err = $('#tm-err'), review = $('#tm-review')
+  const raw=input.value, rows=input.syncPlan?.plan.batch || raw.split('\n')
+  if (input.syncPlan) {
+    err.textContent=''
+    review.replaceChildren()
+  } else input.oninput()
+  if (!raw.trim() || rows.length > 1000 || rows.join('\n').length > 24000) {
+    err.textContent = '请输入有效对话，每批最多 1000 行、24000 字'
+    return
+  }
+  const sourceName=$('#tm-name')?.value.trim()
+  if (!input.syncPlan && project().chats.some(ch=>(!sourceName||ch[0]===sourceName)&&ch.slice(1).join('\n')===raw)) {
+    err.textContent = '这段原文已导入当前项目。若来自其他会话，请填写不同来源名称。'
+    return
+  }
+  if(ai && sensitiveLines([...rows,...topics]).length){
+    err.textContent='检测到可能的联系方式或密钥，请先脱敏或使用离线预览。未调用 API。'
+    return
+  }
+  const pending = draft = {rows,ai,sync:input.syncPlan}
+  try {
+    let items
+    if (ai) {
+      if (!isAiReady()) throw Error('请先启用 API')
+      review.textContent = '正在整理，请稍候…'
+      const response = await aiRequest('/api/ai/organize', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({rows,topics,apiConfig:getApiPayload()})
+      })
+      const result = await response.json()
+      if (!response.ok || !result.ok) throw Error(result.error || '整理失败')
+      items = result.ideas
+    } else {
+      const distinct = new Map()
+      rows.forEach((line,i)=>{
+        const s = line.trim()
+        if (!s) return
+        if (!distinct.has(s)) distinct.set(s,{type:'想法',title:s.slice(0,24),summary:s.slice(0,180),topic:null,lines:[]})
+        distinct.get(s).lines.push(i+1)
+      })
+      items = [...distinct.values()]
+    }
+    if (draft !== pending || !input.isConnected) return
+    if (!items.length) throw Error('没有识别出有效想法，请检查原文或改用离线预览')
+    pending.choices = prepareTopics(topics,items)
+    const options = pending.choices.map((name,i)=>[i,i<topics.length?name:'＋ '+name])
+    candidates(project(),rows,items)
+    pending.items = items
+    review.innerHTML = '<h4>核对来源 · ' + items.length + ' 条候选</h4><p class="dim">勾选要放上画布的内容，最多 24 条。原文完整保留，不覆盖已有决定。</p>' +
+      '<p class="dim">＋ 表示新主题，仅在勾选的想法使用时创建。</p>'+
+      '<div class="row"><input id="preview-topic" maxlength="24" placeholder="自定义主题名">'+btn('previewTopic','加入选项','outline')+'</div>'+
+      items.map((item,i)=>'<article><label><input type="checkbox" class="tm-include" '+(i<24?'checked':'')+'> '+
+        esc(item.type+' · '+item.title)+'</label>'+pick('dest'+i,options,item.topic)+
+        '<p>'+esc(item.summary)+'</p>'+
+        (item.suggestion?'<label><input class="accept-state" id="state-'+i+'" type="checkbox"> 核对后采纳「'+esc(item.suggestion)+'」（新卡片）</label>':'')+
+        matchOptions(item,i)+'<details><summary>查看原话 · 第 '+item.lines.map(n=>pending.sync ? pending.sync.plan.start+pending.sync.plan.indices[n-1]+1 : n).join('、')+(pending.sync?.saved!==undefined?' 条消息':' 行')+'</summary>'+
+        item.lines.map(n=>'<p>'+esc(rows[n-1])+'</p>').join('')+'</details></article>').join('') +
+      end('acceptChat','确认导入')
+  } catch (error) {
+    if (draft !== pending || !input.isConnected) return
+    review.replaceChildren()
+    err.textContent = error.message
+  }
+}
+let cachedMcpInfo = null
+let cachedMcpStatus = null
+let cachedMcpTest = null
+let mcpBusy = false
+function renderHub() {
+  const hub = $('#tm-hub')
+  if (!hub) return
+  if (v.screen === 'agent') {
+    hub.innerHTML = renderAgentScreen({
+      project: project(),
+      agentId: v.agentId,
+      agentTab: v.agentTab || 'overview',
+      desktop,
+    })
+  } else if (v.screen === 'mcp') {
+    hub.innerHTML = renderMcpScreen({
+      project: project(),
+      mcpInfo: cachedMcpInfo,
+      mcpStatus: cachedMcpStatus,
+      mcpTestResult: cachedMcpTest,
+      desktop,
+    })
+  } else {
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop })
+  }
+}
+
+async function openMcpScreen() {
+  if (desktop?.info) {
+    try { cachedMcpInfo = await desktop.info() } catch {}
+  }
+  if (desktop?.mcp) {
+    try {
+      const res = await desktop.mcp('status')
+      if (res?.status) cachedMcpStatus = res.status
+    } catch {}
+  }
+  go({ screen: 'mcp' }, false)
+}
+
+async function runMcpAction(actionName, target) {
+  if (!desktop?.mcp || mcpBusy) return
+  mcpBusy = true
+  try {
+    const res = await desktop.mcp(actionName, target)
+    if (res?.status) cachedMcpStatus = res.status
+    if (actionName === 'test') {
+      cachedMcpTest = res
+      notify(res?.ok ? `MCP 自检通过（${res.latencyMs}ms · ${res.toolCount} 工具）` : res?.error || 'MCP 自检失败')
+    } else if (res?.ok) {
+      notify(res.message || '操作已完成')
+    } else {
+      notify(res?.error || '操作失败')
+    }
+    draw()
+  } catch (err) {
+    notify(err?.message || 'MCP 操作失败')
+  } finally {
+    mcpBusy = false
+  }
+}
+
+let checkingSync = false
+async function checkExternalSync() {
+  if (!desktop?.checkSync || checkingSync || dialog || draft) return
+  const tag = document.activeElement?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  checkingSync = true
+  try {
+    const res = await desktop.checkSync()
+    if (res?.changed) {
+      const prev = { screen: v.screen, agentId: v.agentId, agentTab: v.agentTab }
+      restore()
+      v = { ...v, ...prev }
+      draw()
+      notify('检测到 Agent 通过 MCP 写入新进度，已自动同步')
+    }
+  } catch {}
+  finally { checkingSync = false }
+}
+if (desktop?.checkSync) {
+  window.addEventListener('focus', checkExternalSync)
+  setInterval(checkExternalSync, 3500)
+}
+
+function acceptChat() {
+  if (!draft?.items) return
+  const {rows,items,ai} = draft
+  const selected = [...dlg.querySelectorAll('.tm-include')].flatMap((box,i)=>
+    box.checked ? [{...items[i],topic:Number($('#tm-dest'+i).value),action:$('#tm-match'+i)?.value,accepted:$('#state-'+i)?.checked}] : [])
+  if (!selected.length || selected.length>24) {
+    $('#tm-err').textContent = '请勾选 1 到 24 条想法'
+    return
+  }
+  for(const item of selected){
+    const [mode,id]=(item.action || '').split(':')
+    if(mode==='append' && cards()[id] && !cards()[id].locked) item.target=id
+    if(mode==='link') item.related=id
+  }
+  const names=resolveTopics(topics,draft.choices,selected.filter(item=>!item.target))
+  if(draft.sync?.saved!==undefined){
+    const {saved,plan,owner}=draft.sync
+    if(owner!==project())return
+    return commit('从原对话提取想法',()=>{
+      owner.topics=names
+      addIdeas(owner,selected,saved,ai,plan.indices)
+      owner.organized = { ...(owner.organized || {}), [saved]: Math.max(owner.organized?.[saved] || 0, (plan.indices.at(-1) ?? -1) + 1) }
+      v={...initial(v.p),screen:v.screen,agentId:v.agentId,topic:selected[0].topic}
+      draft=null
+    })
+  }
+  if (draft.sync) return acceptSync(draft.sync,selected,ai,names)
+  const name = $('#tm-name').value.trim() || '新增对话 '+(project().chats.length+1)
+  commit('导入对话',()=>{
+    project().topics=names
+    const k = project().chats.push([name,...rows])-1
+    addIdeas(project(),selected,k,ai)
+    v = {...initial(v.p),topic:selected[0].topic}
+    draft = null
+  })
+}
+function act(action) {
+  const [a, b, i] = action.split(':')
+  switch (a) {
+    case 'trace':
+      return openInline('trace')
+    case 'trial':
+      return openInline('trial', { ...cards()[v.id], ...preset(v.id) })
+    case 'preview':
+      return previewChange()
+    case 'modify':
+      return go({ detail: 'trial', preview: false, selectedImpact: '' }, false)
+    case 'adopt':
+      return adoptChange()
+    case 'discard':
+      return leaveInline()
+    case 'impact':
+      return inspectImpact(b)
+    case 'memory':
+      return go({ memory: !v.memory })
+    case 'multi':
+      return go({ multi: !v.multi, box: false })
+    case 'box':
+      return go({ box: !v.box, multi: false })
+    case 'clearPick':
+      return go({ picked: [], multi: false, box: false, memory: false })
+    case 'unpick':
+      return togglePick(b)
+    case 'branch':
+      return grow(false)
+    case 'merge':
+      return grow(true)
+    case 'menu':
+      return menu()
+    case 'project':
+      return modal(
+        'project',
+        '切换项目',
+        data.projects
+          .map((p, k) =>
+            btn('choose:' + k, esc(p.name) + (k === v.p ? ' ✓' : ''), 'entry'),
+          )
+          .join('') +
+        btn('createProject','＋ 新建项目','green') +
+        '<p class="dim">'+storageLabel+'</p>',
+        'drawer project',
+      )
+    case 'inbox': return reviewInbox()
+    case 'exportNotes': return exportNotes()
+    case 'exportProject': return exportProject()
+    case 'importProject': return importProject()
+    case 'previewTopic': {
+      const input=$('#preview-topic')
+      const name=cleanName(input.value)
+      if(!name || topicIndex(draft.choices,name)>=0) return notify('请填写新的主题名称')
+      const index=draft.choices.push(name)-1
+      dlg.querySelectorAll('#tm-review select').forEach(select=>select.add(new Option('＋ '+name,index)))
+      input.value=''
+      return notify('已加入选项，请为相关想法选择新主题')
+    }
+    case 'projectPrivacy':
+      return modal('privacy','项目数据范围',
+        '<p>仅本地模式阻止本项目的模型调用，所有原文、摘要和主题均受保护。手动导出仍包含原文。</p>'+
+        '<label class="rule-check"><input type="checkbox" id="project-local" '+(project().localOnly?'checked':'')+'>仅本地处理</label>'+
+        end('savePrivacy','保存'))
+    case 'savePrivacy': {
+      const local=$('#project-local').checked
+      project().localOnly=local
+      for(const frame of [...past,...future]){
+        const p=frame.data.projects[v.p]
+        if(p && (project().id?p.id===project().id:p.name===project().name)) p.localOnly=local
+      }
+      closeDialog()
+      draw()
+      if(save()!==false) notify(local?'本项目仅在本地处理':'可在发送时手动选择 API')
+      return
+    }
+    case 'topics':
+      return modal('topics','管理当前主题',
+        topics.map((t,i)=>field('主题 '+(i+1),'<input class="tm-topic-edit" maxlength="24" value="'+esc(t)+'">')).join('')+
+        field('追加主题（每行一个）','<textarea id="extra-topics" rows="3"></textarea>')+
+        end('saveTopics','保存主题'))
+    case 'saveTopics': {
+      const names=[...dlg.querySelectorAll('.tm-topic-edit')].map(el=>cleanName(el.value))
+      names.push(...$('#extra-topics').value.split('\n').map(cleanName).filter(Boolean))
+      if (names.some(n=>!n || n.length>24) || new Set(names.map(topicKey)).size!==names.length)
+        return notify('主题不能为空或重复，每个最多 24 字')
+      return commit('更新主题',()=>{project().topics=names})
+    }
+    case 'createProject':
+      return modal('createProject','新建项目',
+        field('项目名称','<input id="new-project" maxlength="36">')+
+        field('初始主题（选填，每行一个）','<textarea rows="4" id="new-topics" placeholder="留空从未分类开始"></textarea>')+
+        '<p class="dim">导入对话时可以增加主题。'+storageLabel+'。</p>'+
+        end('saveProject','创建项目'))
+    case 'saveProject': {
+      const name = $('#new-project').value.trim()
+      const topics = $('#new-topics').value.split('\n').map(cleanName).filter(Boolean)
+      if (!topics.length) topics.push(unassigned)
+      if (!name || topics.some(t=>t.length>24) || new Set(topics.map(topicKey)).size !== topics.length)
+        return notify('请填写项目名，主题不可重复且每个最多 24 字')
+      if (data.projects.some(p=>p.name===name)) return notify('项目名已存在')
+      return commit('新建项目',()=>{
+        data.projects.push({id:crypto.randomUUID(),name,topics,limits:[],chats:[],cards:{},edges:[],pos:{},history:[]})
+        v=initial(data.projects.length-1)
+      })
+    }
+    case 'choose':
+      closeDialog()
+      return go(initial(+b))
+    case 'dismiss':
+      return closeDialog()
+    case 'undo':
+      return rewind()
+    case 'redo':
+      return rewind(true)
+    case 'fold': {
+      const index=Number(b)
+      const folded=new Set(v.folded||[])
+      const opening=folded.delete(index)
+      if(!opening)folded.add(index)
+      const items=Object.keys(cards()).filter(id=>cards()[id].c===index).slice(1)
+      const removed=opening?[]:items
+      const close=removed.includes(v.id)
+      hoverId=''
+      go({folded:[...folded],picked:v.picked.filter(id=>!removed.includes(id)),...(close?{id:'',panel:false,topic:-1,detail:''}:{})})
+      if(opening&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){
+        const origin=at('t'+index)
+        for(const key of items){
+          const n=at(key)
+          n?.el.animate?.([{left:origin.x+'px',top:origin.y+'px',opacity:0},{left:n.x+'px',top:n.y+'px',opacity:1}],{duration:240,easing:'ease-out'})
+        }
+      }
+      return
+    }
+    case 'topic':
+      if (v.multi || v.box) return togglePick('t' + b)
+      hoverId = ''
+      return go({
+        ...v,
+        id: '',
+        detail: '',
+        panel: false,
+        showAllRefs: false,
+        topic: v.topic === +b && !v.id ? -1 : +b,
+        picked: v.topic === +b && !v.id ? [] : ['t' + b],
+      })
+    case 'toggleRefs':
+      return go({ showAllRefs: !v.showAllRefs }, false)
+    case 'resetDemo':
+      return commit('恢复默认示例', () => {
+        const examples = seed().projects
+        data.projects.splice(0, examples.length, ...examples)
+        v = initial(0)
+      })
+    case 'addLimit': {
+      const inp = $('#new-limit-input')
+      const val = inp?.value.trim()
+      if (!val) return
+      return commit('添加项目红线', () => {
+        const limits = (project().limits ??= [...(defaultLimits[v.p] || [])])
+        if (!limits.includes(val)) limits.push(val)
+      })
+    }
+    case 'aiConfig':
+      if(project().localOnly) return act('projectPrivacy')
+      return openAiConfig()
+    case 'saveAiConfig':
+      return applyAiConfig(true)
+    case 'testAi':
+      return testAiConnection()
+    case 'retryImpact':
+      return runAiImpact()
+    case 'useLocalImpact':
+      impactReqSeq++
+      impactState = { loading: false, error: '', data: null, mode: 'local' }
+      return draw()
+    case 'hit':
+      closeDialog()
+      return focus(b, +i)
+    case 'card':
+      if (v.multi || v.box) return togglePick(b)
+      return focus(b)
+    case 'guide':
+      closeDialog()
+      go({
+        ...initial(v.p),
+        search: true,
+        query: ['所有操作都要可以撤回', '不能传到网上', '会员号'][v.p],
+      })
+      q.focus({ preventScroll: true })
+      return
+    case 'next':
+    case 'prev': {
+      const len = refs(v.id).length
+      return go({ idx: (v.idx + (a === 'next' ? 1 : len - 1)) % len })
+    }
+    case 'collapse':
+      return go({ panel: false })
+    case 'expand':
+      return go({ panel: true })
+    case 'chat': {
+      chat(+b)
+      const ref=cards()[v.id]?.refs?.[v.idx]
+      const line=i!==undefined?Number(i):ref?.[0]===+b?ref[1]:undefined
+      const row=dlg.querySelectorAll('.chat-scroll-body .block')[line]
+      if(row){
+        row.classList.add('chosen')
+        row.scrollIntoView?.({block:'center'})
+      }
+      return
+    }
+    case 'closeSource':
+      hoverId = ''
+      return go({
+        ...v,
+        id: '',
+        detail: '',
+        panel: false,
+        showAllRefs: false,
+        picked: [],
+      })
+    case 'back':
+      return back()
+    case 'home':
+      return home()
+    case 'hub':
+      hoverId = ''
+      return go(initial(v.p))
+    case 'minus':
+    case 'plus':
+      return go({ z: clamp(v.z + (a === 'plus' ? 20 : -20), 60, 160) })
+    case 'tidy':
+      return commit('整理画布', () => {
+        project().pos = {}
+        v = { ...v, x: 0, y: 0 }
+      })
+    case 'decision': {
+      const card=cards()[v.id]
+      return modal('decision','核对想法与出处',
+        '<h4>'+esc(card.title)+'</h4>'+
+        field('状态',pick('decision',states.map(s=>[s,s]),card.state||states[0]))+
+        '<label class="rule-check"><input type="checkbox" id="tm-locked" '+(card.locked?'checked':'')+'>锁定内容与出处</label>'+
+        '<p class="dim">取消勾选错误的出处，原始对话仍会保留。已锁定时请先单独解锁。</p>'+
+        refs(v.id).map(([name,text],j)=>'<label class="block"><input class="keep-ref" type="checkbox" checked '+(card.locked?'disabled':'')+'> '+esc(name)+' · '+esc(text)+'</label>').join('')+
+        end('saveDecision','保存核对结果'))
+    }
+    case 'saveDecision': {
+      const card=cards()[v.id]
+      const locked=$('#tm-locked').checked
+      if (card.locked && locked) return notify('请先取消锁定并保存')
+      return commit(card.locked?'解除锁定':'核对状态与出处',()=>{
+        if(!card.locked){
+          card.state=$('#tm-decision').value
+          const keep=dlg.querySelectorAll('.keep-ref')
+          card.refs=card.refs.filter((_,i)=>keep[i].checked)
+          v.idx=0
+        }
+        card.locked=locked
+      })
+    }
+    case 'edit':
+      if (cards()[v.id]?.locked) return notify('请先解除锁定')
+      return editor(v.id)
+    case 'new':
+      return editor()
+    case 'staff':
+      $('#tm-title').value = '店员核对照片'
+      $('#tm-summary').value = '小票看不清时，由店员在店内核对。'
+      return
+    case 'review':
+      return review()
+    case 'delete':
+      return review(true)
+    case 'revise':
+      return editor(draft.id, draft.c)
+    case 'apply':
+      return applyEdit()
+    case 'viewHub':
+      return go({ screen: 'hub' }, false)
+    case 'viewCanvas':
+      return go({ screen: 'canvas' }, false)
+    case 'mcpGuide':
+      return openMcpScreen()
+    case 'mcpInstall':
+      return runMcpAction('install', b || 'all')
+    case 'mcpUninstall':
+      return runMcpAction('uninstall', b || 'all')
+    case 'mcpTest':
+      return runMcpAction('test')
+    case 'copyMcpJson': {
+      const txt = $('#mcp-json-box')?.value || ''
+      if (txt) navigator.clipboard?.writeText(txt)
+      return notify('已复制 MCP 配置 JSON')
+    }
+    case 'copyMcpPrompt': {
+      const txt = `请调用 threadmind_get_handoff 读取「${project().name}」的最新进度、锁定红线与已否决的坑，并接着往下做。`
+      navigator.clipboard?.writeText(txt)
+      return notify('已复制接手口令')
+    }
+    case 'pickAgent':
+      return go({ screen: 'agent', agentId: b, agentTab: 'overview' }, false)
+    case 'agentTab':
+      return go({ screen: 'agent', agentTab: b }, false)
+    case 'jumpCard':
+      return go({ screen: 'canvas', id: b, topic: -1, detail: '', picked: [b] })
+    case 'setAgentStatus':
+      return commit('切换 Agent 状态', () => {
+        const p = project()
+        p.agents = { ...ensureProjectAgents(p) }
+        if (p.agents[b]) {
+          p.agents[b] = { ...p.agents[b], status: i, updatedAt: new Date().toISOString() }
+        }
+      })
+    case 'copyAgentPath': {
+      const val = $('#agent-path-input')?.value || project().agents?.[b]?.workspacePath || ''
+      if (!val) return notify('暂无可复制的路径')
+      navigator.clipboard?.writeText(val)
+      return notify('已复制项目路径')
+    }
+    case 'openAgentFolder': {
+      const val = $('#agent-path-input')?.value || project().agents?.[b]?.workspacePath || ''
+      if (!val || !desktop?.openFolder) return notify('请先填写有效目录')
+      return desktop.openFolder(val).then((r) => notify(r?.ok ? '已打开目录' : '目录不存在或无法打开'))
+    }
+    case 'saveAgentDetail':
+      return commit('更新 Agent 状态与位置', () => {
+        const p = project()
+        p.agents = { ...ensureProjectAgents(p) }
+        if (p.agents[b]) {
+          p.agents[b] = {
+            ...p.agents[b],
+            workspacePath: $('#agent-path-input')?.value.trim() || '',
+            currentTask: $('#agent-task-input')?.value.trim() || '',
+            updatedAt: new Date().toISOString(),
+          }
+        }
+      })
+    case 'removeAgent':
+      return commit('移除 Agent 连接', () => {
+        const p = project()
+        p.agents = { ...ensureProjectAgents(p) }
+        delete p.agents[b]
+        v = { ...v, agentId: '' }
+      })
+    case 'addAgentForm':
+      return modal('addAgentForm', '连接新 Agent 到当前项目',
+        field('Agent 名称', '<input id="new-agent-name" placeholder="例如：Claude Code / Cursor / Codex">') +
+        field('状态颜色', pick('new-agent-status', Object.entries(AGENT_STATUSES).map(([k, info]) => [k, info.label]), 'active')) +
+        field('本地项目路径', '<input id="new-agent-path" placeholder="例如：D:/Projects/my-app">') +
+        field('当前在做什么', '<input id="new-agent-task" placeholder="例如：负责前端页面开发">') +
+        end('saveNewAgent', '确认连接'))
+    case 'saveNewAgent': {
+      const name = $('#new-agent-name')?.value.trim()
+      if (!name) return notify('请填写 Agent 名称')
+      const key = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'agent-' + Date.now()
+      return commit('连接新 Agent', () => {
+        const p = project()
+        p.agents = { ...ensureProjectAgents(p) }
+        p.agents[key] = {
+          id: key,
+          name,
+          platform: key,
+          status: $('#tm-new-agent-status')?.value || 'active',
+          workspacePath: $('#new-agent-path')?.value.trim() || '',
+          currentTask: $('#new-agent-task')?.value.trim() || '已连接共享仓库',
+          completed: [],
+          nextSteps: [],
+          updatedAt: new Date().toISOString(),
+        }
+        v = { ...v, screen: 'agent', agentId: key, agentTab: 'overview' }
+      })
+    }
+    case 'copyHandoff': {
+      const text = buildHandoffMarkdown(project())
+      navigator.clipboard?.writeText(text)
+      return notify('已复制无缝接手包（可直接贴给任何 AI）')
+    }
+    case 'reloadWarehouse':
+      if (!desktop) return
+      try {
+        restore()
+        draw()
+        return notify('已从共享仓库刷新最新状态')
+      } catch {
+        return notify('刷新失败')
+      }
+    case 'agents': return agentSessions(b || 'codex')
+    case 'organizeSaved': return organizeSaved(+b)
+    case 'sources': return sourcesPanel()
+    case 'versions': return versions()
+    case 'markVersion': {
+      const label=$('#version-name').value.trim()
+      if(!label)return notify('请填写里程碑名称')
+      markVersion(label)
+      if(save()===false){milestones.pop();return}
+      return versions()
+    }
+    case 'compareVersion': return compareVersion(+b)
+    case 'restoreVersion': return restoreVersion(+b)
+    case 'bindFolder': return bindFolder()
+    case 'listFolder': return listFolder(+b)
+    case 'unbindFolder':
+      commit('解除目录绑定',()=>project().folders.splice(+b,1))
+      return sourcesPanel('目录已解除，单独选取的文件仍保持绑定。')
+    case 'bindFiles': return bindFiles()
+    case 'syncFile': return syncFile(+b)
+    case 'sourceOnly': return acceptSync($('#tm-text').syncPlan,[],false)
+    case 'unbindFile':
+      commit('解除文件绑定',()=>project().bindings.splice(+b,1))
+      return sourcesPanel('已解除绑定，原话与想法仍然保留。')
+    case 'import':
+      draft = null
+      return importChat()
+    case 'example':
+      $('#tm-name').value = v.p === 0 ? '演示排练（模拟）' : '店员访谈'
+      $('#tm-text').value =
+        v.p === 0
+          ? '先搜索一句原话，再在画布中展开来源。'
+          : '模糊小票提醒重拍。' +
+            String.fromCharCode(10) +
+            '打烊后同步当天的汇总金额。'
+      $('#tm-text').oninput()
+      return
+    case 'addChat':
+      return previewChat(false)
+    case 'organize':
+      return previewChat(true)
+    case 'acceptChat':
+      return acceptChat()
+
+  }
+}
+root.addEventListener('change', (e) => {
+  if (!['tm-mode', 'tm-theme'].includes(e.target.id)) return
+  const k = e.target.id.slice(3),
+    val = e.target.value
+  commit(k === 'mode' ? '调节字号' : '切换外观', () => (data[k] = val))
+  menu()
+})
+q.addEventListener('focus', () => {
+  if (!v.search)
+    go({ ...v, id: '', topic: -1, detail: '', query: q.value, search: true })
+})
+q.addEventListener('input', () => {
+  v.query = q.value
+  v.search = true
+  searchUI()
+  save()
+})
+q.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing && v.search) {
+    results.querySelector('button')?.click()
+    q.blur()
+  }
+})
+root.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    if (v.memory && !dialog) go({ memory: false }, false)
+    else back()
+    q.blur()
+  }
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === 'z' &&
+    !dialog &&
+    !e.target.matches('input,textarea')
+  ) {
+    e.preventDefault()
+    rewind(e.shiftKey)
+  }
+})
+let suppress = 0, lastTopicTap = null
+root.addEventListener('click', (e) => {
+  if (e.target === shade) return closeDialog()
+  if (v.memory && !dialog && !e.target.closest('#composer')) {
+    v.memory = false
+    updateComposer()
+  }
+  const el = e.target.closest('button[data-a]')
+  if (el?.dataset.a.startsWith('topic:') && !v.detail && !v.multi && !v.box && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.detail && Date.now()>suppress) {
+    const id=el.dataset.a.split(':')[1]
+    const now=performance.now()
+    if(lastTopicTap?.id===id && now-lastTopicTap.time<380){
+      lastTopicTap=null
+      return act('fold:'+id)
+    }
+    lastTopicTap={id,time:now}
+  }else lastTopicTap=null
+  if (
+    el?.dataset.id &&
+    el.dataset.id !== 'hub' &&
+    (e.ctrlKey || e.metaKey || e.shiftKey) &&
+    !v.detail &&
+    (!e.detail || Date.now() > suppress)
+  ) {
+    togglePick(el.dataset.id)
+    return
+  }
+  if (el && (!e.detail || !el.closest('#tm-area') || Date.now() > suppress))
+    act(el.dataset.a)
+  else if (!el && v.search && !e.target.closest('.finder')) back()
+  else if (
+    !el &&
+    e.target.closest('#tm-area') &&
+    !e.target.closest('#tm-source') &&
+    (!e.detail || Date.now() > suppress) &&
+    (v.id || v.topic >= 0) &&
+    !v.detail
+  ) {
+    hoverId = ''
+    go({
+      ...v,
+      id: '',
+      topic: -1,
+      panel: false,
+      showAllRefs: false,
+      picked: [],
+    })
+  }
+})
+area.addEventListener('pointerover', (e) => {
+  if (v.id || v.topic >= 0 || v.search || v.detail || drag) return
+  const card = e.target.closest?.('button.node:not(.topic):not(.hub-node)')
+  const nextHover = card?.dataset.id || ''
+  if (nextHover !== hoverId) {
+    hoverId = nextHover
+    applySpotlight(hoverId)
+  }
+})
+area.addEventListener('pointerleave', () => {
+  if (hoverId) {
+    hoverId = ''
+    applySpotlight('')
+  }
+})
+let wheelTime = -Infinity,
+  wheelTravel = 0,
+  wheelStart = null
+area.addEventListener(
+  'wheel',
+  (e) => {
+    if (
+      dialog ||
+      drag ||
+      v.search ||
+      e.target.closest('#tm-source') ||
+      !e.deltaY
+    )
+      return
+    e.preventDefault()
+    const now = performance.now()
+    if (now - wheelTime > 330) {
+      wheelTravel = 0
+      wheelStart = capture()
+    }
+    wheelTime = now
+    wheelTravel +=
+      e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 120 : 1)
+    if (Math.abs(wheelTravel) < 12) return
+    const step =
+      Math.sign(wheelTravel) *
+      clamp(Math.round(Math.abs(wheelTravel) / 10), 2, 12)
+    wheelTravel = 0
+    const z = clamp(v.z - step, 60, 160)
+    if (z === v.z) return
+    if (wheelStart) {
+      views.push(wheelStart)
+      wheelStart = null
+    }
+    const rect = area.getBoundingClientRect(),
+      x = e.clientX - rect.left,
+      y = e.clientY - rect.top
+    const wx = (x - stageTx) / stageScale,
+      wy = (y - stageTy) / stageScale
+    v.z = z
+    draw()
+    v.x += x - (stageTx + wx * stageScale)
+    v.y += y - (stageTy + wy * stageScale)
+    draw()
+    save()
+  },
+  { passive: false },
+)
+const points = new Map()
+let drag = null
+const gap = (a, b) => [
+  Math.abs(a.x - b.x) - (a.w + b.w) / 2,
+  Math.abs(a.y - b.y) - (a.h + b.h) / 2,
+]
+function settle(moving) {
+  const fixed = [moving]
+  for (const n of layout) {
+    if (n === moving) continue
+    const free = (p) =>
+      fixed.every((other) => {
+        const [dx, dy] = gap(other, p)
+        return dx >= 22 || dy >= 22
+      })
+    if (!free(n)) {
+      const choices = fixed.flatMap((o) =>
+        [-1, 1].flatMap((sign) => [
+          { ...n, x: o.x + sign * ((n.w + o.w) / 2 + 23) },
+          { ...n, y: o.y + sign * ((n.h + o.h) / 2 + 23) },
+        ]),
+      )
+      const minWX = (16 - stageTx) / stageScale,
+        maxWX = (W - 16 - stageTx) / stageScale,
+        minWY = (16 - stageTy) / stageScale,
+        maxWY = ((area.clientHeight || 560) - 16 - stageTy) / stageScale
+      const cost = (p) =>
+        Math.hypot(n.x - p.x, n.y - p.y) +
+        (p.x < minWX + p.w / 2 ||
+        p.x > maxWX - p.w / 2 ||
+        p.y < minWY + p.h / 2 ||
+        p.y > maxWY - p.h / 2
+          ? W
+          : 0)
+      const best = choices.filter(free).sort((a, b) => cost(a) - cost(b))[0]
+      if (best) {
+        n.x = best.x
+        n.y = best.y
+      }
+    }
+    fixed.push(n)
+  }
+}
+const span = () => {
+  const [a, b] = Array.from(points.values())
+  return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y))
+}
+area.addEventListener('pointerdown', (e) => {
+  if (
+    e.target.closest('#tm-source,.fold-toggle') ||
+    e.button !== 0 ||
+    (v.detail && e.target.closest('.node'))
+  )
+    return
+  const pos = { x: e.clientX, y: e.clientY },
+    el = e.target.closest('.node')
+  points.set(e.pointerId, pos)
+  ;(el || area).setPointerCapture?.(e.pointerId)
+  if (points.size === 2) {
+    $('#selection-box').hidden = true
+    for (const key of points.keys()) area.setPointerCapture?.(key)
+    clearTimeout(drag?.timer)
+    drag = { span: span(), old: capture(), moved: true }
+    return
+  }
+  if (points.size > 1) return
+  drag = {
+    ...pos,
+    id: el?.dataset.id,
+    old: capture(),
+    startTx: stageTx,
+    startTy: stageTy,
+    ready: e.pointerType !== 'touch',
+    coords: layout.map((n) => [n.x, n.y]),
+  }
+  if (!el && (v.box || e.shiftKey) && !v.detail) {
+    drag.select = true
+    moveBox(pos.x, pos.y)
+  }
+  if (drag.id && !drag.ready)
+    drag.timer = setTimeout(() => {
+      if (drag) {
+        drag.ready = true
+        el.style.borderStyle = 'dashed'
+      }
+    }, 390)
+})
+area.addEventListener('pointermove', (e) => {
+  if (!drag || !points.has(e.pointerId)) return
+  points.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  if (drag.span) {
+    if (points.size === 2) {
+      v.z = clamp(Math.round((drag.old.z * span()) / drag.span), 60, 160)
+      draw(false)
+    }
+    return
+  }
+  const dx = e.clientX - drag.x,
+    dy = e.clientY - drag.y
+  if (!drag.moved && Math.hypot(dx, dy) < 5) return
+  drag.moved = true
+  clearTimeout(drag.timer)
+  if (drag.select) {
+    moveBox(e.clientX, e.clientY)
+    return
+  }
+  if (drag.id && !drag.ready) drag.id = ''
+  area.classList.add('dragging')
+  if (drag.id) {
+    layout.forEach((n, i) => {
+      const moving = n.id === drag.id
+      n.x = drag.coords[i][0] + (moving ? dx / stageScale : 0)
+      n.y = drag.coords[i][1] + (moving ? dy / stageScale : 0)
+    })
+    settle(at(drag.id))
+    renderPositions()
+  } else {
+    v.x = drag.old.x + dx
+    v.y = drag.old.y + dy
+    stageTx = drag.startTx + dx
+    stageTy = drag.startTy + dy
+    stage.style.transform =
+      'translate(' + stageTx + 'px,' + stageTy + 'px) scale(' + stageScale + ')'
+  }
+})
+function finish(e) {
+  if (!points.has(e.pointerId)) return
+  points.delete(e.pointerId)
+  if (!drag || points.size) return
+  const d = drag
+  drag = null
+  area.classList.remove('dragging')
+  clearTimeout(d.timer)
+  if (d.id && at(d.id)) at(d.id).el.style.borderStyle = ''
+  if (d.select) {
+    $('#selection-box').hidden = true
+    if (d.moved && e.type !== 'pointercancel') {
+      suppress = Date.now() + 230
+      go({ picked: d.selected, box: false, multi: false })
+    } else showSelection()
+    return
+  }
+  if (!d.moved) return
+  suppress = Date.now() + 270
+  if (e.type === 'pointercancel') {
+    v = d.old
+    draw(false)
+    return
+  }
+  if (!d.id) {
+    views.push(d.old)
+    draw(false)
+    save()
+    return
+  }
+  commit('移动卡片', () => {
+    const map = (project().pos[posKey()] ??= {})
+    layout.forEach((n, i) => {
+      const [x, y] = d.coords[i],
+        prev = map[n.id] || [0, 0]
+      map[n.id] = [prev[0] + (n.x - x), prev[1] + (n.y - y)]
+    })
+  })
+}
+area.addEventListener('pointerup', finish)
+area.addEventListener('pointercancel', finish)
+
+const questions = [
+  [
+    'flat',
+    '为什么从 3D 改成 2D？',
+    '先体验空间布局，随后明确采用纯 2D 和局部聚焦。',
+    [
+      [6, 5],
+      [6, 7],
+      [6, 8],
+      [7, 0],
+    ],
+  ],
+  [
+    'choose',
+    '为什么选定思绪？',
+    '从多个候选方向转向自己查找 AI 对话的困难。',
+    [
+      [1, 1],
+      [2, 3],
+      [3, 0],
+      [3, 5],
+      [3, 6],
+    ],
+  ],
+  [
+    'simple',
+    '为什么简化工作台？',
+    '六屏方案收到复杂度反馈，重点重新放到对话关系。',
+    [
+      [3, 4],
+      [5, 1],
+      [5, 4],
+      [6, 1],
+    ],
+  ],
+  [
+    'undo',
+    '哪些操作应该能撤回？',
+    '从顶部增加撤销入口，到要求全部操作都能返回。',
+    [
+      [7, 7],
+      [7, 9],
+      [7, 10],
+    ],
+  ],
+  [
+    'zoom',
+    '缩放方式怎么定的？',
+    '先讨论手机手势，后来增加鼠标滚轮。',
+    [
+      [7, 10],
+      [7, 11],
+      [8, 3],
+    ],
+  ],
+]
+function preset(id) {
+  const original = cards()[id]
+  if (id === 'flat')
+    return /3D/i.test(original.title)
+      ? {
+          title: '纯 2D 画布',
+          summary: '保留分层缩放与局部聚焦，恢复平面布局。',
+        }
+      : {
+          title: '改用 3D 空间',
+          summary: '用空间深度表现想法的层次，允许旋转视角。',
+        }
+  if (id === 'cloud')
+    return { title: '店员核对照片', summary: '由店员在店内核对模糊照片。' }
+  return { title: original.title, summary: original.summary }
+}
+function assess(id, c) {
+  const p = project(),
+    direct = [],
+    indirect = [],
+    stable = []
+  const names = new Set([id])
+  const push = (arr, key, reason) => {
+    if (!p.cards[key] || names.has(key)) return
+    arr.push({ key, reason })
+    names.add(key)
+  }
+  if (id === 'flat' && /3D|三维/i.test(c.title)) {
+    push(direct, 'zoom', '滚轮、双指和拖动都需要明确区分缩放、平移与旋转。')
+    push(direct, 'source', '卡片远近变化时，重新检查浮窗位置和原话的可读性。')
+    push(
+      direct,
+      'simple',
+      '此前已反馈操作复杂。需要再次验证新用户能否独立找到原话。',
+    )
+    push(indirect, 'undo', '返回视图时还需恢复相机角度和距离。')
+    push(stable, 'choose', '本次只调整展示方式，参赛选题保持不变。')
+    push(stable, 'real', '对话文本和来源引用无需改写。')
+  } else if (
+    id === 'cloud' &&
+    /店员|人工/.test(c.title) &&
+    !/上传|云端/.test(c.title)
+  ) {
+    push(direct, 'rule', '若照片始终留在店内，原先的上传冲突可解除。')
+    push(direct, 'test', '上传测试要改为检查店员核对流程。')
+    push(stable, 'money', '复核方式不改变账单同步的字段。')
+  }
+  const neighbors = (key) =>
+    p.edges
+      .filter(([a, b]) => a === key || b === key)
+      .map(([a, b, l]) => [a === key ? b : a, l])
+  for (const [key, label] of neighbors(id))
+    push(direct, key, '当前关系为「' + label + '」，建议核对改动后是否仍成立。')
+  for (const item of direct)
+    for (const [key] of neighbors(item.key))
+      push(
+        indirect,
+        key,
+        '通过「' + p.cards[item.key].title + '」关联，需进一步确认。',
+      )
+  return [direct, indirect, stable]
+}
+function adoptChange() {
+  if (v.detail !== 'impact' || !v.preview || !v.proposal || cards()[v.id]?.locked) return
+  const id = v.id
+  impactReqSeq++
+  impactState = { loading: false, error: '', data: null, mode: 'local' }
+  commit(
+    '确认修改',
+    () => {
+      cards()[id] = v.proposal
+      for (const edge of project().edges) {
+        if (!edge.slice(0, 2).includes(id)) continue
+        if (
+          id === 'cloud' &&
+          /店员|人工/.test(v.proposal.title) &&
+          !/上传|云端/.test(v.proposal.title)
+        )
+          edge[2] = edge[1] === 'rule' ? '符合' : '待调整'
+        else edge[2] = '待复核'
+      }
+      v = { ...initial(v.p), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
+    },
+    data,
+    v.original || capture(),
+  )
+}
+function openInline(detail, proposal = null) {
+  const original = v.original || capture()
+  go(
+    {
+      detail,
+      original,
+      panel: false,
+      proposal,
+      preview: detail === 'impact',
+      selectedImpact: '',
+      memory: false,
+      box: false,
+      multi: false,
+    },
+    false,
+  )
+}
+function leaveInline() {
+  impactReqSeq++
+  impactState = { loading: false, error: '', data: null, mode: 'local' }
+  const prev = v.original
+  while (views.length && views.at(-1).detail && views.at(-1).id === v.id)
+    views.pop()
+  v = prev || initial(v.p)
+  draw()
+  save()
+}
+function traceCard() {
+  const c = cards()[v.id],
+    story = v.p === 0 && questions.find(([key]) => key === v.id)
+  const links = [...c.refs].filter(([a,i],j,all)=>
+      all.findIndex(([b,k])=>a===b && i===k)===j).sort(([a,i],[b,j])=>a-b || i-j)
+  const p = project()
+  const history = (p.history || []).flatMap((e) =>
+    e.changes
+      .filter((change) => change.key === v.id)
+      .map((change) => {
+        const title = change.before
+          ? esc(change.before) + ' → ' + esc(change.after)
+          : '新增 ' + esc(change.after)
+        return (
+          '<li><small>' +
+            esc(e.time)+' · '+esc(e.label)+
+            (change.state?' · '+esc(change.previousState && change.previousState!==change.state?change.previousState+' → ':'')+esc(change.state):'')+
+            (change.locked?' · 锁定':'')+(change.refs!=null?' · '+change.refs+' 段出处':'')+
+            '</small><b>' +
+          title +
+          '</b><p>' +
+          esc(change.description) +
+          '</p></li>'
+        )
+      }),
+  )
+  const quotes = links.map(([k, i]) => {
+    const msg = p.chats[k][i + 1]
+    return (
+      '<li><small>' +
+      esc(p.meta?.[k]?.[i] || '对话摘录') +
+      '</small><p>' +
+      esc(msg) +
+      '</p>' +
+      btn('chat:' + k+':'+i, esc(p.chats[k][0]) + ico('right'), 'green') +
+      '</li>'
+    )
+  })
+  const rows = [...quotes, ...history]
+  return (
+    '<b>' +
+    esc(story ? story[1] : c.title) +
+    '</b>' +
+    (story ? '<p>' + esc(story[2]) + '</p>' : '') +
+    (rows.length
+      ? '<ol class="trail">' + rows.join('') + '</ol>'
+      : '<p>尚无来源和修改记录。</p>')
+  )
+}
+const levels = ['直接影响', '连带影响', '预计不受影响']
+function openAiConfig() {
+  const serverBadge = aiServer.serverKeyConfigured
+    ? '服务端已内置 OpenCSG 密钥（开箱即用）'
+    : '未检测到服务端 OPENCSG_API_KEY'
+  modal(
+    'aiConfig',
+    'AI 模型接入设置',
+    '<label class="rule-check"><input type="checkbox" id="ai-enabled" ' +
+      (aiConfig.enabled ? 'checked' : '') +
+      '>启用 API 整理（发送前手动选择）</label>' +
+      field(
+        '接入方式',
+        pick(
+          'ai-mode',
+          [
+            ['default', '服务端 OpenCSG（' + (aiServer.serverKeyConfigured ? '已内置密钥' : '未配置密钥') + '）'],
+            ['custom', '自定义 OpenAI 兼容接口'],
+            ['local','本机 Ollama（需先启动服务）'],
+          ],
+          aiConfig.ollama ? 'local' : aiConfig.useCustom ? 'custom' : 'default',
+        ),
+      ) +
+      '<div id="ai-default-fields" ' +
+      (aiConfig.useCustom ? 'hidden' : '') +
+      '>' +
+      '<div class="block dim">' +
+      esc(serverBadge) +
+      '<br>接口：' +
+      esc(aiServer.defaultBaseUrl) +
+      '</div>' +
+      field(
+        '模型名称（可选覆盖）',
+        '<input id="ai-model" value="' +
+          esc(aiConfig.model) +
+          '" placeholder="' +
+          esc(aiServer.defaultModel) +
+          '">',
+      ) +
+      '</div>' +
+      '<div id="ai-custom-fields" ' +
+      (aiConfig.useCustom ? '' : 'hidden') +
+      '>' +
+      field(
+        'API Base URL',
+        '<input id="ai-base-url" value="' +
+          esc(aiConfig.baseUrl) +
+          '" placeholder="https://api.openai.com/v1">',
+      ) +
+      field(
+        '模型名称',
+        '<input id="ai-custom-model" value="' +
+          esc(aiConfig.model) +
+          '" placeholder="deepseek-chat / gpt-4o-mini">',
+      ) +
+      field(
+        'API Key（仅当前页面有效）',
+        '<input id="ai-api-key" type="password" value="' +
+          esc(aiConfig.apiKey) +
+          '" placeholder="sk-...">',
+      ) +
+      '</div>' +
+      '<div id="ai-test-status" class="dim">本次会话已调用 ' +
+      aiStats.calls +
+      ' 次 · 共 ' +
+      aiStats.totalTokens +
+      ' tokens</div>' +
+      '<div class="row end">' +
+      btn('testAi', '测试连接', 'outline') +
+      btn('saveAiConfig', '保存设置', 'solid') +
+      '</div>',
+  )
+  $('#ai-api-key').parentElement.hidden=!!aiConfig.ollama
+  $('#tm-ai-mode')?.addEventListener('change', (e) => {
+    const local=e.target.value==='local'
+    const custom = e.target.value !== 'default'
+    const url=$('#ai-base-url')
+    if(local){
+      url.value='http://127.0.0.1:11434'
+      $('#ai-custom-model').value='qwen3.5:4b-q4_K_M'
+      $('#ai-api-key').value=''
+    } else if(url.value.startsWith('http://127.0.0.1:11434')) url.value=''
+    $('#ai-api-key').parentElement.hidden=local
+    $('#ai-default-fields').hidden = custom
+    $('#ai-custom-fields').hidden = !custom
+  })
+}
+function applyAiConfig(close = true) {
+  const ollama=$('#tm-ai-mode').value==='local'
+  const custom = ollama || $('#tm-ai-mode').value === 'custom'
+  aiConfig = {
+    enabled: !!$('#ai-enabled')?.checked,
+    useCustom: custom, ollama,
+    baseUrl: ($('#ai-base-url')?.value || '').trim(),
+    model: (custom ? $('#ai-custom-model')?.value : $('#ai-model')?.value || '').trim(),
+    apiKey: ($('#ai-api-key')?.value || '').trim(),
+  }
+  saveAiConfig()
+  updateAiButton()
+  updateComposer()
+  if (close) {
+    closeDialog()
+    notify(isAiReady() ? 'AI 已启用 · ' + activeModelName() : '已保存 AI 设置')
+  }
+}
+async function testAiConnection() {
+  applyAiConfig(false)
+  const box = $('#ai-test-status')
+  if (box) box.textContent = '正在测试连接 ' + activeModelName() + '…'
+  try {
+    const resp = await aiRequest('/api/ai/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiConfig: getApiPayload() }),
+    })
+    const res = await resp.json()
+    if (!resp.ok || !res.ok) throw new Error(res.error || '连接失败')
+    aiStats.calls++
+    aiStats.totalTokens += res.usage?.total_tokens || 0
+    if (box) {
+      box.innerHTML =
+        '<span class="green">连接成功</span> · ' +
+        esc(res.model) +
+        ' · ' +
+        (res.latencyMs / 1000).toFixed(2) +
+        's · ' +
+        (res.usage?.total_tokens || 0) +
+        ' tokens'
+    }
+  } catch (err) {
+    if (box) {
+      box.innerHTML =
+        '<span class="red">连接失败：</span>' +
+        esc(err instanceof Error ? err.message : '未知错误')
+    }
+  }
+}
+async function runAiImpact() {
+  if (!v.id || !v.proposal) return
+  const seq = ++impactReqSeq
+  impactState = { loading: true, error: '', data: null, mode: 'loading' }
+  draw()
+  try {
+    const resp = await aiRequest('/api/ai/impact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectName: project().name,
+        limits: contextForSelection().limits,
+        target: { id: v.id, ...cards()[v.id] },
+        proposal: v.proposal,
+        cards: Object.entries(cards()).map(([id, c]) => ({
+          id,
+          topic: topics[c.c],
+          type: c.type,
+          title: c.title,
+          summary: c.summary,
+        })),
+        edges: project().edges,
+        apiConfig: getApiPayload(),
+      }),
+    })
+    const res = await resp.json()
+    if (seq !== impactReqSeq || v.detail !== 'impact') return
+    if (!resp.ok || !res.ok) throw new Error(res.error || 'AI 推演失败')
+    aiStats.calls++
+    aiStats.totalTokens += res.usage?.total_tokens || 0
+    impactState = {
+      loading: false,
+      error: '',
+      data: {
+        ...res.result,
+        model: res.model,
+        latencyMs: res.latencyMs,
+        usage: res.usage,
+      },
+      mode: 'live',
+    }
+    draw()
+  } catch (err) {
+    if (seq !== impactReqSeq || v.detail !== 'impact') return
+    impactState = {
+      loading: false,
+      error: err instanceof Error ? err.message : 'AI 调用失败',
+      data: null,
+      mode: 'fallback',
+    }
+    draw()
+  }
+}
+function impactRows() {
+  if (impactState.mode === 'live' && impactState.data) {
+    const d = impactState.data
+    return [
+      ...(d.direct || []).map((item) => ({ ...item, level: 0 })),
+      ...(d.indirect || []).map((item) => ({ ...item, level: 1 })),
+      ...(d.stable || []).map((item) => ({ ...item, level: 2 })),
+    ]
+  }
+  return assess(v.id, v.proposal).flatMap((list, level) =>
+    list.map((item) => ({ ...item, level })),
+  )
+}
+function impactContents() {
+  if (impactState.loading) {
+    return (
+      '<div class="delta">' +
+      esc(cards()[v.id].title) +
+      ' → <b>' +
+      esc(v.proposal.title) +
+      '</b></div>' +
+      '<div class="ai-loading"><span class="ai-dot on pulse"></span><span>正在调用 <b>' +
+      esc(activeModelName()) +
+      '</b> 推演连锁影响与红线冲突…</span></div>' +
+      '<div class="row confirm">' +
+      btn('useLocalImpact', '改用本地规则') +
+      btn('discard', '取消') +
+      '</div>'
+    )
+  }
+  const rows = impactRows()
+  const chosen = rows.find((item) => item.key === v.selectedImpact) || rows[0]
+  const live = impactState.mode === 'live' && impactState.data
+  const statusPill = live
+    ? '<div class="ai-meta-pill">AI 推演 · ' +
+      esc(live.model) +
+      ' · ' +
+      (live.latencyMs / 1000).toFixed(1) +
+      's · ' +
+      (live.usage?.total_tokens || 0) +
+      ' tokens</div>'
+    : '<div class="row"><span class="dim">' +
+      (impactState.mode === 'fallback'
+        ? 'AI 调用失败，已回退本地规则'
+        : '本地规则推演，尚未修改原卡') +
+      '</span>' +
+      btn('aiConfig', '配置 AI', 'green push') +
+      '</div>' +
+      (impactState.error
+        ? '<div class="red" style="font-size:0.86em">' +
+          esc(impactState.error) +
+          '</div>'
+        : '')
+  const summaryBox = live
+    ? '<div class="ai-summary-box"><b>AI 总评：</b>' +
+      esc(live.summary) +
+      '</div>'
+    : ''
+  const redlineBox =
+    live && live.redlineAlerts?.length
+      ? '<div class="ai-redline-alert"><b>红线预警：</b>' +
+        live.redlineAlerts.map((a) => '<p>' + esc(a) + '</p>').join('') +
+        '</div>'
+      : ''
+  return (
+    '<div class="delta">' +
+    esc(cards()[v.id].title) +
+    ' → <b>' +
+    esc(v.proposal.title) +
+    '</b></div>' +
+    statusPill +
+    summaryBox +
+    redlineBox +
+    (chosen
+      ? '<div class="explain tone' +
+        chosen.level +
+        '"><b>' +
+        levels[chosen.level] +
+        ' · ' +
+        esc(cards()[chosen.key].title) +
+        '</b><p>' +
+        esc(chosen.reason) +
+        '</p>' +
+        (chosen.suggestion
+          ? '<p class="ai-suggestion">建议调整：' + esc(chosen.suggestion) + '</p>'
+          : '') +
+        '</div>'
+      : '<p>暂未找到可判断的关联。</p>') +
+    '<div class="impact-list">' +
+    rows
+      .map((item) =>
+        btn(
+          'impact:' + item.key,
+          esc(cards()[item.key].title),
+          'tone' + item.level + (chosen === item ? ' inspected' : ''),
+        ),
+      )
+      .join('') +
+    '</div>' +
+    '<div class="row confirm">' +
+    (isAiReady() ? btn('retryImpact', '重新推演', 'outline') : '') +
+    btn('modify', '再改改') +
+    btn('discard', '取消') +
+    btn('adopt', '确认修改', 'solid push') +
+    '</div>'
+  )
+}
+function inspectImpact(key) {
+  v.selectedImpact = key
+  const keep = source.scrollTop
+  draw()
+  source.scrollTop = keep
+  for (const n of layout) n.el.classList.toggle('inspected', n.id === key)
+  save()
+}
+function previewChange() {
+  const title = $('#tm-hypothesis').value.trim(),
+    summary = $('#tm-assumption').value.trim()
+  const proposal = { ...v.proposal, title, summary }
+  if (!title || JSON.stringify(proposal) === JSON.stringify(cards()[v.id])) {
+    $('#trial-error').textContent = title
+      ? '请先调整标题或摘要'
+      : '请先填写标题'
+    return
+  }
+  impactReqSeq++
+  impactState = { loading: false, error: '', data: null, mode: 'local' }
+  openInline('impact', proposal)
+  if (isAiReady()) runAiImpact()
+}
+function showInline() {
+  const impact = v.detail === 'impact'
+  source.className = 'detail-drawer inplace' + (mobile ? ' sheet' : '')
+  const title = { trace: '回溯过去', trial: '试改想法', impact: '推演未来' }[
+    v.detail
+  ]
+  const header =
+    '<div class="headline">' +
+    ico(v.detail === 'trace' ? 'undo' : 'edit') +
+    '<b>' +
+    title +
+    '</b><span class="push"></span>' +
+    ib('discard', 'close', '返回卡片详情') +
+    '</div>'
+  let body
+  if (v.detail === 'trace') body = traceCard()
+  else if (impact) body = impactContents()
+  else
+    body =
+      field(
+        '试改标题',
+        '<input id="tm-hypothesis" maxlength="40" value="' +
+          esc(v.proposal.title) +
+          '">',
+      ) +
+      field(
+        '摘要',
+        '<textarea rows="3" maxlength="600" id="tm-assumption">' +
+          esc(v.proposal.summary) +
+          '</textarea>',
+      ) +
+      '<div id="trial-error" class="red" role="alert"></div>' +
+      end('preview', '在画布上看影响', btn('discard', '取消'))
+  source.innerHTML = header + body
+  source.scrollTop = v.scroll || 0
+}
+source.addEventListener('input', () => {
+  if (v.detail === 'trial') {
+    v.proposal.title = $('#tm-hypothesis').value
+    v.proposal.summary = $('#tm-assumption').value
+  }
+})
+const defaultLimits = [
+  ['所有操作都能撤回', '保留原始对话与出处', '界面简洁，照顾不同年龄的用户'],
+  ['小票原图不得外传'],
+  ['拍照前遮挡会员号'],
+]
+const composer = $('#composer'),
+  branchText = $('#branch-text')
+const drafts = new Map()
+function contextForSelection() {
+  const items = v.picked.map((id) => {
+    if (cards()[id]) {
+      const { title, summary, c } = cards()[id]
+      return { id, c, title, summary }
+    }
+    const c = Number(id.slice(1))
+    return { id, c, title: topics[c], summary: '主题名称' }
+  })
+  const limits = (project().limits || defaultLimits[v.p] || []).filter(Boolean)
+  return { items, limits }
+}
+function updateComposer() {
+  v.picked = (v.picked || [v.id]).filter(
+    (k) => cards()[k] || isTopic(k,topics),
+  )
+  const { items, limits } = contextForSelection()
+  const key = v.p + ':' + v.picked.join(',')
+  if (branchText.dataset.key !== key) {
+    if (branchText.dataset.key)
+      drafts.set(branchText.dataset.key, branchText.value)
+    branchText.value = drafts.get(key) || ''
+    branchText.dataset.key = key
+  }
+  composer.hidden = !!v.detail
+  $('.tools').hidden = !!v.detail
+  for (const name of ['multi', 'box'])
+    $('[data-a=' + name + ']').setAttribute('aria-pressed', String(!!v[name]))
+  area.classList.toggle('boxing', !!v.box)
+  const count = items.length
+  const globalAiMode = !count && isAiReady()
+  const label = $('[data-a=memory]')
+  label.innerHTML =
+    ico('chat') +
+    (count
+      ? '当前 AI 记忆 · ' + count + ' 个气泡 + ' + limits.length + ' 条红线'
+      : globalAiMode
+        ? '全局 AI 视野 · 全部 ' +
+          Object.keys(cards()).length +
+          ' 条线索 + ' +
+          limits.length +
+          ' 条红线'
+        : '选择气泡 · 查看记忆范围') +
+    ico('down')
+  label.setAttribute('aria-expanded', String(!!v.memory))
+  $('[data-a=clearPick]').hidden = !count
+  $('[data-a=merge]').hidden = count !== 2
+  const branchBtn = $('[data-a=branch]')
+  branchBtn.disabled = aiBusy || (!count && !isAiReady())
+  branchBtn.textContent = aiBusy
+    ? globalAiMode
+      ? '分析全局…'
+      : '思考中…'
+    : globalAiMode
+      ? '融入全局'
+      : '续写'
+  branchText.disabled = aiBusy || (!count && !isAiReady())
+  branchText.placeholder = globalAiMode
+    ? '输入新想法、新要求或对话，AI 自动归类并分析全局影响'
+    : count
+      ? isAiReady()
+        ? '沿所选思路续写，AI 将结合红线生成'
+        : '沿所选思路续写，生成本地分支'
+      : '点选卡片，或按住 Ctrl 多选（开启 AI 可直接全局输入）'
+  $('#memory-list').hidden = !v.memory
+  if (v.memory) {
+    $('#memory-list').innerHTML =
+      '<p class="dim">' +
+      (globalAiMode
+        ? '全局 AI 模式：未圈选气泡，AI 将读取全部 ' +
+          Object.keys(cards()).length +
+          ' 条线索与下方红线，自动归类、连线并分析全局影响。'
+        : isAiReady()
+          ? '已接入真实 AI（' +
+            esc(activeModelName()) +
+            '）· 将结合所选气泡与红线生成。'
+          : '本地预演 · 未调用模型。只取所选标题和摘要，主题仅取名称。') +
+      '</p>' +
+      items
+        .map(
+          (item) =>
+            '<div class="memory-item">' +
+            ib('unpick:' + item.id, 'close', '移出记忆') +
+            '<b>' +
+            esc(item.title) +
+            '</b><p>' +
+            esc(item.summary) +
+            '</p></div>',
+        )
+        .join('') +
+      '<h4>项目红线</h4>' +
+      [...new Set([...(defaultLimits[v.p] || []), ...(project().limits || []).filter(Boolean)])]
+        .map(
+          (t, i) =>
+            '<label class="rule-check"><input type="checkbox" data-limit="' +
+            i +
+            '" data-limit-text="' +
+            esc(t) +
+            '" ' +
+            (limits.includes(t) ? 'checked' : '') +
+            '>' +
+            esc(t) +
+            '</label>',
+        )
+        .join('') +
+      '<div class="row limit-add-row"><input id="new-limit-input" maxlength="40" placeholder="添加自定义项目红线"><button type="button" class="outline" data-a="addLimit">添加</button></div>'
+  }
+}
+$('#memory-list').addEventListener('change', (e) => {
+  const text = e.target.dataset.limitText
+  if (text === undefined) return
+  commit('调整项目红线', () => {
+    const limits = (project().limits ??= [...(defaultLimits[v.p] || [])])
+    const idx = limits.indexOf(text)
+    if (e.target.checked && idx < 0) limits.push(text)
+    else if (!e.target.checked && idx >= 0) limits.splice(idx, 1)
+  })
+})
+$('#memory-list').addEventListener('keydown', (e) => {
+  if (e.target.id === 'new-limit-input' && e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault()
+    act('addLimit')
+  }
+})
+function showSelection(ids = v.picked) {
+  for (const n of layout) {
+    const selected = ids.includes(n.id) && !v.detail
+    n.el.classList.toggle('picked-node', selected)
+    n.el.setAttribute('aria-pressed', String(selected))
+  }
+}
+function togglePick(id) {
+  if (!id || id === 'hub') return
+  const ids = new Set(v.picked)
+  if (ids.has(id)) ids.delete(id)
+  else ids.add(id)
+  go({ picked: [...ids], memory: false })
+}
+function moveBox(x, y) {
+  const r = area.getBoundingClientRect(),
+    left = Math.min(x, drag.x) - r.left,
+    top = Math.min(y, drag.y) - r.top
+  const w = Math.abs(x - drag.x),
+    h = Math.abs(y - drag.y),
+    box = $('#selection-box')
+  box.hidden = false
+  Object.assign(box.style, {
+    left: left + 'px',
+    top: top + 'px',
+    width: w + 'px',
+    height: h + 'px',
+  })
+  drag.selected = layout
+    .filter((n) => {
+      if (n.id === 'hub') return false
+      const sx = stageTx + n.x * stageScale,
+        sy = stageTy + n.y * stageScale
+      return sx >= left && sx <= left + w && sy >= top && sy <= top + h
+    })
+    .map((n) => n.id)
+  showSelection(drag.selected)
+}
+branchText.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault()
+    grow(false)
+  }
+})
+async function growGlobal() {
+  if (aiBusy) return
+  const text = branchText.value.trim()
+  if (!text) {
+    branchText.focus()
+    notify('请写下要融入全局的想法或要求')
+    return
+  }
+  const { limits } = contextForSelection()
+  aiBusy = true
+  updateComposer()
+  try {
+    const resp = await aiRequest('/api/ai/global', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectName: project().name,
+        topics,
+        limits,
+        cards: Object.entries(cards()).map(([id, c]) => ({
+          id,
+          topic: topics[c.c],
+          type: c.type,
+          title: c.title,
+          summary: c.summary,
+        })),
+        edges: project().edges,
+        input: text,
+        apiConfig: getApiPayload(),
+      }),
+    })
+    const res = await resp.json()
+    if (!resp.ok || !res.ok) throw new Error(res.error || 'AI 全局分析失败')
+    aiStats.calls++
+    aiStats.totalTokens += res.usage?.total_tokens || 0
+    const r = res.result
+    const id = 'n' + Date.now()
+    commit('AI 全局融入', () => {
+      const p = project(),
+        k = p.chats.length
+      p.chats.push(['AI 全局对话', text])
+      const card = idea(
+        r.newCard.topicIndex,
+        r.newCard.type,
+        r.newCard.title,
+        r.newCard.summary,
+        [[k, 0]],
+      )
+      card.globalImpact = {
+        model: res.model,
+        latencyMs: res.latencyMs,
+        usage: res.usage,
+        reply: r.reply,
+        redlineAlerts: r.redlineAlerts,
+        affectedCards: r.affectedCards,
+        newRedline: r.newRedline,
+      }
+      p.cards[id] = card
+      for (const link of r.links || []) {
+        if (p.cards[link.targetId]) {
+          p.edges.push([id, link.targetId, link.relation || '相关'])
+        }
+      }
+      if (r.newRedline) {
+        const curLimits = (p.limits ??= [...(defaultLimits[v.p] || [])])
+        if (!curLimits.includes(r.newRedline)) curLimits.push(r.newRedline)
+      }
+      branchText.value = ''
+      drafts.delete(branchText.dataset.key)
+      v = { ...initial(v.p), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
+    })
+  } catch (err) {
+    notify('AI 全局分析失败：' + (err instanceof Error ? err.message : '请重试'))
+  } finally {
+    aiBusy = false
+    updateComposer()
+  }
+}
+async function grow(merge) {
+  if (aiBusy) return
+  const { items, limits } = contextForSelection()
+  if (!merge && !items.length && isAiReady()) return growGlobal()
+  const text = branchText.value.trim()
+  if (!items.length || (merge && items.length !== 2)) return
+  if (!merge && !text) {
+    branchText.focus()
+    notify('请写下要继续的想法')
+    return
+  }
+  const id = 'n' + Date.now(),
+    parents = items.map((o) => o.id)
+  let title = merge
+    ? '合并草稿 · ' + items.map((o) => o.title.slice(0, 7)).join(' + ')
+    : text.slice(0, 16)
+  let summary = merge
+    ? items
+        .map((o) => o.title + '（' + o.summary.slice(0, 62) + '）')
+        .join('；') + (text ? '。' + text : '')
+    : text
+  let cardType = merge ? '草稿' : '想法'
+  let aiMeta = null
+
+  if (isAiReady()) {
+    aiBusy = true
+    const btnEl = $('[data-a=' + (merge ? 'merge' : 'branch') + ']')
+    const oldText = btnEl?.textContent
+    if (btnEl) {
+      btnEl.disabled = true
+      btnEl.textContent = '思考中…'
+    }
+    try {
+      const resp = await aiRequest('/api/ai/branch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectName: project().name,
+          merge,
+          items,
+          limits,
+          instruction: text,
+          apiConfig: getApiPayload(),
+        }),
+      })
+      const res = await resp.json()
+      if (!resp.ok || !res.ok) throw new Error(res.error || 'AI 生成失败')
+      aiStats.calls++
+      aiStats.totalTokens += res.usage?.total_tokens || 0
+      title = res.result.title || title
+      summary = res.result.summary || summary
+      cardType = res.result.type || cardType
+      aiMeta = {
+        mode: 'live',
+        model: res.model,
+        usage: res.usage,
+        conflictNote: res.result.conflictNote,
+      }
+    } catch (err) {
+      notify('AI 调用失败，已生成本地草稿：' + (err instanceof Error ? err.message : ''))
+    } finally {
+      aiBusy = false
+      if (btnEl) {
+        btnEl.disabled = false
+        btnEl.textContent = oldText
+      }
+    }
+  }
+
+  commit(merge ? '合并两条思路' : '续写分支', () => {
+    const p = project(),
+      k = p.chats.length
+    p.chats.push([
+      merge ? '合并思路' : '续写思路',
+      text || '合并「' + items[0].title + '」与「' + items[1].title + '」',
+    ])
+    const card = idea(items[0].c, cardType, title, summary, [[k, 0]])
+    card.context = { items, limits, ...(aiMeta || {}) }
+    p.cards[id] = card
+    for (const parent of parents)
+      p.edges.push([parent, id, merge ? '合并为' : '续写'])
+    branchText.value = ''
+    v = { ...initial(v.p), id, picked: [id], z:v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
+  })
+}
+// INLINE_CONTROLS
+try {
+  restore()
+  draw()
+  refreshAiStatus()
+} catch (error) {
+  root.textContent='本地工作区读取异常，已停止写入。请保留数据文件并检查备份。'
+  throw error
+}
+let lastWidth = root.clientWidth,
+  lastHeight = root.clientHeight
+new ResizeObserver(() => {
+  const w = root.clientWidth,
+    h = root.clientHeight
+  if (w === lastWidth && h === lastHeight) return
+  lastWidth = w
+  lastHeight = h
+  draw(false)
+}).observe(root)
+
+
