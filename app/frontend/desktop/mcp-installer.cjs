@@ -40,7 +40,16 @@ function parseTomlString(raw) {
   return s
 }
 
-function getTargets(homeDir = os.homedir()) {
+function resolveCodexHome(homeDir, explicitCodexHome) {
+  if (explicitCodexHome && String(explicitCodexHome).trim()) return String(explicitCodexHome).trim()
+  const useDefaultHome = !homeDir || normPath(homeDir) === normPath(os.homedir())
+  if (useDefaultHome && process.env.CODEX_HOME && process.env.CODEX_HOME.trim()) {
+    return process.env.CODEX_HOME.trim()
+  }
+  return path.join(homeDir || os.homedir(), '.codex')
+}
+
+function getTargets(homeDir = os.homedir(), codexHome) {
   return {
     antigravity: {
       id: 'antigravity',
@@ -51,7 +60,7 @@ function getTargets(homeDir = os.homedir()) {
     codex: {
       id: 'codex',
       name: 'Codex',
-      configPath: path.join(homeDir, '.codex', 'config.toml'),
+      configPath: path.join(resolveCodexHome(homeDir, codexHome), 'config.toml'),
       format: 'toml',
     },
   }
@@ -186,7 +195,7 @@ function inspectTarget(target, { dbPath, mcpScript }) {
 }
 
 function getStatus(opts = {}) {
-  const targets = getTargets(opts.homeDir)
+  const targets = getTargets(opts.homeDir, opts.codexHome)
   return Object.values(targets).map((t) => inspectTarget(t, opts))
 }
 
@@ -199,7 +208,7 @@ function resolveTargetIds(targetId) {
 function installTarget(targetId, opts = {}) {
   try {
     const ids = resolveTargetIds(targetId)
-    const targets = getTargets(opts.homeDir)
+    const targets = getTargets(opts.homeDir, opts.codexHome)
     const nodePath = opts.nodePath || resolveNodePath()
     const mcpScript = opts.mcpScript
     const dbPath = opts.dbPath
@@ -259,7 +268,7 @@ function installTarget(targetId, opts = {}) {
 function uninstallTarget(targetId, opts = {}) {
   try {
     const ids = resolveTargetIds(targetId)
-    const targets = getTargets(opts.homeDir)
+    const targets = getTargets(opts.homeDir, opts.codexHome)
     const removed = []
     for (const id of ids) {
       const target = targets[id]
@@ -393,6 +402,7 @@ function syncStableMcpScript(sourceScript, targetDir) {
 
 module.exports = {
   resolveNodePath,
+  resolveCodexHome,
   syncStableMcpScript,
   getStatus,
   installTarget,

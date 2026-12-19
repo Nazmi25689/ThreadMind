@@ -51,8 +51,10 @@ async function start(){
       return {error:error.message.startsWith('未找到当前')?error.message:'读取失败，请稍后刷新。请确认 Antigravity 已在本机保存会话。'}
     }
   })
+  const mcpInstaller=require('./mcp-installer.cjs')
+  const codexHome=testing?path.join(app.getPath('userData'),'.codex'):mcpInstaller.resolveCodexHome(app.getPath('home'))
   const codexAdapter=require('./codex.cjs')
-  const codexRoot=path.join(app.getPath(testing?'userData':'home'),'.codex')
+  const codexRoot=codexHome
   ipcMain.handle('tm:codex',async(e,location,ids)=>{
     if(!trusted(e)) throw Error('非法来源')
     try {
@@ -70,10 +72,10 @@ async function start(){
       return {ok:!err}
     } catch { return {ok:false} }
   })
-  const mcpInstaller=require('./mcp-installer.cjs')
   const stableMcpScript=mcpInstaller.syncStableMcpScript(path.join(__dirname,'../server/mcp-server.mjs'),app.getPath('userData'))
   const mcpOpts={
     homeDir:app.getPath(testing?'userData':'home'),
+    codexHome,
     dbPath:file,
     mcpScript:stableMcpScript,
     nodePath:mcpInstaller.resolveNodePath()

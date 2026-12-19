@@ -85,7 +85,18 @@ try {
   assert.match(codexAfter, /\[projects\.'D:\\test-proj'\]/)
   assert.doesNotMatch(codexAfter, /threadmind/)
 
-  console.log('MCP installer: backup, idempotent install, live self-test (5 tools) & safe uninstall OK')
+  // 7. Custom CODEX_HOME override stays isolated from default .codex
+  const customCodex = path.join(tmpHome, 'CustomCodexHome')
+  fs.mkdirSync(customCodex, { recursive: true })
+  const customToml = path.join(customCodex, 'config.toml')
+  fs.writeFileSync(customToml, 'model = "custom"\n')
+  const customOpts = { ...opts, codexHome: customCodex }
+  assert.equal(installer.installTarget('codex', customOpts).ok, true)
+  assert.ok(fs.existsSync(customToml + '.threadmind.bak'))
+  assert.match(fs.readFileSync(customToml, 'utf8'), /\[mcp_servers\.threadmind\]/)
+  assert.doesNotMatch(fs.readFileSync(codexPath, 'utf8'), /threadmind/)
+
+  console.log('MCP installer: backup, idempotent install, CODEX_HOME override, live self-test (5 tools) & safe uninstall OK')
 } finally {
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch {}
 }

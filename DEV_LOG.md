@@ -39,3 +39,16 @@
   在 `desktop/mcp-installer.cjs` 中新增 `syncStableMcpScript(sourceScript, targetDir)`，每次启动时自动将最新脚本同步到与数据库同目录的永久固定路径 `%APPDATA%\ThreadMind\mcp-server.mjs`，所有 Agent 配置统一指向该固定路径。
 - **心得**：
   凡是被外部软件长期引用的本地服务脚本，必须部署在固定的用户数据目录并随启动静默更新，绝不能直接暴露带版本号或时间戳的安装包内部路径。
+
+## 2026-12-19 · 自定义 `CODEX_HOME` 导致 MCP 写错目录与漏扫最新对话（0.4.6 → 0.4.7）
+
+- **问题现象**：
+  Antigravity 已将固定路径 MCP 写入 `C:\Users\huxin\.codex\config.toml`，但 Codex 在读取第 3 棒交接后主动核查本机环境，指出其真实生效的 `CODEX_HOME`（`D:\OpenAI\CodexHome\config.toml`）仍未注册 `threadmind` MCP（证据见 `evidence/2026-12-19-cross-agent-handoff/01-codex-cross-agent-audit.png`）。
+- **根因**：
+  `desktop/mcp-installer.cjs` 与 `desktop/main.cjs` 之前硬编码拼接 `path.join(home, '.codex')`，未优先读取用户环境变量 `process.env.CODEX_HOME`，导致 MCP 配置与历史会话扫描双双落在 C 盘旧目录。
+- **解决方法**：
+  1. 在 `desktop/mcp-installer.cjs` 新增 `resolveCodexHome(homeDir, explicitCodexHome)`，当使用系统主目录时优先读取 `process.env.CODEX_HOME`，测试场景下传入临时 `homeDir` 时自动保持隔离。
+  2. 在 `desktop/main.cjs` 将 `codexRoot` 与 `mcpOpts.codexHome` 统一指向 `resolveCodexHome`，一次性修好 MCP 一键接入与 Codex 历史会话发现（成功发现 `D:\OpenAI\CodexHome` 下 `38` 段历史会话）。
+  3. 同步把本机 `D:\OpenAI\CodexHome\config.toml` 与旧路径 `C:\Users\huxin\.codex\config.toml` 全部更新为永久固定路径 `%APPDATA%\ThreadMind\mcp-server.mjs`，并补充 `verify-mcp-installer.mjs` 自定义目录隔离测试。
+- **心得**：
+  跨 Agent 接力不仅能“省时间、续上下文”，还能形成**双 Agent 互审纠错**——另一个 Agent 的真实环境视角很容易抓出当前 Agent 在默认路径假设下的盲区。适配本地 AI 工具时一定要优先尊重工具自带的环境变量（如 `CODEX_HOME`、`APPDATA`）。
