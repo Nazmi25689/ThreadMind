@@ -43,6 +43,7 @@ const paths = {
   down: 'm6 9 6 6 6-6',
   search: 'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0m-2 5 5 6',
   undo: 'M9 5 3 11l6 6M3 11h11a7 7 0 0 1 7 7v1',
+  redo: 'M15 5 21 11l-6 6M21 11H10a7 7 0 0 0-7 7v1',
   camera:
     'M3 6h4l2-3h6l2 3h4q1 0 1 2v11q0 2-2 2H4q-2 0-2-2V8q0-2 1-2Zm13.3 7a4.3 4.3 0 1 1-8.6 0 4.3 4.3 0 1 1 8.6 0',
   lock: 'M6 10h12q2 0 2 2v8q0 1-2 1H6q-2 0-2-1v-8q0-2 2-2Zm1 0V7a5 5 0 1 1 10 0v3m-5 5v2',
@@ -55,6 +56,7 @@ const paths = {
   expand: 'M6 18 18 6M7 6h11v11',
   home: 'M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3m13-4a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   tidy: 'M3 3h7v7H3zM14 14h7v7h-7zM3 14h7v7H3zM17.5 2v9M13 6.5h9',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
 }
 const ico = (k) =>
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' +
@@ -71,9 +73,11 @@ const btn = (a, t, cls = '', attrs = '') =>
   t +
   '</button>'
 const ib = (a, k, label) => btn(a, ico(k), '', 'aria-label="' + label + '"')
-$('[data-a=menu]').innerHTML = ico('menu')
+$('[data-a=menu]').innerHTML = ico('menu') + '<span>历史记录与设置</span>'
 $('[data-a=undo]').innerHTML =
   ico('undo') + '<span class="undo-text">撤销</span>'
+$('[data-a=redo]').innerHTML =
+  ico('redo') + '<span class="undo-text">重做</span>'
 $('#tm-mag').innerHTML = ico('search')
 for (const name of ['home', 'tidy'])
   $('[data-a=' + name + ']').innerHTML = ico(name)
@@ -311,7 +315,7 @@ async function refreshAiStatus() {
     updateAiButton()
   }
 }
-const project = () => data.projects[v.p],
+const project = () => data.projects[v.p] || data.projects[0],
   cards = () => project().cards
 const refs = (id) =>
   cards()[id].refs.map(([k, i]) => [
@@ -473,7 +477,13 @@ function commit(label, change, previous = data, previousView = capture()) {
   change()
   ensureMaterialCard(project())
   const p = project(),
-    old = past.at(-1).data.projects[v.p] || { cards: {} }
+    prevProjects = past.at(-1).data.projects || [],
+    old =
+      (p.id
+        ? prevProjects.find((x) => x.id === p.id)
+        : prevProjects[v.p]?.name === p.name
+          ? prevProjects[v.p]
+          : null) || { cards: {} }
   const diff = [
     ...new Set([...Object.keys(old.cards), ...Object.keys(p.cards)]),
   ].filter((k) => JSON.stringify(old.cards[k]) !== JSON.stringify(p.cards[k]))
@@ -866,22 +876,48 @@ function isTopic(id,names) {
 const posKey = () => (mobile ? 'm/global' : 'd/global')
 const branchColors=['#34936e','#397fc0','#b36b21','#8557b5','#bb506f','#298996']
 const branchColor=i=>branchColors[i%branchColors.length]
-function drawColorKey(names){
-  const items=$('#key-items')
-  const signature=JSON.stringify(names)
-  if(items.dataset.topics===signature)return
-  items.dataset.topics=signature
-  items.innerHTML='<strong>板块底色</strong><div class="key-grid">'+
-    names.map((name,i)=>'<span style="--branch:'+branchColor(i)+'">'+esc(name)+'</span>').join('')+
-    '</div><strong>状态标签</strong><div class="key-grid">'+
-    [...states,'已锁定','未标记'].map(name=>'<span data-state="'+name+'">'+name+'</span>').join('')+'</div>'
+const stateColorGroup=state=>{
+  if(state==='已确认'||state==='执行中'||state==='已完成')return 'done'
+  if(state==='待确认'||state==='探索中')return 'pending'
+  if(state==='已锁定')return 'locked'
+  if(state==='已否决')return 'rejected'
+  return 'neutral'
 }
+const keyGroups=[
+  ['done','已确认'],
+  ['pending','待确认'],
+  ['locked','已锁定'],
+  ['rejected','已否决'],
+  ['neutral','未标记 / 其他'],
+]
+function drawColorKey(){
+  const items=$('#key-items')
+  if(items.dataset.ready==='1')return
+  items.dataset.ready='1'
+  items.innerHTML='<div class="key-list">'+
+    keyGroups.map(([g,label])=>'<span data-state-group="'+g+'">'+label+'</span>').join('')+
+    '</div>'
+}
+let lastNativeTheme = ''
 function draw() {
   W = root.clientWidth || 736
   topics = project().topics || (v.p === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
   icons = v.p === 0 ? ['leaf', 'chat', 'home'] : originalIcons
 
-  root.style.colorScheme = data.theme === 'system' ? 'light dark' : data.theme
+  const scheme = data.theme === 'system' ? 'light dark' : data.theme
+  const themeChanged = root.dataset.theme !== data.theme
+  if (themeChanged) root.classList.add('tm-theme-sync')
+  root.style.colorScheme = scheme
+  document.documentElement.style.colorScheme = scheme
+  root.dataset.theme = data.theme
+  if (themeChanged) {
+    void root.offsetHeight
+    root.classList.remove('tm-theme-sync')
+  }
+  if (desktop?.setTheme && data.theme !== lastNativeTheme) {
+    lastNativeTheme = data.theme
+    desktop.setTheme(data.theme)
+  }
   const sys = parseFloat(getComputedStyle(root).fontSize)
   unit = data.mode === 'large' ? 1.22 : data.mode === 'small' ? 0.9 : 1
   root.style.setProperty('--sz', unit)
@@ -895,6 +931,10 @@ function draw() {
   const hubEl = $('#tm-hub')
   if (hubEl) hubEl.hidden = isCanvas
   $('.bar').hidden = !isCanvas
+  const syncButton = $('.bar [data-a="runIncrementalSync"]')
+  syncButton.hidden = !desktop?.scanBound
+  syncButton.disabled = syncingIncremental
+  syncButton.textContent = syncingIncremental ? '正在同步对话…' : '同步最近对话'
   area.hidden = !isCanvas
   $('#tm-nav').hidden = !isCanvas
   $('footer').hidden = !isCanvas
@@ -909,7 +949,8 @@ function draw() {
     esc(project().name) +
     '</span>' +
     ico('down')
-  $('[data-a=undo]').disabled = !past.length
+  root.querySelectorAll('[data-a=undo]').forEach((el) => { el.disabled = !past.length })
+  root.querySelectorAll('[data-a=redo]').forEach((el) => { el.disabled = !future.length })
   updateAiButton()
   if (!isCanvas) {
     renderHub()
@@ -995,6 +1036,7 @@ function draw() {
       const refCount = item.refs?.length || 0
       const state=item.locked?'已锁定':normalizeCardState(item.state)||'未标记'
       el.dataset.state=state
+      el.dataset.stateGroup=stateColorGroup(state)
       const branchPill = item.branch ? '<span class="branch-pill">' + esc(item.branch) + '</span>' : ''
       el.innerHTML =
         '<div class="card-top"><span class="tag">' +
@@ -1615,75 +1657,160 @@ const pick = (key, list, val) =>
 const end = (act, text, first = '') =>
   '<div class="row end">' + first + btn(act, text, 'solid') + '</div>'
 function menu() {
+  const p = project()
+  const buckets = classifyCards(cards())
+  const pendingCount = buckets.pending.length + buckets.review.length
+  const topicCount = Array.isArray(p.topics) ? p.topics.length : 0
+  const boundCount = (Array.isArray(p.bindings) ? p.bindings.length : 0) + (Array.isArray(p.folders) ? p.folders.length : 0)
+  const milestoneCount = Array.isArray(milestones) ? milestones.filter((m) => m?.data?.projects?.[m.v?.p]?.id === p.id || m?.data?.projects?.[m.v?.p]?.name === p.name).length : 0
+
+  const regularChats = []
+  const excerptChats = []
+  ;(p.chats || []).forEach((chatArr, k) => {
+    const title = String(chatArr?.[0] || '对话 ' + (k + 1))
+    const msgCount = Math.max(0, (chatArr?.length || 1) - 1)
+    const isExcerpt = /(?:提议|交接摘录)\s*·/.test(title)
+    const item = { k, title, msgCount }
+    if (isExcerpt) excerptChats.push(item)
+    else regularChats.push(item)
+  })
+  const renderChatRow = ({ k, title, msgCount }) =>
+    '<button type="button" class="menu-chat-row" data-a="chat:' + k + '" title="' + esc(title) + '">' +
+      ico('chat') +
+      '<span class="menu-chat-title">' + esc(title) + '</span>' +
+      '<span class="menu-chat-count">' + msgCount + '</span>' +
+    '</button>'
+
+  const mainChats = regularChats.slice(0, 6)
+  const moreChats = regularChats.slice(6)
+
+  const recentChanges = past.slice().reverse()
+  const mainChanges = recentChanges.slice(0, 5)
+  const moreChanges = recentChanges.slice(5)
+  const renderChange = (s) =>
+    '<div class="menu-timeline-item">' +
+      '<i class="menu-tl-dot"></i>' +
+      '<div class="menu-tl-body">' +
+        '<div class="menu-tl-title">' + esc(s.label) + '</div>' +
+        '<div class="menu-tl-sub">' + esc(s.data.projects[s.v.p]?.name || p.name) + '</div>' +
+      '</div>' +
+    '</div>'
+
   modal(
     'menu',
     '历史记录与设置',
-    '<div class="row">' +
-      btn(
-        'undo',
-        ico('undo') + '撤销',
-        'outline',
-        past.length ? '' : 'disabled',
-      ) +
-      btn('redo', '重做', 'outline', future.length ? '' : 'disabled') +
-      '</div>' +
-      btn('inbox','待核对 · '+(()=>{const b=classifyCards(cards());return b.pending.length+b.review.length})(),'entry')+
-      btn('versions','项目版本与恢复','entry')+
-      '<h4>当前项目管理</h4>' +
-      btn('topics','管理当前主题','entry') +
-      btn('projectPrivacy',project().localOnly?'仅本地 · 管理保护':'设置仅本地保护','entry') +
-      (desktop ? btn('sources','绑定文件与增量同步','entry') : '')+
-      btn('importProject','导入项目副本','entry') +
-      btn('exportProject','导出当前项目（含原文）','entry') +
-      btn('exportNotes','导出 Markdown 摘要','entry') +
-      '<h4>显示</h4><div class="row">' +
-      field(
-        '外观',
-        pick(
-          'theme',
-          [
-            ['system', '跟随系统'],
-            ['light', '浅色'],
-            ['dark', '暖灰深色'],
-          ],
-          data.theme,
-        ),
-      ) +
-      field(
-        '界面与字号',
-        pick(
-          'mode',
-          [
-            ['normal', '跟随系统'],
-            ['large', '大字'],
-            ['small', '紧凑'],
-          ],
-          data.mode,
-        ),
-      ) +
-      '</div>' +
-      '<h4>项目对话</h4>' +
-      project()
-        .chats.map(([name], k) => btn('chat:' + k, ico('chat') + esc(name)))
-        .join('') +
-      '<h4>最近改动</h4>' +
-      (past
-        .slice()
-        .reverse()
-        .map(
-          (s) =>
-            '<div class="block">' +
-            esc(s.label) +
-            '<div class="dim">' +
-            esc(s.data.projects[s.v.p].name) +
-            '</div></div>',
-        )
-        .join('') || '<div class="dim">还没有改动</div>') +
-      '<h4>示例引导</h4>' +
-      btn('guide', '从半句原话找回想法 ' + ico('right'), 'green') +
-      '<div class="row end">' +
-      btn('resetDemo', '恢复默认示例', 'outline') +
-      '</div>',
+    '<div class="menu-stack">' +
+      '<section class="menu-module">' +
+        '<div class="menu-undo-bar">' +
+          btn('undo', ico('undo') + '<span>撤销</span>', 'outline menu-undo-btn', past.length ? '' : 'disabled') +
+          btn('redo', '<span>重做</span>', 'outline menu-undo-btn', future.length ? '' : 'disabled') +
+        '</div>' +
+        '<div class="menu-quick-grid">' +
+          '<button type="button" class="menu-quick-tile ' + (pendingCount ? 'is-pending' : '') + '" data-a="inbox">' +
+            '<span class="menu-kpi">' + pendingCount + '</span>' +
+            '<span class="menu-tile-title">待核对</span>' +
+            '<span class="menu-tile-sub">' + (pendingCount ? '待确认或复核' : '已全部核对') + '</span>' +
+          '</button>' +
+          '<button type="button" class="menu-quick-tile" data-a="versions">' +
+            '<span class="menu-kpi">' + milestoneCount + '</span>' +
+            '<span class="menu-tile-title">项目版本与恢复</span>' +
+            '<span class="menu-tile-sub">查看快照里程碑</span>' +
+          '</button>' +
+        '</div>' +
+      '</section>' +
+
+      '<section class="menu-module">' +
+        '<div class="menu-mod-head"><span>当前项目管理</span><span class="menu-mod-badge">' + esc(p.name) + '</span></div>' +
+        '<div class="menu-list">' +
+          '<button type="button" class="menu-row" data-a="topics">' +
+            '<span class="menu-row-main">管理当前主题</span>' +
+            '<span class="menu-row-meta">' + topicCount + ' 个板块</span>' +
+            '<span class="menu-row-arrow">›</span>' +
+          '</button>' +
+          '<button type="button" class="menu-row" data-a="projectPrivacy">' +
+            '<span class="menu-row-main">' + (p.localOnly ? '仅本地 · 管理保护' : '设置仅本地保护') + '</span>' +
+            '<span class="menu-pill ' + (p.localOnly ? 'is-safe' : '') + '">' + (p.localOnly ? '已开启' : '未开启') + '</span>' +
+            '<span class="menu-row-arrow">›</span>' +
+          '</button>' +
+          (desktop
+            ? '<button type="button" class="menu-row" data-a="sources">' +
+                '<span class="menu-row-main">绑定文件与增量同步</span>' +
+                '<span class="menu-row-meta">' + (boundCount ? boundCount + ' 项绑定' : '未绑定') + '</span>' +
+                '<span class="menu-row-arrow">›</span>' +
+              '</button>'
+            : '') +
+        '</div>' +
+        '<div class="menu-io-grid">' +
+          btn('importProject', '导入项目副本', 'menu-io-btn') +
+          btn('exportProject', '导出当前项目（含原文）', 'menu-io-btn') +
+          btn('exportNotes', '导出 Markdown 摘要', 'menu-io-btn menu-io-wide') +
+        '</div>' +
+        btn(
+          'askDeleteProject:' + v.p,
+          ico('trash') + '<span>删除当前项目</span>',
+          'menu-danger-btn',
+          data.projects.length <= 1 ? 'disabled title="至少保留一个项目"' : '',
+        ) +
+      '</section>' +
+
+      '<section class="menu-module">' +
+        '<div class="menu-mod-head"><span>显示</span></div>' +
+        '<div class="menu-display-grid">' +
+          field(
+            '外观',
+            pick(
+              'theme',
+              [
+                ['system', '跟随系统'],
+                ['light', '浅色'],
+                ['dark', '暖灰深色'],
+              ],
+              data.theme,
+            ),
+          ) +
+          field(
+            '界面与字号',
+            pick(
+              'mode',
+              [
+                ['normal', '跟随系统'],
+                ['large', '大字'],
+                ['small', '紧凑'],
+              ],
+              data.mode,
+            ),
+          ) +
+        '</div>' +
+      '</section>' +
+
+      '<section class="menu-module">' +
+        '<div class="menu-mod-head"><span>项目对话</span><span class="menu-mod-badge">' + (p.chats?.length || 0) + ' 段</span></div>' +
+        (mainChats.length
+          ? '<div class="menu-chat-list">' + mainChats.map(renderChatRow).join('') + '</div>'
+          : '<div class="menu-empty">暂无对话记录</div>') +
+        (moreChats.length
+          ? '<details class="menu-subfold"><summary>更多对话（' + moreChats.length + '）</summary><div class="menu-chat-list">' + moreChats.map(renderChatRow).join('') + '</div></details>'
+          : '') +
+        (excerptChats.length
+          ? '<details class="menu-subfold"><summary>MCP 提议与交接摘录（' + excerptChats.length + '）</summary><div class="menu-chat-list">' + excerptChats.map(renderChatRow).join('') + '</div></details>'
+          : '') +
+      '</section>' +
+
+      '<section class="menu-module">' +
+        '<div class="menu-mod-head"><span>最近改动</span><span class="menu-mod-badge">' + recentChanges.length + '</span></div>' +
+        (mainChanges.length
+          ? '<div class="menu-timeline">' + mainChanges.map(renderChange).join('') + '</div>'
+          : '<div class="menu-empty">还没有改动</div>') +
+        (moreChanges.length
+          ? '<details class="menu-subfold"><summary>展开更早改动（' + moreChanges.length + '）</summary><div class="menu-timeline">' + moreChanges.map(renderChange).join('') + '</div></details>'
+          : '') +
+      '</section>' +
+
+      '<section class="menu-module menu-foot-module">' +
+        btn('guide', '<span>从半句原话找回想法</span>' + ico('right'), 'green menu-guide-btn') +
+        btn('resetDemo', '恢复默认示例', 'outline menu-reset-btn') +
+      '</section>' +
+    '</div>',
     'drawer',
   )
 }
@@ -1858,7 +1985,7 @@ function exportProject(){
     safeAgents[k] = { ...a, workspacePath: '' }
   }
   const safeHandoffs = (Array.isArray(project().handoffs) ? project().handoffs : []).map((h) => ({ ...h, workspacePath: '' }))
-  const p = {name,chats,meta,cards,edges,topics,antigravity:project().antigravity,codex:project().codex,organized:project().organized,agents:safeAgents,handoffs:safeHandoffs,localOnly:!!project().localOnly,limits:limits || defaultLimits[v.p] || []}
+  const p = {name,chats,meta,cards,edges,topics,antigravity:project().antigravity,codex:project().codex,workbuddy:project().workbuddy,customSessions:project().customSessions,organized:project().organized,agents:safeAgents,handoffs:safeHandoffs,localOnly:!!project().localOnly,limits:limits || defaultLimits[v.p] || []}
   downloadText(JSON.stringify({format:'threadmind-project-v1',project:p}),'.threadmind.json','application/json')
 }
 function downloadText(text,extension,type,base=project().name) {
@@ -1919,7 +2046,7 @@ function checkProject(raw){
         !Array.isArray(c.refs) || !c.refs.every(([k,i])=>Number.isInteger(k)&&Number.isInteger(i)&&i>=0&&typeof p.chats[k]?.[i+1]==='string'))
       throw Error('想法或原话引用无效')
     const normState = normalizeCardState(c.state) || undefined
-    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),...(c.materialIndex===true?{materialIndex:true}:{}),origin:['api','antigravity','codex'].includes(c.origin)?c.origin:'import',locked:c.locked===true,state:normState}
+    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),...(c.materialIndex===true?{materialIndex:true}:{}),origin:typeof c.origin==='string'&&c.origin.trim()?c.origin:'import',locked:c.locked===true,state:normState}
   }
   const valid = id=>Object.hasOwn(cards,id) || isTopic(id,p.topics)
   if (!p.edges.every(e=>strings(e)&&e.length===3&&valid(e[0])&&valid(e[1]))) throw Error('关系引用无效')
@@ -1935,7 +2062,7 @@ function checkProject(raw){
   const handoffs = Array.isArray(p.handoffs) ? p.handoffs : []
   const organized = p.organized && typeof p.organized === 'object' ? p.organized : {}
   const syncConfig = { ...defaultSyncConfig(p), enabled: false }
-  return {id:crypto.randomUUID(),name:p.name,antigravity,codex:p.codex||{},agents,handoffs,organized,syncConfig,localOnly:p.localOnly===true,topics:p.topics,chats:p.chats,meta,cards,edges:p.edges,limits:p.limits||[],history:[],pos:{}}
+  return {id:crypto.randomUUID(),name:p.name,antigravity,codex:p.codex||{},workbuddy:p.workbuddy||{},customSessions:p.customSessions||{},agents,handoffs,organized,syncConfig,localOnly:p.localOnly===true,topics:p.topics,chats:p.chats,meta,cards,edges:p.edges,limits:p.limits||[],history:[],pos:{}}
 }
 function importProject(){
   modal('importProject','从项目文件新建副本',
@@ -1962,19 +2089,51 @@ function importProject(){
 }
 
 async function agentSessions(defaultProvider = 'codex'){
+  if (desktop?.customAgents && !customAgentsLoaded) {
+    try {
+      const caRes = await desktop.customAgents('list')
+      customAgentsLoaded = true
+      if (caRes?.agents) cachedCustomAgents = caRes.agents
+      if (caRes?.presets) cachedAgentPresets = caRes.presets
+    } catch {}
+  }
   const hasCodex = Boolean(desktop?.codex)
-  const provider = (defaultProvider === 'codex' && hasCodex) ? 'codex' : 'antigravity'
-  const label = provider === 'codex' ? 'Codex' : 'Antigravity · 反重力'
+  const hasWorkbuddy = Boolean(desktop?.workbuddy)
+  const customWithSessions = (cachedCustomAgents || []).filter((a) => a.sessionsDir && desktop?.customSessions)
+  const matchedCustom = customWithSessions.find((a) => a.id === defaultProvider)
+  const provider = matchedCustom
+    ? matchedCustom.id
+    : defaultProvider === 'workbuddy' && hasWorkbuddy
+      ? 'workbuddy'
+      : defaultProvider === 'codex' && hasCodex
+        ? 'codex'
+        : 'antigravity'
+  const displayName = matchedCustom
+    ? matchedCustom.name
+    : provider === 'codex'
+      ? 'Codex'
+      : provider === 'workbuddy'
+        ? 'WorkBuddy'
+        : 'Antigravity'
+  const label = provider === 'antigravity' ? 'Antigravity · 反重力' : displayName
   modal('agents','Agent 会话 · 同步到共享仓库',
     '<div class="row">'+
       (hasCodex ? btn('agents:codex','Codex',provider==='codex'?'solid':'outline') : '')+
       btn('agents:antigravity','Antigravity',provider==='antigravity'?'solid':'outline')+
-      btn('agents:'+provider,'刷新','green push')+
+      (hasWorkbuddy ? btn('agents:workbuddy','WorkBuddy',provider==='workbuddy'?'solid':'outline') : '')+
+      customWithSessions.map((a) => btn('agents:'+esc(a.id), esc(a.name), provider===a.id?'solid':'outline')).join('')+
+      btn('agents:'+esc(provider),'刷新','green push')+
     '</div>'+
-    '<p class="dim">只读本机 '+label+' 记录。选择项目和会话后预览正文，导入后自动登记到本项目的 Agent 列表。</p>'+
-    '<section id="ag-body">正在读取 '+label+' 项目列表…</section>','agent-panel')
+    '<p class="dim">只读本机 '+esc(label)+' 记录。选择项目和会话后预览正文，导入后自动登记到本项目的 Agent 列表。</p>'+
+    '<section id="ag-body">正在读取 '+esc(label)+' 项目列表…</section>','agent-panel')
   const body=$('#ag-body')
-  const response= provider==='codex' ? await desktop.codex() : await desktop.antigravity()
+  const response = matchedCustom
+    ? await desktop.customSessions(matchedCustom.id)
+    : provider==='codex'
+      ? await desktop.codex()
+      : provider==='workbuddy'
+        ? await desktop.workbuddy()
+        : await desktop.antigravity()
   if(!body.isConnected)return
   if(!response.items?.length){
     body.textContent=response.error||'当前用户下没有找到可读取的会话。'
@@ -1997,14 +2156,22 @@ async function agentSessions(defaultProvider = 'codex'){
     actions.innerHTML='<button type="button" class="solid" id="ag-preview" '+(ids.length?'':'disabled')+'>预览所选会话</button>'
     $('#ag-preview').onclick=async()=>{
       actions.textContent='正在提取用户消息和助手正文…'
-      const result= provider==='codex' ? await desktop.codex(g.location,ids) : await desktop.antigravity(g.location,ids)
+      const result = matchedCustom
+        ? await desktop.customSessions(matchedCustom.id, g.location, ids)
+        : provider==='codex'
+          ? await desktop.codex(g.location,ids)
+          : provider==='workbuddy'
+            ? await desktop.workbuddy(g.location,ids)
+            : await desktop.antigravity(g.location,ids)
       if(!body.isConnected || seq!==revision)return
       if(result.error){actions.textContent=result.error;return}
       const valid=result.items.filter(t=>!t.error)
       actions.innerHTML=result.items.filter(t=>t.error).map(t=>'<p class="red">'+esc(t.title)+' · '+esc(t.error)+'</p>').join('')
       if(!valid.length)return
-      const mapKey = provider==='codex' ? 'codex' : 'antigravity'
-      const overlap=p=>valid.some(t=>p[mapKey]?.[t.id])
+      const overlap=p=>{
+        const map=['codex','antigravity','workbuddy'].includes(provider)?p[provider]:p.customSessions?.[provider]
+        return valid.some(t=>map?.[t.id])
+      }
       let matched=overlap(project())?v.p:data.projects.findIndex(overlap)
       if(matched<0 && provider==='antigravity') matched=data.projects.findIndex(p=>p.agWorkspace===g.location)
       if(matched<0) matched=data.projects.findIndex(p=>p.agents?.[provider]?.workspacePath===g.location)
@@ -2021,7 +2188,7 @@ async function agentSessions(defaultProvider = 'codex'){
       dest.onchange=()=>{
         let added=0
         $('#ag-diff').innerHTML=valid.map(t=>{
-          const plan=inspectSession(data.projects[dest.value],t,provider)
+          const plan=inspectSession(data.projects[dest.value],t,provider,displayName)
           added+=plan.added
           const count=t.messages.length
           const sensitive=sensitiveLines(t.messages.map(m=>m.content)).length
@@ -2037,7 +2204,7 @@ async function agentSessions(defaultProvider = 'codex'){
       $('#ag-md').onclick=()=>downloadText(asMarkdown(valid),'.md','text/markdown;charset=utf-8',g.label+'-'+provider)
       $('#ag-json').onclick=()=>{
         const p=blankProject(g.label,crypto.randomUUID())
-        ingest(p,valid,undefined,provider,g.location)
+        ingest(p,valid,undefined,provider,g.location,displayName)
         downloadText(JSON.stringify({format:'threadmind-project-v1',project:p}),'.threadmind.json','application/json',g.label+'-'+provider)
       }
       submit.onclick=()=>{
@@ -2054,7 +2221,7 @@ async function agentSessions(defaultProvider = 'codex'){
           v={...initial(index),screen:v.screen,agentId:provider}
           const p=project()
           p.topics??=index===0?['比赛选题','用户痛点','界面决策']:[...originalTopics]
-          imported.push(...ingest(p,valid,undefined,provider,g.location))
+          imported.push(...ingest(p,valid,undefined,provider,g.location,displayName))
         })
         modal('agDone','已导入 · '+project().name,
           '<p>已同步到共享仓库，并更新了 '+label+' 的项目位置与状态。选择下方会话继续提取想法。</p>'+
@@ -2449,9 +2616,21 @@ async function previewChat(ai) {
 let cachedMcpInfo = null
 let cachedMcpStatus = null
 let cachedMcpTest = null
+let cachedCustomAgents = []
+let cachedAgentPresets = []
+let customAgentsLoaded = false
 let mcpBusy = false
 let projectRuleStatus = null
 let projectRuleFor = ''
+
+if (desktop?.customAgents) {
+  desktop.customAgents('list').then((res) => {
+    customAgentsLoaded = true
+    if (res?.agents) cachedCustomAgents = res.agents
+    if (res?.presets) cachedAgentPresets = res.presets
+    if (res?.status) cachedMcpStatus = res.status
+  }).catch(() => {})
+}
 
 async function refreshProjectRule(agentId) {
   if (!desktop?.projectRule || !agentId) {
@@ -2491,6 +2670,7 @@ function renderHub() {
       agentTab: v.agentTab || 'overview',
       desktop,
       projectRuleStatus: projectRuleFor === v.agentId ? projectRuleStatus : null,
+      customAgents: cachedCustomAgents,
     })
   } else if (v.screen === 'mcp') {
     hub.innerHTML = renderMcpScreen({
@@ -2501,7 +2681,7 @@ function renderHub() {
       desktop,
     })
   } else {
-    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental, reviewCount:reviewBatch(project(),topics).pending })
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental, reviewCount:reviewBatch(project(),topics).pending, customAgents: cachedCustomAgents })
   }
 }
 
@@ -2509,13 +2689,156 @@ async function openMcpScreen() {
   if (desktop?.info) {
     try { cachedMcpInfo = await desktop.info() } catch {}
   }
-  if (desktop?.mcp) {
+  if (desktop?.customAgents) {
+    try {
+      const ca = await desktop.customAgents('list')
+      customAgentsLoaded = true
+      if (ca?.agents) cachedCustomAgents = ca.agents
+      if (ca?.presets) cachedAgentPresets = ca.presets
+      if (ca?.status) cachedMcpStatus = ca.status
+    } catch {}
+  } else if (desktop?.mcp) {
     try {
       const res = await desktop.mcp('status')
       if (res?.status) cachedMcpStatus = res.status
     } catch {}
   }
   go({ screen: 'mcp' }, false)
+}
+
+async function openCustomAgentModal(editId = '') {
+  if (!desktop?.customAgents) return notify('请打开桌面版思绪后再添加自定义 Agent')
+  if (!cachedAgentPresets.length) {
+    try {
+      const res = await desktop.customAgents('list')
+      if (res?.agents) cachedCustomAgents = res.agents
+      if (res?.presets) cachedAgentPresets = res.presets
+    } catch {}
+  }
+  const existing = editId ? cachedCustomAgents.find((a) => a.id === editId) : null
+  const isEdit = Boolean(existing)
+  let selectedPresetId = existing?.id || ''
+
+  const presetHtml = isEdit
+    ? ''
+    : '<div class="custom-agent-section">' +
+      '<div class="custom-agent-label">常用工具一键填入</div>' +
+      '<div class="preset-chips">' +
+      cachedAgentPresets
+        .map((p) => '<button type="button" class="preset-chip" data-preset="' + esc(p.id) + '" title="' + esc(p.hint || '') + '">' + esc(p.name) + '</button>')
+        .join('') +
+      '<button type="button" class="preset-chip is-on" data-preset="">其他自定义</button>' +
+      '</div></div>'
+
+  modal(
+    'customAgent',
+    isEdit ? '编辑自定义 Agent · ' + existing.name : '添加其他 Agent',
+    '<p class="dim">把新工具的配置文件告诉思绪，以后就能直接在「MCP 仓库」里一键接通，不用改代码。</p>' +
+      presetHtml +
+      field('工具名称', '<input id="ca-name" maxlength="36" placeholder="比如：Claude Code、Cursor 或新工具名字" value="' + esc(existing?.name || '') + '">') +
+      '<div class="field"><label for="ca-config">配置文件位置</label>' +
+      '<div class="custom-path-row">' +
+      '<input id="ca-config" placeholder="比如：~/.cursor/mcp.json（~ 表示你的电脑用户目录）" value="' + esc(existing?.configPath || '') + '">' +
+      (desktop?.pickConfigFile ? '<button type="button" class="outline" id="ca-pick-file">选择文件</button>' : '') +
+      '</div></div>' +
+      field(
+        '配置文件类型',
+        '<select id="ca-format">' +
+          '<option value="json"' + ((existing?.format || 'json') === 'json' ? ' selected' : '') + '>JSON 格式（最常见，如 .json 文件）</option>' +
+          '<option value="toml"' + (existing?.format === 'toml' ? ' selected' : '') + '>TOML 格式（如 .toml 文件）</option>' +
+        '</select>',
+      ) +
+      '<details class="custom-agent-fold"' + (existing?.sessionsDir ? ' open' : '') + '>' +
+        '<summary>可选：自动读取它的历史聊天记录</summary>' +
+        '<p class="dim">不填也能正常用 MCP 实时共享记忆；填了以后还能「导入历史对话」和开启「自动增量同步」。</p>' +
+        '<div class="field"><label for="ca-sessions">聊天记录文件夹</label>' +
+        '<div class="custom-path-row">' +
+        '<input id="ca-sessions" placeholder="比如：~/.claude/projects" value="' + esc(existing?.sessionsDir || '') + '">' +
+        (desktop?.pickDirectory ? '<button type="button" class="outline" id="ca-pick-dir">选择文件夹</button>' : '') +
+        '</div></div>' +
+        field(
+          '记录解析方式',
+          '<select id="ca-session-fmt">' +
+            '<option value="auto"' + ((existing?.sessionFormat || 'auto') === 'auto' ? ' selected' : '') + '>自动识别（推荐 · 支持常见 JSONL 对话日志）</option>' +
+            '<option value="workbuddy"' + (existing?.sessionFormat === 'workbuddy' ? ' selected' : '') + '>WorkBuddy / CodeBuddy 格式</option>' +
+            '<option value="codex"' + (existing?.sessionFormat === 'codex' ? ' selected' : '') + '>Codex 格式</option>' +
+          '</select>',
+        ) +
+      '</details>' +
+      '<div class="row end">' +
+        btn('dismiss', '取消', 'outline') +
+        '<button type="button" class="solid" id="ca-save">' + (isEdit ? '保存修改' : '保存并加入仓库') + '</button>' +
+      '</div>',
+  )
+
+  const nameEl = $('#ca-name')
+  const cfgEl = $('#ca-config')
+  const fmtEl = $('#ca-format')
+  const sessEl = $('#ca-sessions')
+  const sessFmtEl = $('#ca-session-fmt')
+
+  dlg.querySelectorAll('.preset-chip').forEach((chip) => {
+    chip.onclick = () => {
+      dlg.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('is-on'))
+      chip.classList.add('is-on')
+      const pid = chip.dataset.preset || ''
+      selectedPresetId = pid
+      const preset = cachedAgentPresets.find((p) => p.id === pid)
+      if (!preset) {
+        if (!isEdit) {
+          nameEl.value = ''
+          cfgEl.value = ''
+          fmtEl.value = 'json'
+          sessEl.value = ''
+          sessFmtEl.value = 'auto'
+        }
+        return
+      }
+      nameEl.value = preset.name
+      cfgEl.value = preset.configPath
+      fmtEl.value = preset.format || 'json'
+      sessEl.value = preset.sessionsDir || ''
+      sessFmtEl.value = preset.sessionFormat || 'auto'
+    }
+  })
+
+  const pickFileBtn = $('#ca-pick-file')
+  if (pickFileBtn && desktop?.pickConfigFile) {
+    pickFileBtn.onclick = async () => {
+      const res = await desktop.pickConfigFile()
+      if (!res?.canceled && res?.path) {
+        cfgEl.value = res.path
+        if (/\.toml$/i.test(res.path)) fmtEl.value = 'toml'
+        else if (/\.json$/i.test(res.path)) fmtEl.value = 'json'
+      }
+    }
+  }
+  const pickDirBtn = $('#ca-pick-dir')
+  if (pickDirBtn && desktop?.pickDirectory) {
+    pickDirBtn.onclick = async () => {
+      const res = await desktop.pickDirectory()
+      if (!res?.canceled && res?.path) sessEl.value = res.path
+    }
+  }
+
+  $('#ca-save').onclick = async () => {
+    const payload = {
+      editId: isEdit ? existing.id : '',
+      id: isEdit ? existing.id : selectedPresetId,
+      name: nameEl.value.trim(),
+      configPath: cfgEl.value.trim(),
+      format: fmtEl.value,
+      sessionsDir: sessEl.value.trim(),
+      sessionFormat: sessFmtEl.value,
+    }
+    const res = await desktop.customAgents('save', payload)
+    if (!res?.ok) return notify(res?.error || '保存失败，请检查填写内容')
+    if (res.agents) cachedCustomAgents = res.agents
+    if (res.status) cachedMcpStatus = res.status
+    closeDialog()
+    draw()
+    notify(isEdit ? `已更新「${res.agent.name}」` : `已添加「${res.agent.name}」到 MCP 仓库，点卡片上的「一键接入」即可连通`)
+  }
 }
 
 async function runMcpAction(actionName, target) {
@@ -2622,8 +2945,19 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
 
   const cxBound = getBoundWorkspaces(pRef, 'codex')
   const agBound = getBoundWorkspaces(pRef, 'antigravity')
-  if (!cxBound.workspacePaths.length && !cxBound.sessionIds.length && !agBound.workspacePaths.length && !agBound.sessionIds.length) {
-    if (!silent) notify('当前项目尚未绑定 Agent 工作区或已导入会话')
+  const wbBound = getBoundWorkspaces(pRef, 'workbuddy')
+  const customWithSessions = (cachedCustomAgents || []).filter((a) => a.sessionsDir)
+  const customWorkspaces = {}
+  const customSessionIds = {}
+  let hasCustomBound = false
+  for (const a of customWithSessions) {
+    const b = getBoundWorkspaces(pRef, a.id)
+    customWorkspaces[a.id] = b.workspacePaths
+    customSessionIds[a.id] = b.sessionIds
+    if (b.workspacePaths.length || b.sessionIds.length) hasCustomBound = true
+  }
+  if (!cxBound.workspacePaths.length && !cxBound.sessionIds.length && !agBound.workspacePaths.length && !agBound.sessionIds.length && !wbBound.workspacePaths.length && !wbBound.sessionIds.length && !hasCustomBound) {
+    if (!silent) notify('请先导入历史对话，或在协作总览中添加监控目录')
     return
   }
 
@@ -2637,6 +2971,10 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       codexSessionIds: cxBound.sessionIds,
       agWorkspaces: agBound.workspacePaths,
       agSessionIds: agBound.sessionIds,
+      wbWorkspaces: wbBound.workspacePaths,
+      wbSessionIds: wbBound.sessionIds,
+      customWorkspaces,
+      customSessionIds,
       limit: 20,
     })
     if (!scanRes?.ok) {
@@ -2649,11 +2987,20 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
     if(project()!==pRef || dialog || draft)return
     const prevErr = defaultSyncConfig(pRef).lastError
     const prevMatched = defaultSyncConfig(pRef).lastMatchedCount
-    const matchedTotal = (scanRes.codex?.length || 0) + (scanRes.antigravity?.length || 0)
+    const customSessions = {}
+    let customMatched = 0
+    for (const a of customWithSessions) {
+      const list = scanRes.custom?.[a.id] || []
+      customSessions[a.id] = { name: a.name, sessions: list }
+      customMatched += list.length
+    }
+    const matchedTotal = (scanRes.codex?.length || 0) + (scanRes.antigravity?.length || 0) + (scanRes.workbuddy?.length || 0) + customMatched
     const working = snapshot({ projects: [project()] }).projects[0]
     const result = await runIncrementalSync(working, {
       codexSessions: scanRes.codex || [],
       antigravitySessions: scanRes.antigravity || [],
+      workbuddySessions: scanRes.workbuddy || [],
+      customSessions,
       aiEnabled: false,
     })
     working.syncConfig.lastMatchedCount = matchedTotal
@@ -2670,6 +3017,8 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
         cur.meta = working.meta
         cur.codex = working.codex
         cur.antigravity = working.antigravity
+        cur.workbuddy = working.workbuddy
+        cur.customSessions = working.customSessions
         cur.agents = working.agents
         cur.cards = working.cards
         cur.organized = working.organized
@@ -2682,7 +3031,7 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       draw()
     }
     if (!silent || hasDataChange || !result.ok) {
-      notify(`增量同步：${working.syncConfig.lastSummary}`)
+      notify(`同步最近对话：${working.syncConfig.lastSummary}`)
     }
   } catch (err) {
     if (!silent) notify(err?.message || '增量同步失败')
@@ -2769,19 +3118,33 @@ function act(action) {
       return grow(true)
     case 'menu':
       return menu()
-    case 'project':
+    case 'project': {
+      const canDelete = data.projects.length > 1
       return modal(
         'project',
         '切换项目',
-        data.projects
-          .map((p, k) =>
-            btn('choose:' + k, esc(p.name) + (k === v.p ? ' ✓' : ''), 'entry'),
-          )
-          .join('') +
-        btn('createProject','＋ 新建项目','green') +
-        '<p class="dim">'+storageLabel+'</p>',
+        '<div class="project-list">' +
+          data.projects
+            .map(
+              (p, k) =>
+                '<div class="project-row">' +
+                btn('choose:' + k, esc(p.name) + (k === v.p ? ' ✓' : ''), 'entry project-pick') +
+                btn(
+                  'askDeleteProject:' + k,
+                  ico('trash'),
+                  'project-del-btn',
+                  (canDelete ? 'title="删除项目"' : 'disabled title="至少保留一个项目"') +
+                    ' aria-label="删除项目 ' + esc(p.name) + '"',
+                ) +
+                '</div>',
+            )
+            .join('') +
+          '</div>' +
+          btn('createProject', '＋ 新建项目', 'green') +
+          '<p class="dim">' + storageLabel + '</p>',
         'drawer project',
       )
+    }
     case 'inbox': return reviewInbox()
     case 'exportNotes': return exportNotes()
     case 'exportProject': return exportProject()
@@ -2840,6 +3203,46 @@ function act(action) {
       return commit('新建项目',()=>{
         data.projects.push({id:crypto.randomUUID(),name,topics,limits:[],chats:[],cards:{},edges:[],pos:{},history:[]})
         v=initial(data.projects.length-1)
+      })
+    }
+    case 'askDeleteProject': {
+      const idx = Number(b)
+      if (!Number.isInteger(idx) || idx < 0 || idx >= data.projects.length) return
+      if (data.projects.length <= 1) return notify('至少保留一个项目，无法删除')
+      const target = data.projects[idx]
+      const cardCount = Object.keys(target.cards || {}).length
+      const chatCount = (target.chats || []).length
+      const agentCount = Object.keys(target.agents || {}).length
+      return modal(
+        'deleteProject',
+        '删除项目',
+        '<div class="delete-project-card">' +
+          '<div class="delete-project-name">' + esc(target.name) + '</div>' +
+          '<div class="delete-project-meta">' +
+            cardCount + ' 张记忆卡片 · ' + chatCount + ' 段对话 · ' + agentCount + ' 个 Agent 连接' +
+          '</div>' +
+          (idx === v.p ? '<div class="delete-project-note">这是当前打开的项目，删除后将自动切换到其他项目。</div>' : '') +
+        '</div>' +
+        '<p class="dim">删除后仍可通过左上角「撤销」一键恢复，不会影响本机代码文件或其他项目。</p>' +
+        '<div class="row end">' +
+          btn('dismiss', '取消', 'outline') +
+          btn('confirmDeleteProject:' + idx, '确认删除', 'danger-solid') +
+        '</div>',
+      )
+    }
+    case 'confirmDeleteProject': {
+      const idx = Number(b)
+      if (!Number.isInteger(idx) || idx < 0 || idx >= data.projects.length) return
+      if (data.projects.length <= 1) return notify('至少保留一个项目，无法删除')
+      const removedName = data.projects[idx].name
+      return commit('删除项目：' + removedName, () => {
+        data.projects.splice(idx, 1)
+        if (idx < v.p) {
+          v = { ...v, p: v.p - 1 }
+        } else if (idx === v.p) {
+          const nextP = Math.min(idx, data.projects.length - 1)
+          v = initial(nextP, v.screen === 'agent' ? 'hub' : v.screen)
+        }
       })
     }
     case 'choose':
@@ -3046,6 +3449,38 @@ function act(action) {
       return runMcpAction('uninstall', b || 'all')
     case 'mcpTest':
       return runMcpAction('test')
+    case 'openAddCustomAgent':
+      return openCustomAgentModal('')
+    case 'editCustomAgent':
+      return openCustomAgentModal(b)
+    case 'deleteCustomAgent': {
+      const target = cachedCustomAgents.find((a) => a.id === b)
+      if (!target) return
+      return modal(
+        'deleteCustomAgent',
+        '移除自定义 Agent',
+        '<div class="delete-project-card">' +
+          '<div class="delete-project-name">' + esc(target.name) + '</div>' +
+          '<div class="delete-project-meta">' + esc(target.configPath) + '</div>' +
+        '</div>' +
+        '<p class="dim">只会从思绪的 MCP 仓库移除这张卡片，不会卸载你的软件，也不会删掉它的配置文件或聊天记录。</p>' +
+        '<div class="row end">' +
+          btn('dismiss', '取消', 'outline') +
+          btn('confirmDeleteCustomAgent:' + esc(target.id), '确认移除', 'danger-solid') +
+        '</div>',
+      )
+    }
+    case 'confirmDeleteCustomAgent': {
+      if (!desktop?.customAgents) return
+      return desktop.customAgents('delete', { id: b }).then((res) => {
+        if (!res?.ok) return notify(res?.error || '移除失败')
+        if (res.agents) cachedCustomAgents = res.agents
+        if (res.status) cachedMcpStatus = res.status
+        closeDialog()
+        draw()
+        notify('已从 MCP 仓库移除该自定义 Agent')
+      })
+    }
     case 'copyMcpJson': {
       const txt = $('#mcp-json-box')?.value || ''
       if (txt) navigator.clipboard?.writeText(txt)
@@ -3191,7 +3626,7 @@ function act(action) {
       })
     case 'addAgentForm':
       return modal('addAgentForm', '连接新 Agent 到当前项目',
-        field('Agent 名称', '<input id="new-agent-name" placeholder="例如：Claude Code / Cursor / Codex">') +
+        field('Agent 名称', '<input id="new-agent-name" placeholder="例如：WorkBuddy / Codex / Antigravity / Claude Code">') +
         field('状态颜色', pick('new-agent-status', Object.entries(AGENT_STATUSES).map(([k, info]) => [k, info.label]), 'active')) +
         field('本地项目路径', '<input id="new-agent-path" placeholder="例如：D:/Projects/my-app">') +
         field('当前在做什么', '<input id="new-agent-task" placeholder="例如：负责前端页面开发">') +
@@ -4811,7 +5246,7 @@ async function openSyncWorkspacesModal() {
   modal(
     'syncWorkspaces',
     '增量采集监控目录 · ' + p.name,
-    '<p class="dim">仅监听下列目录及其<b>子目录</b>中的 Codex / Antigravity 对话，绝不反向扫描父目录或无关项目；自动采集固定纯本地过滤、不调用模型。</p>' +
+    '<p class="dim">仅监听下列目录及其<b>子目录</b>中的 Codex / Antigravity / WorkBuddy 对话，绝不反向扫描父目录或无关项目；自动采集固定纯本地过滤、不调用模型。</p>' +
       '<h4>Agent 默认工作区（自动覆盖子目录）</h4>' +
       '<div class="sync-ws-list">' + baseHtml + '</div>' +
       '<h4>额外监控目录（' + extraDirs.length + '）</h4>' +
@@ -4885,9 +5320,9 @@ async function openSyncWorkspacesModal() {
     }
   }
 
-  // Asynchronously discover local Codex & Antigravity directories without blocking the modal
+  // Asynchronously discover local Codex, Antigravity & WorkBuddy directories without blocking the modal
   const discEl = $('#sync-ws-discovered')
-  if (!discEl || (!desktop?.codex && !desktop?.antigravity)) {
+  if (!discEl || (!desktop?.codex && !desktop?.antigravity && !desktop?.workbuddy)) {
     if (discEl) discEl.innerHTML = '<p class="dim">当前模式不支持自动扫描本机目录。</p>'
     return
   }
@@ -4905,12 +5340,19 @@ async function openSyncWorkspacesModal() {
         slot.count += g.sessions?.length || 0
       }
     }
-    const [cxRes, agRes] = await Promise.all([
+    const customWithSessions = (cachedCustomAgents || []).filter((a) => a.sessionsDir && desktop?.customSessions)
+    const [cxRes, agRes, wbRes, ...customRes] = await Promise.all([
       desktop.codex?.().catch(() => null),
       desktop.antigravity?.().catch(() => null),
+      desktop.workbuddy?.().catch(() => null),
+      ...customWithSessions.map((a) => desktop.customSessions(a.id).catch(() => null)),
     ])
     if (cxRes?.items) merge(cxRes.items, 'Codex')
     if (agRes?.items) merge(agRes.items, 'Antigravity')
+    if (wbRes?.items) merge(wbRes.items, 'WorkBuddy')
+    customWithSessions.forEach((a, idx) => {
+      if (customRes[idx]?.items) merge(customRes[idx].items, a.name)
+    })
     if (!discEl.isConnected) return
     const list = [...found.values()].sort((a, b) => b.count - a.count)
     if (!list.length) {
@@ -5011,18 +5453,49 @@ function openDeepReview(canvas=false){
   const batch=recheck?reviewBatch({...p,reviewed:{}},names):freshBatch
   const {cards:rows,ids,pending}=batch
   const changed=rows.filter(c=>c.changed).length
+  const refCount=rows.length-changed
   const sensitive=sensitiveLines(rows.flatMap(c=>[c.title,c.summary,c.topic,c.type])).length
   const canSend=isAiReady()&&!sensitive
+  const hasReviewed=Object.keys(p.reviewed||{}).length>0
+
   modal('deepReview',(canvas?'一键整理':'深度整理')+' · '+p.name,
-    '<p>本地查重已就绪。AI 可建议归类、合并重复卡片、标记冲突和建立关联。只应用你勾选的建议。</p>'+
-    (pending?'<p><b>'+pending+(recheck?' 张卡片可重新检查':' 张卡片有变化')+'</b> · 本批 '+changed+' 张变化卡，另含 '+(rows.length-changed)+' 张已检查的参考卡。</p>'+
-      '<details id="deep-preview"><summary>核对本批内容 · 不含会话原文和出处字段</summary>'+
-      rows.map((c,i)=>'<article class="recall-item"><small>'+(i+1)+' · '+esc([c.changed?'变化':'参考',c.topic,c.type,c.state,c.locked?'已锁定':''].filter(Boolean).join(' · '))+'</small><br><b>'+esc(c.title)+'</b><p>'+esc(c.summary)+'</p></article>').join('')+'</details>'+
-      (canSend?'<p class="dim">核对后可将以上卡片字段发送给 '+esc(activeModelName())+'，摘要中也可能有个人信息。</p><button type="button" class="solid" id="deep-ai">用 AI 整理本批卡片</button>':
-       '<p class="dim">'+(p.localOnly?'仅本地项目':sensitive?'检测到疑似敏感内容':'AI 尚未启用')+ '，仅进行本地精确查重。</p>'+(!p.localOnly&&!sensitive?btn('aiConfig','配置 AI','outline'):''))+
-      '<p role="status" id="deep-status"></p><div id="deep-items"></div><p class="dim">完成后本批标为已检查。未勾选的建议不执行。可撤销或重新检查。</p>'+
-      '<button type="button" id="deep-apply" class="solid">完成本批检查</button>':'<p>当前没有新增或修改的卡片。</p>')+
-      (Object.keys(p.reviewed||{}).length?'<button type="button" class="outline" id="deep-reset">重置检查进度</button>':''),'agent-panel')
+    '<div class="deep-shell">'+
+      (pending
+        ? '<section class="deep-panel-card">'+
+            '<div class="deep-metrics">'+
+              '<span class="deep-metric"><b>'+pending+'</b> '+(recheck?'张可重检':'张有变化')+'</span>'+
+              '<span class="deep-metric">本批 <b>'+changed+'</b> 张'+(refCount?' + '+refCount+' 参考':'')+'</span>'+
+              '<span class="deep-metric is-mode">'+(canSend?esc(activeModelName()):p.localOnly?'仅本地模式':sensitive?'含敏感词 · 仅本地':'未配模型 · 仅本地')+'</span>'+
+            '</div>'+
+            '<details id="deep-preview" class="deep-preview">'+
+              '<summary>核对本批卡片字段（不含会话原话）</summary>'+
+              '<div class="deep-preview-list">'+
+                rows.map((c,i)=>'<div class="deep-preview-row"><small>'+(i+1)+' · '+esc([c.changed?'变化':'参考',c.topic,c.type,c.state,c.locked?'已锁定':''].filter(Boolean).join(' · '))+'</small><b>'+esc(c.title)+'</b><p>'+esc(c.summary)+'</p></div>').join('')+
+              '</div>'+
+            '</details>'+
+            (canSend
+              ? '<button type="button" class="solid deep-ai-btn" id="deep-ai">用 AI 整理本批卡片</button>'
+              : (!p.localOnly&&!sensitive?btn('aiConfig','配置 AI 模型','outline deep-ai-btn'):''))+
+          '</section>'+
+          '<section class="deep-panel-card deep-results-card">'+
+            '<div class="deep-toolbar">'+
+              '<span role="status" id="deep-status" class="deep-status-text"></span>'+
+              '<button type="button" class="outline deep-select-btn" id="deep-select-all" hidden>一键全选</button>'+
+            '</div>'+
+            '<div id="deep-items" class="deep-items-list"></div>'+
+          '</section>'+
+          '<div class="deep-footer">'+
+            '<button type="button" id="deep-apply" class="solid deep-apply-btn">完成本批检查（不改动）</button>'+
+            '<div class="deep-footer-sub">'+
+              (hasReviewed?'<button type="button" class="outline" id="deep-reset">重置进度</button>':'')+
+              btn('dismiss','关闭','outline')+
+            '</div>'+
+          '</div>'
+        : '<section class="deep-panel-card"><p class="dim">当前没有新增或修改的卡片，画布已整理完毕。</p>'+
+          (hasReviewed?'<button type="button" class="outline" id="deep-reset">重置检查进度</button>':'')+
+          '</section>')+
+    '</div>','agent-panel')
+
   const reset=$('#deep-reset')
   const fresh=async el=>{
     if(desktop?.checkSync&&(await desktop.checkSync()).changed){
@@ -5033,27 +5506,103 @@ function openDeepReview(canvas=false){
   }
   if(reset)reset.onclick=async()=>{if(await fresh(reset))commit('重置检查进度',()=>{p.reviewed={}})}
   if(!pending)return
-  const send=$('#deep-ai'),status=$('#deep-status'),items=$('#deep-items'),apply=$('#deep-apply')
+
+  const send=$('#deep-ai'),status=$('#deep-status'),items=$('#deep-items'),apply=$('#deep-apply'),selectAllBtn=$('#deep-select-all')
   let proposals=[]
+
+  function actionTone(action){
+    if(action==='归类')return 'move'
+    if(action==='冲突')return 'conflict'
+    if(action==='重复'||action==='替代'||action==='归档')return 'archive'
+    return 'link'
+  }
+  function updateSelectionUI(){
+    const boxes=[...items.querySelectorAll('input[type="checkbox"]')]
+    const checkedCount=boxes.filter(b=>b.checked).length
+    apply.textContent=checkedCount?'应用所选 '+checkedCount+' 条建议':'完成本批检查（不改动）'
+    if(selectAllBtn){
+      selectAllBtn.hidden=boxes.length===0
+      selectAllBtn.textContent=checkedCount>0&&checkedCount===boxes.length?'取消全选':'一键全选'
+    }
+  }
+  function canCoexist(chosen,candidate){
+    const archived=new Set()
+    for(const s of chosen){
+      if(['重复','替代','归档'].includes(s.action))archived.add(s.from)
+    }
+    const candArchive=['重复','替代','归档'].includes(candidate.action)
+    if(candArchive){
+      if(archived.has(candidate.from))return false
+      if(chosen.some(s=>s.to===candidate.from||(s.action==='归类'&&s.from===candidate.from)))return false
+    }
+    if(archived.has(candidate.to))return false
+    if(candidate.action==='归类'&&archived.has(candidate.from))return false
+    return true
+  }
+  if(selectAllBtn){
+    selectAllBtn.onclick=()=>{
+      const boxes=[...items.querySelectorAll('input[type="checkbox"]')]
+      if(!boxes.length)return
+      const allChecked=boxes.every(b=>b.checked)
+      if(allChecked){
+        boxes.forEach(b=>{b.checked=false})
+        updateSelectionUI()
+        return
+      }
+      const chosen=[]
+      let skipped=0
+      for(const box of boxes){
+        const cand=proposals[Number(box.value)]
+        if(cand&&canCoexist(chosen,cand)){
+          chosen.push(cand)
+          box.checked=true
+        }else{
+          box.checked=false
+          skipped++
+        }
+      }
+      updateSelectionUI()
+      if(skipped>0)notify('已智能勾选 '+chosen.length+' 条互不冲突的建议，跳过 '+skipped+' 条冲突项')
+    }
+  }
   function render(list,mode){
     proposals=list
     status.textContent=mode+' · '+list.length+' 条建议'
+    if(!list.length){
+      items.innerHTML='<div class="deep-empty">当前没有需要调整的建议，点下方按钮即可标记本批已检查。</div>'
+      updateSelectionUI()
+      return
+    }
     items.innerHTML=list.map((s,i)=>{
       const a=rows[s.from],b=rows[s.to]
       const effect={
-        '重复':'将左侧出处补入右侧，左侧标为已替代',
-        '替代':'右侧替代左侧，左侧标为已替代',
-        '归档':'左侧标为已替代，原话保留',
-        '归类':'将左侧移到「'+(b?.topic||'')+'」',
-      }[s.action]||'只添加关系，保留双方状态'
-      return '<article class="recall-item"><label><input type="checkbox" value="'+i+'"> <b>'+esc(s.action+' · '+a.title+(b?' → '+b.title:''))+'</b></label>'+
-        '<p>'+esc(s.reason)+'</p><small>'+esc(effect)+'</small>'+
-        [s.from,s.to].filter(Number.isInteger).map(j=>{
-          const c=p.cards[ids[j]]
-          return '<details><summary>核对 #'+(j+1)+' '+esc(c.title)+' · '+esc(rows[j].state)+'</summary><p>'+esc(c.summary)+'</p>'+
-            ((c.refs||[]).map(([k,r])=>'<p>'+esc(p.chats[k]?.[0])+' · '+(r+1)+'<br>'+esc(p.chats[k]?.[r+1])+'</p>').join('')||'暂无原话')+'</details>'
-        }).join('')+'</article>'
+        '重复':'合并出处 · 左侧标为已替代',
+        '替代':'右侧取代 · 左侧标为已替代',
+        '归档':'左侧标为已替代 · 保留原话',
+        '归类':'移入「'+(b?.topic||'')+'」板块',
+      }[s.action]||'新增画布连线 · 保留双方状态'
+      const refHtml=[s.from,s.to].filter(Number.isInteger).map(j=>{
+        const c=p.cards[ids[j]]
+        return '<div class="deep-ref-block"><b>#'+(j+1)+' '+esc(c.title)+'</b> <small>'+esc(rows[j].state)+'</small><p>'+esc(c.summary)+'</p>'+
+          ((c.refs||[]).map(([k,r])=>'<div class="deep-ref-quote">'+esc(p.chats[k]?.[0])+' · '+(r+1)+'：'+esc(p.chats[k]?.[r+1])+'</div>').join('')||'')+'</div>'
+      }).join('')
+      return '<article class="deep-card">'+
+        '<label class="deep-card-head">'+
+          '<input type="checkbox" value="'+i+'">'+
+          '<span class="deep-action-tag tone-'+actionTone(s.action)+'">'+esc(s.action)+'</span>'+
+          '<span class="deep-card-title">'+esc(a.title+(b?' → '+b.title:''))+'</span>'+
+        '</label>'+
+        '<div class="deep-card-reason">'+esc(s.reason)+'</div>'+
+        '<div class="deep-card-foot">'+
+          '<span class="deep-effect-pill">'+esc(effect)+'</span>'+
+          '<details class="deep-card-ref"><summary>核对原话</summary>'+refHtml+'</details>'+
+        '</div>'+
+      '</article>'
     }).join('')
+    items.querySelectorAll('input[type="checkbox"]').forEach(box=>{
+      box.onchange=updateSelectionUI
+    })
+    updateSelectionUI()
   }
   render(localReview(batch),'本地查重')
   if(send)send.onclick=async()=>{
@@ -5065,8 +5614,20 @@ function openDeepReview(canvas=false){
         body:JSON.stringify({cards:rows,apiConfig:getApiPayload()})})
       const data=await res.json()
       if(!res.ok||!data.ok)throw Error(data.error||'无有效建议')
-      if(items.isConnected&&p===project())render(data.suggestions,'AI 核对')
-    }catch(err){status.textContent=(/401/.test(err.message)?'密钥验证失败，请检查 AI 设置。':'AI 请求失败或建议无效。')+'保留现有结果，未更新检查进度。'}
+      if(items.isConnected&&p===project()){
+        const notes=[]
+        if(data.downgradedCount>0)notes.push(data.downgradedCount+' 条因目标未确认改为仅连线')
+        if(data.filteredCount>0)notes.push('已跳过 '+data.filteredCount+' 条不合规建议')
+        render(data.suggestions,'AI 核对'+(notes.length?'（'+notes.join('，')+'）':''))
+      }
+    }catch(err){
+      const msg=String(err?.message||'').trim()
+      const reason=/401|403/.test(msg)?'密钥验证失败，请检查 AI 设置。'
+        :/timeout|aborted|AbortError/i.test(msg)?'模型响应超时，请稍后重试。'
+        :msg?'AI 整理未完成：'+msg.slice(0,100)+'。'
+        :'AI 请求失败或建议无效。'
+      status.textContent=reason+'保留现有结果，未更新检查进度。'
+    }
     finally{send.disabled=apply.disabled=false}
   }
   apply.onclick=async()=>{
@@ -5074,7 +5635,34 @@ function openDeepReview(canvas=false){
     const selected=[...items.querySelectorAll('input:checked')].map(el=>proposals[Number(el.value)])
     try{
       const patch=applyReview(recheck?{...p,reviewed:{}}:p,names,batch,selected)
-      commit('深度整理 · 采纳 '+selected.length+' 条建议',()=>Object.assign(p,patch))
+      let movedCount=0,linkedCount=0,archivedCount=0
+      for(const s of selected){
+        if(s.action==='归类')movedCount++
+        else if(['重复','替代','归档'].includes(s.action))archivedCount++
+        else linkedCount++
+      }
+      const focusId=selected.length?ids[selected[0].from]:''
+      commit('深度整理 · 采纳 '+selected.length+' 条建议',()=>{
+        Object.assign(p,patch)
+        for(const s of selected){
+          if(s.action==='归类'){
+            const cid=ids[s.from]
+            for(const positions of Object.values(p.pos||{}))delete positions[cid]
+          }
+        }
+        if(canvas&&focusId&&p.cards[focusId]){
+          v={...v,id:focusId,topic:-1,detail:''}
+        }
+      })
+      if(!selected.length){
+        notify('已标记本批卡片为已检查（未勾选建议，画布内容未改动）')
+      }else{
+        const parts=[]
+        if(movedCount)parts.push('移入新板块 '+movedCount+' 张')
+        if(linkedCount)parts.push('新增 '+linkedCount+' 条连线')
+        if(archivedCount)parts.push('归档 '+archivedCount+' 张')
+        notify('一键整理完成：'+(parts.join(' · ')||'已应用')+'（已为你聚焦首张受影响卡片，可撤销）')
+      }
     }catch(err){status.textContent=err.message}
   }
 }

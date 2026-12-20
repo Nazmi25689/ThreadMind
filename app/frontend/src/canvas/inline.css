@@ -528,9 +528,9 @@
 #tm-shop button.fold-toggle::before {content: '';position: absolute; inset: -6px}
 #tm-shop button.fold-toggle:hover {border-color: var(--sage)}
 #tm-shop #composer, #tm-shop .tools, #tm-shop [data-a="trial"] { display:none !important; }
-#tm-review article { border-top:1px solid #80808040; padding:12px 0; }
+#tm-review article { border-top:1px solid var(--line); padding:12px 0; }
 #tm-review article select { display:block; margin-top:6px; }
-#tm-review article input.tm-include { width:auto; height:auto; accent-color:#476e62; }
+#tm-review article input.tm-include { width:auto; height:auto; accent-color:var(--sage); }
 #tm-review article p { overflow-wrap:anywhere; }
 #tm-shop button.topic > span:not(.topic-count) {
   min-width: 0;

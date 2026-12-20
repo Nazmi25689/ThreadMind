@@ -369,7 +369,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         project: { type: 'string', description: '项目名称或 ID' },
-        agent: { type: 'string', description: 'Agent 标识，如 codex、antigravity、claude-code' },
+        agent: { type: 'string', description: 'Agent 标识，如 codex、antigravity、workbuddy、claude-code' },
         status: { type: 'string', enum: ['active', 'handoff', 'synced', 'standby'], description: '当前状态颜色' },
         stage: { type: 'string', description: '可选：当前阶段或版本号，如 0.4.5' },
         workspacePath: { type: 'string', description: '当前本地项目目录路径' },
@@ -396,7 +396,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         project: { type: 'string', description: '项目名称或 ID' },
-        agent: { type: 'string', description: '提议来源 Agent，如 codex 或 antigravity' },
+        agent: { type: 'string', description: '提议来源 Agent，如 codex、antigravity 或 workbuddy' },
         topic: { type: 'string', description: '所属主题名（不存在时归入首个主题或未分类）' },
         type: { type: 'string', description: '类型：目标/决策/约束/问题/经验/进展/待办/想法' },
         title: { type: 'string', description: '简短标题' },
@@ -554,7 +554,7 @@ export function callTool(db, name, args = {}) {
     const nextAgent = {
       ...owner,
       id: key,
-      name: owner.name || (key === 'codex' ? 'Codex' : key === 'antigravity' ? 'Antigravity' : args.agent),
+      name: owner.name || (key === 'codex' ? 'Codex' : key === 'antigravity' ? 'Antigravity' : key === 'workbuddy' ? 'WorkBuddy' : args.agent),
       platform: owner.platform || key,
       status: args.status || prev.status || 'active',
       stage: args.stage || prev.stage || '',

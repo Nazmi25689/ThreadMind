@@ -61,11 +61,13 @@ function resolveConfig(apiConfig) {
 }
 
 function extractJson(text) {
-  const cleaned = String(text || '')
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/```\s*$/i, '')
-    .trim()
-  const match = cleaned.match(/\{[\s\S]*\}/)
+  const raw = String(text || '').trim()
+  if (!raw) {
+    throw new Error('模型返回内容为空，可能触发限流或输出被截断')
+  }
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  const candidate = fenced ? fenced[1].trim() : raw
+  const match = candidate.match(/\{[\s\S]*\}/)
   if (!match) {
     throw new Error('模型未返回有效 JSON 格式')
   }
@@ -139,8 +141,11 @@ export function createMiddleware(readCredential) {
       const cfg = resolveConfig(config)
 
       if (urlPath === '/api/ai/deep') {
-        const suggestions=await deepReview(body,cfg,callChat,extractJson)
-        return sendJson(res,200,{ok:true,suggestions})
+        let stats = { filteredCount: 0, downgradedCount: 0 }
+        const suggestions = await deepReview(body, cfg, callChat, extractJson, {
+          onStats: (s) => { stats = s },
+        })
+        return sendJson(res, 200, { ok: true, suggestions, ...stats })
       }
       if (urlPath === '/api/ai/rank') {
         const {task,candidates}=body

@@ -3,6 +3,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { spawn } = require('node:child_process')
 const readline = require('node:readline')
+const { expandPath, BUILTIN_IDS } = require('./custom-agents.cjs')
 
 const TOML_START = '# >>> ThreadMind MCP Start >>>'
 const TOML_END = '# <<< ThreadMind MCP End <<<'
@@ -51,21 +52,48 @@ function resolveCodexHome(homeDir, explicitCodexHome) {
   return path.join(homeDir || os.homedir(), '.codex')
 }
 
-function getTargets(homeDir = os.homedir(), codexHome) {
-  return {
+function getTargets(homeDir = os.homedir(), codexHome, customAgents = []) {
+  const targets = {
     antigravity: {
       id: 'antigravity',
       name: 'Antigravity',
       configPath: path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
       format: 'json',
+      custom: false,
     },
     codex: {
       id: 'codex',
       name: 'Codex',
       configPath: path.join(resolveCodexHome(homeDir, codexHome), 'config.toml'),
       format: 'toml',
+      custom: false,
+    },
+    workbuddy: {
+      id: 'workbuddy',
+      name: 'WorkBuddy',
+      configPath: path.join(homeDir, '.workbuddy', 'mcp.json'),
+      format: 'json',
+      custom: false,
     },
   }
+  if (Array.isArray(customAgents)) {
+    for (const a of customAgents) {
+      if (!a || !a.id || !a.name || !a.configPath) continue
+      const id = String(a.id).trim()
+      if (!id || BUILTIN_IDS.has(id.toLowerCase()) || targets[id]) continue
+      targets[id] = {
+        id,
+        name: String(a.name).trim(),
+        configPath: expandPath(a.configPath, homeDir),
+        rawConfigPath: String(a.configPath).trim(),
+        format: a.format === 'toml' ? 'toml' : 'json',
+        custom: true,
+        sessionsDir: typeof a.sessionsDir === 'string' ? a.sessionsDir.trim() : '',
+        sessionFormat: ['auto', 'codex', 'workbuddy'].includes(a.sessionFormat) ? a.sessionFormat : 'auto',
+      }
+    }
+  }
+  return targets
 }
 
 function ensureBackup(configPath) {
@@ -160,6 +188,11 @@ function inspectTarget(target, { dbPath, mcpScript }) {
     id: target.id,
     name: target.name,
     configPath: target.configPath,
+    rawConfigPath: target.rawConfigPath || target.configPath,
+    format: target.format,
+    custom: Boolean(target.custom),
+    sessionsDir: target.sessionsDir || '',
+    sessionFormat: target.sessionFormat || 'auto',
     dirExists,
     fileExists,
     installed: false,
@@ -197,20 +230,20 @@ function inspectTarget(target, { dbPath, mcpScript }) {
 }
 
 function getStatus(opts = {}) {
-  const targets = getTargets(opts.homeDir, opts.codexHome)
+  const targets = getTargets(opts.homeDir, opts.codexHome, opts.customAgents)
   return Object.values(targets).map((t) => inspectTarget(t, opts))
 }
 
-function resolveTargetIds(targetId) {
-  if (targetId === 'all') return ['antigravity', 'codex']
-  if (targetId === 'antigravity' || targetId === 'codex') return [targetId]
+function resolveTargetIds(targetId, targets) {
+  if (targetId === 'all') return Object.keys(targets)
+  if (Object.prototype.hasOwnProperty.call(targets, targetId)) return [targetId]
   throw Error(`不支持的目标：${targetId}`)
 }
 
 function installTarget(targetId, opts = {}) {
   try {
-    const ids = resolveTargetIds(targetId)
-    const targets = getTargets(opts.homeDir, opts.codexHome)
+    const targets = getTargets(opts.homeDir, opts.codexHome, opts.customAgents)
+    const ids = resolveTargetIds(targetId, targets)
     const nodePath = opts.nodePath || resolveNodePath()
     const mcpScript = opts.mcpScript
     const dbPath = opts.dbPath
@@ -269,8 +302,8 @@ function installTarget(targetId, opts = {}) {
 
 function uninstallTarget(targetId, opts = {}) {
   try {
-    const ids = resolveTargetIds(targetId)
-    const targets = getTargets(opts.homeDir, opts.codexHome)
+    const targets = getTargets(opts.homeDir, opts.codexHome, opts.customAgents)
+    const ids = resolveTargetIds(targetId, targets)
     const removed = []
     for (const id of ids) {
       const target = targets[id]

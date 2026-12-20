@@ -28,8 +28,7 @@ export function getBoundWorkspaces(project, provider) {
   const agents = project?.agents || {}
   for (const a of Object.values(agents)) {
     if (!a?.workspacePath) continue
-    if (provider === 'codex' && (a.platform === 'codex' || a.id === 'codex')) ws.add(String(a.workspacePath).trim())
-    if (provider === 'antigravity' && (a.platform === 'antigravity' || a.id === 'antigravity')) ws.add(String(a.workspacePath).trim())
+    if (a.platform === provider || a.id === provider) ws.add(String(a.workspacePath).trim())
   }
   if (provider === 'antigravity' && project?.agWorkspace) ws.add(String(project.agWorkspace).trim())
   const extra = project?.syncConfig?.extraWorkspaces
@@ -39,8 +38,10 @@ export function getBoundWorkspaces(project, provider) {
       if (cleaned) ws.add(cleaned)
     }
   }
-  const mapKey = provider === 'codex' ? 'codex' : 'antigravity'
-  const sessionIds = Object.keys(project?.[mapKey] || {})
+  const map = ['codex', 'antigravity', 'workbuddy'].includes(provider)
+    ? project?.[provider]
+    : project?.customSessions?.[provider]
+  const sessionIds = Object.keys(map || {})
   return { workspacePaths: [...ws].filter(Boolean), sessionIds }
 }
 
@@ -101,6 +102,14 @@ function findSessionOrigin(project, k) {
   for (const [id, info] of Object.entries(project.antigravity || {})) {
     if (info?.chat === k) return { provider: 'antigravity', sessionId: id }
   }
+  for (const [id, info] of Object.entries(project.workbuddy || {})) {
+    if (info?.chat === k) return { provider: 'workbuddy', sessionId: id }
+  }
+  for (const [cid, cmap] of Object.entries(project.customSessions || {})) {
+    for (const [id, info] of Object.entries(cmap || {})) {
+      if (info?.chat === k) return { provider: cid, sessionId: id }
+    }
+  }
   return { provider: 'import', sessionId: '' }
 }
 
@@ -147,6 +156,8 @@ export async function runIncrementalSync(
   {
     codexSessions = [],
     antigravitySessions = [],
+    workbuddySessions = [],
+    customSessions = {},
     organizeFn = null,
     aiEnabled = false,
     uuid = () => crypto.randomUUID(),
@@ -161,11 +172,17 @@ export async function runIncrementalSync(
   let newMessages = 0
   const ingestedChats = []
   const sessionEntries = [
-    ['codex', codexSessions],
-    ['antigravity', antigravitySessions],
+    ['codex', codexSessions, ''],
+    ['antigravity', antigravitySessions, ''],
+    ['workbuddy', workbuddySessions, ''],
+    ...Object.entries(customSessions || {}).map(([id, entry]) => [
+      id,
+      Array.isArray(entry) ? entry : entry?.sessions || [],
+      Array.isArray(entry) ? id : entry?.name || id,
+    ]),
   ]
 
-  for (const [provider, sessions] of sessionEntries) {
+  for (const [provider, sessions, displayName] of sessionEntries) {
     const plans = planIncrementalSessions(project, sessions, provider)
     if (!plans.length) continue
     newMessages += plans.reduce((s, p) => s + p.added, 0)
@@ -173,15 +190,22 @@ export async function runIncrementalSync(
       project,
       plans.map((p) => p.session),
       uuid,
-      provider
+      provider,
+      '',
+      displayName
     )
     for (const k of changed) if (!ingestedChats.includes(k)) ingestedChats.push(k)
   }
 
   // Gather ALL bound session chats that have pending unorganized messages (includes prior failures!)
   const candidateChatIndices = new Set(ingestedChats)
-  for (const mapKey of ['codex', 'antigravity']) {
+  for (const mapKey of ['codex', 'antigravity', 'workbuddy']) {
     for (const info of Object.values(project[mapKey] || {})) {
+      if (Number.isInteger(info?.chat)) candidateChatIndices.add(info.chat)
+    }
+  }
+  for (const cmap of Object.values(project.customSessions || {})) {
+    for (const info of Object.values(cmap || {})) {
       if (Number.isInteger(info?.chat)) candidateChatIndices.add(info.chat)
     }
   }

@@ -19,13 +19,17 @@ const opts = { homeDir: tmpHome, dbPath, mcpScript, nodePath }
 try {
   // 1. Initially not installed
   const before = installer.getStatus(opts)
-  assert.equal(before.length, 2)
+  assert.equal(before.length, 3)
   assert.ok(before.every((t) => !t.installed))
 
   // 2. Seed existing configs with unrelated entries
   const agPath = path.join(tmpHome, '.gemini', 'config', 'mcp_config.json')
   fs.mkdirSync(path.dirname(agPath), { recursive: true })
   fs.writeFileSync(agPath, JSON.stringify({ mcpServers: { other: { command: 'echo', args: ['hi'] } } }, null, 2))
+
+  const wbPath = path.join(tmpHome, '.workbuddy', 'mcp.json')
+  fs.mkdirSync(path.dirname(wbPath), { recursive: true })
+  fs.writeFileSync(wbPath, JSON.stringify({ mcpServers: { other_wb: { command: 'echo', args: ['wb'] } } }, null, 2))
 
   const codexPath = path.join(tmpHome, '.codex', 'config.toml')
   fs.mkdirSync(path.dirname(codexPath), { recursive: true })
@@ -49,10 +53,15 @@ try {
   assert.ok(installed.status.every((t) => t.installed && t.upToDate))
   assert.ok(fs.existsSync(agPath + '.threadmind.bak'))
   assert.ok(fs.existsSync(codexPath + '.threadmind.bak'))
+  assert.ok(fs.existsSync(wbPath + '.threadmind.bak'))
 
   const agObj = JSON.parse(fs.readFileSync(agPath, 'utf8'))
   assert.ok(agObj.mcpServers.other)
   assert.ok(agObj.mcpServers.threadmind)
+
+  const wbObj = JSON.parse(fs.readFileSync(wbPath, 'utf8'))
+  assert.ok(wbObj.mcpServers.other_wb)
+  assert.ok(wbObj.mcpServers.threadmind)
 
   const codexText1 = fs.readFileSync(codexPath, 'utf8')
   assert.match(codexText1, /\[mcp_servers\.node_repl\]/)
@@ -73,12 +82,17 @@ try {
   // 6. Uninstall preserves unrelated settings
   assert.equal(installer.uninstallTarget('antigravity', opts).ok, true)
   assert.equal(installer.uninstallTarget('codex', opts).ok, true)
+  assert.equal(installer.uninstallTarget('workbuddy', opts).ok, true)
   const after = installer.getStatus(opts)
   assert.ok(after.every((t) => !t.installed))
 
   const agAfter = JSON.parse(fs.readFileSync(agPath, 'utf8'))
   assert.ok(agAfter.mcpServers.other)
   assert.equal(agAfter.mcpServers.threadmind, undefined)
+
+  const wbAfter = JSON.parse(fs.readFileSync(wbPath, 'utf8'))
+  assert.ok(wbAfter.mcpServers.other_wb)
+  assert.equal(wbAfter.mcpServers.threadmind, undefined)
 
   const codexAfter = fs.readFileSync(codexPath, 'utf8')
   assert.match(codexAfter, /\[mcp_servers\.node_repl\]/)

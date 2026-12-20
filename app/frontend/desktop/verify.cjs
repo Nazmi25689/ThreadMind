@@ -50,16 +50,16 @@ module.exports=async function verify(wc,reopen,file) {
     click('closeSource')
     if(!$('.cluster-zone')||!$('.node[data-state]'))throw Error('Missing branch or state')
     const key=$('#color-key')
-    key.querySelector('summary').click()
-    const card=$('.node[data-state]')
-    const swatch=key.querySelector('[data-state="'+card.dataset.state+'"]')
-    if(!key.open||!swatch||getComputedStyle(swatch,'::before').backgroundColor!==getComputedStyle(card.querySelector('.tag')).backgroundColor)throw Error('Incorrect state legend')
-    if(key.querySelector('span').style.getPropertyValue('--branch')!==$('.cluster-zone').style.getPropertyValue('--branch'))throw Error('Incorrect topic legend')
+    const card=$('.node[data-state-group]')
+    const swatch=key.querySelector('[data-state-group="'+card.dataset.stateGroup+'"]')
+    if(key.querySelectorAll('[data-state-group]').length!==5)throw Error('Expected 5 idea state legend items')
+    if(!swatch||getComputedStyle(swatch,'::before').backgroundColor!==getComputedStyle(card.querySelector('.tag')).backgroundColor)throw Error('Incorrect state legend')
     const rect=key.getBoundingClientRect()
-    if(rect.top<0||rect.right>innerWidth||rect.bottom>$('.zoom').getBoundingClientRect().top)throw Error('Legend out of bounds')
-    key.open=false
+    if(rect.height<=0||rect.top<0||rect.right>innerWidth||rect.bottom>$('.zoom').getBoundingClientRect().top)throw Error('Legend out of bounds')
     click('canvasReview')
-    if(!$('#deep-apply'))throw Error('Canvas review missing')
+    if(!$('#deep-apply')||!$('#deep-select-all'))throw Error('Canvas review or select-all missing')
+    const deepDlg = $('#tm-dialog')
+    if(deepDlg.scrollWidth > deepDlg.clientWidth + 2)throw Error('Canvas review horizontal overflow')
     click('dismiss')
     click('undo')
   `)
@@ -191,6 +191,14 @@ module.exports=async function verify(wc,reopen,file) {
   `)
   assert.deepEqual(branchUi, { hasModal: true, hasTopicDrawer: true })
   console.log('Canvas sub-branch discovery modal & topic drawer OK')
+  const canvasSync = await run(`
+    const sync = $('.bar [data-a="runIncrementalSync"]')
+    if (!sync?.offsetWidth || sync.textContent !== '同步最近对话') return false
+    sync.click()
+    for (let i = 0; i < 100 && sync.disabled; i++) await new Promise(r => setTimeout(r, 25))
+    return !sync.disabled && !$('#tm-area').hidden && /同步最近对话|请先导入历史对话/.test($('#tm-toast').textContent)
+  `)
+  assert.equal(canvasSync, true)
   // Sync workspaces manager modal E2E regression
   const wsAdd = await run(`
     click('viewHub')
@@ -217,6 +225,184 @@ module.exports=async function verify(wc,reopen,file) {
   const projAfterDel = read().data.projects[read().v.p]
   assert.ok(!projAfterDel.syncConfig?.extraWorkspaces?.includes('D:/Demo/ExtraWorkspace'))
   console.log('Sync workspaces modal: add, persist & remove OK')
+  const menuLayout = await run(`
+    click('menu')
+    const dlg = $('#tm-dialog')
+    const modules = dlg.querySelectorAll('.menu-module').length
+    const overflowX = dlg.scrollWidth > dlg.clientWidth + 2
+    click('dismiss')
+    return { modules, overflowX }
+  `)
+  assert.equal(menuLayout.modules, 6)
+  assert.equal(menuLayout.overflowX, false)
+  console.log('Modular history & settings drawer: 6 modules, no horizontal overflow OK')
+  const railLayout = await run(`
+    const buttons = [...document.querySelectorAll('.rail-foot button, .rail-quick-history button')]
+    const anyOverflow = buttons.some(el => el.scrollWidth > el.clientWidth + 2)
+    const undoRect = document.querySelector('.rail-quick-history [data-a="undo"]').getBoundingClientRect()
+    return { count: buttons.length, anyOverflow, undoTop: undoRect.top, halfH: window.innerHeight / 2 }
+  `)
+  assert.equal(railLayout.count, 4)
+  assert.equal(railLayout.anyOverflow, false)
+  assert.ok(railLayout.undoTop < railLayout.halfH)
+  console.log('Sidebar undo/redo top placement & uncrowded footer OK')
+  const themeSync = await run(`
+    const parseRgb = (str) => {
+      const m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/)
+      if (m) return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) }
+      const s = str.match(/color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?/)
+      if (s) return { r: Number(s[1]) * 255, g: Number(s[2]) * 255, b: Number(s[3]) * 255, a: s[4] === undefined ? 1 : Number(s[4]) }
+      return null
+    }
+    const luma = (el, prop = 'backgroundColor') => {
+      const val = getComputedStyle(el)[prop]
+      const c = parseRgb(val)
+      if (prop === 'backgroundColor' && (!c || c.a === 0)) {
+        const bgImg = getComputedStyle(el).backgroundImage || ''
+        const stops = [...bgImg.matchAll(/(?:rgba?\\([^)]+\\)|color\\(srgb\\s+[^)]+\\))/g)].map(x => parseRgb(x[0])).filter(Boolean)
+        if (stops.length) {
+          return stops.reduce((sum, s) => sum + (s.r + s.g + s.b) / 3, 0) / stops.length
+        }
+      }
+      if (!c) return -1
+      return (c.r + c.g + c.b) / 3
+    }
+    const checkDark = (label, sel, checkText = true) => {
+      const el = $(sel)
+      if (!el) throw Error('Theme test missing selector: ' + sel)
+      const bg = luma(el)
+      if (!(bg >= 0 && bg < 95)) throw Error(label + ' background not dark (' + bg.toFixed(1) + '): ' + getComputedStyle(el).backgroundColor)
+      if (checkText) {
+        const fg = luma(el, 'color')
+        if (!(fg > 160)) throw Error(label + ' text not light (' + fg.toFixed(1) + '): ' + getComputedStyle(el).color)
+      }
+    }
+    click('menu')
+    const sel = $('#tm-theme')
+    sel.value = 'dark'
+    sel.dispatchEvent(new Event('change', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 260))
+    click('dismiss')
+    // Left rail
+    checkDark('rail', '#tm-rail')
+    checkDark('rail brand', '#tm-rail button.brand')
+    checkDark('rail quick btn', '.rail-quick-btn')
+    checkDark('rail foot btn', '.rail-foot button')
+    // Collaboration overview
+    click('viewHub')
+    checkDark('hub hero', '.hub-hero')
+    checkDark('hub agent card', '.agent-card')
+    if ($('.sync-capsule')) checkDark('sync capsule', '.sync-capsule')
+    checkDark('stat pill', '.stat-pill')
+    // Agent detail
+    const firstAgent = $('.agent-card')
+    if (!firstAgent) throw Error('No agent card to inspect theme')
+    firstAgent.click()
+    checkDark('agent head', '.module-head-card')
+    checkDark('agent sub-tabs', '.sub-tabs', false)
+    checkDark('agent module card', '.module-card')
+    checkDark('agent input', '.module-card input')
+    // MCP warehouse
+    click('mcpGuide')
+    for (let i = 0; i < 40 && !$('.mcp-target-card'); i++) await new Promise(r => setTimeout(r, 25))
+    checkDark('mcp head', '.module-head-card')
+    checkDark('mcp target card', '.mcp-target-card')
+    checkDark('mcp tool item', '.tool-list li')
+    // History & settings drawer
+    click('menu')
+    checkDark('drawer dialog', '#tm-dialog')
+    checkDark('drawer module', '.menu-module')
+    checkDark('drawer tile', '.menu-quick-tile')
+    const drawerSep = getComputedStyle($('#tm-dialog')).backgroundColor !== getComputedStyle($('.menu-module')).backgroundColor
+    if (!drawerSep) throw Error('Drawer backdrop should differ from .menu-module (var(--base) fix)')
+    click('dismiss')
+    // Canvas
+    click('viewCanvas')
+    checkDark('canvas root', '#tm-shop')
+    checkDark('canvas bar', '.bar.paper')
+    checkDark('color key', '#color-key')
+    // Switch back to light and verify restoration
+    click('menu')
+    const sel2 = $('#tm-theme')
+    sel2.value = 'light'
+    sel2.dispatchEvent(new Event('change', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 260))
+    const lightRail = luma($('#tm-rail'))
+    if (!(lightRail > 220)) throw Error('Rail did not restore light background: ' + lightRail.toFixed(1))
+    click('dismiss')
+    return { drawerSep, lightRail }
+  `)
+  assert.equal(themeSync.drawerSep, true)
+  console.log('Dark/light theme sync across rail, hub, agent, MCP, drawer and canvas OK')
+  // Delete project modal, index safety, undo/redo and persistence
+  const delTest = await run(`
+    click('project')
+    click('createProject')
+    $('#new-project').value = '待删除验证项目'
+    click('saveProject')
+    click('project')
+    const dlg = $('#tm-dialog')
+    const overflowX = dlg.scrollWidth > dlg.clientWidth + 2
+    const rows = [...dlg.querySelectorAll('.project-row')]
+    const delBtns = dlg.querySelectorAll('.project-del-btn')
+    if (delBtns.length !== rows.length) throw Error('Missing delete buttons in project list')
+    const targetIdx = rows.length - 1
+    $('[data-a="askDeleteProject:' + targetIdx + '"]').click()
+    if (!$('#tm-dialog').textContent.includes('待删除验证项目')) throw Error('Delete confirm modal missing target name')
+    $('[data-a="confirmDeleteProject:' + targetIdx + '"]').click()
+    return { overflowX, targetIdx }
+  `)
+  assert.equal(delTest.overflowX, false)
+  assert.ok(!read().data.projects.some(x => x.name === '待删除验证项目'))
+  const activeAfterDel = read().data.projects[read().v.p]
+  assert.ok(activeAfterDel)
+  assert.ok(!(activeAfterDel.history || []).some(h => String(h.label).startsWith('删除项目：')))
+  await run("click('undo')")
+  assert.ok(read().data.projects.some(x => x.name === '待删除验证项目'))
+  await run("click('redo')")
+  assert.ok(!read().data.projects.some(x => x.name === '待删除验证项目'))
+  // Delete non-active project keeps current project active
+  const nonActiveDel = await run(`
+    click('project')
+    click('createProject')
+    $('#new-project').value = '保留当前项目测试'
+    click('saveProject')
+    const addedIdx = document.querySelectorAll('.project-row').length
+    click('project')
+    const total = document.querySelectorAll('.project-row').length
+    $('[data-a="choose:0"]').click()
+    click('project')
+    $('[data-a="askDeleteProject:' + (total - 1) + '"]').click()
+    $('[data-a="confirmDeleteProject:' + (total - 1) + '"]').click()
+    return { total }
+  `)
+  assert.equal(read().v.p, 0)
+  assert.ok(!read().data.projects.some(x => x.name === '保留当前项目测试'))
+  console.log('Delete project modal, index safety, undo/redo and persistence OK')
+  // Custom Agent modal, presets, dynamic MCP install & delete
+  const customUi = await run(`
+    click('mcpGuide')
+    for (let i = 0; i < 40 && !document.querySelector('[data-a="openAddCustomAgent"]'); i++) await new Promise(r => setTimeout(r, 25))
+    click('openAddCustomAgent')
+    for (let i = 0; i < 40 && !document.querySelector('[data-preset="claude-code"]'); i++) await new Promise(r => setTimeout(r, 25))
+    document.querySelector('[data-preset="claude-code"]').click()
+    const filledName = $('#ca-name').value
+    const dlg = $('#tm-dialog')
+    const overflowX = dlg.scrollWidth > dlg.clientWidth + 2
+    $('#ca-save').click()
+    for (let i = 0; i < 40 && !document.querySelector('[data-a="mcpInstall:claude-code"]'); i++) await new Promise(r => setTimeout(r, 25))
+    const hasBadge = !!document.querySelector('.custom-agent-badge')
+    click('mcpInstall:claude-code')
+    for (let i = 0; i < 40 && !document.querySelector('[data-a="mcpInstall:claude-code"]')?.textContent.includes('已永久接通'); i++) await new Promise(r => setTimeout(r, 25))
+    const installedOk = document.querySelector('[data-a="mcpInstall:claude-code"]')?.textContent.includes('已永久接通')
+    click('deleteCustomAgent:claude-code')
+    click('confirmDeleteCustomAgent:claude-code')
+    for (let i = 0; i < 40 && document.querySelector('[data-a="mcpInstall:claude-code"]'); i++) await new Promise(r => setTimeout(r, 25))
+    const removedOk = !document.querySelector('[data-a="mcpInstall:claude-code"]')
+    return { filledName, overflowX, hasBadge, installedOk, removedOk }
+  `)
+  assert.deepEqual(customUi, { filledName: 'Claude Code', overflowX: false, hasBadge: true, installedOk: true, removedOk: true })
+  console.log('Custom Agent modal, presets, dynamic MCP install & delete OK')
   db.close()
   console.log('Desktop SQLite reopen, source identity, undo/redo, trace and local API status OK')
 }

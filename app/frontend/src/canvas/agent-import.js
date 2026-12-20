@@ -11,20 +11,47 @@ export function blankProject(name, id) {
   return { id, name, topics: ['反重力会话'], chats: [], meta: {}, cards: {}, edges: [], history: [], limits: [], pos: {}, agents: {}, organized: {} }
 }
 
-function providerLabel(provider) {
-  return provider === 'codex' ? 'Codex' : 'Antigravity'
+const BUILTIN_PROVIDERS = new Set(['antigravity', 'codex', 'workbuddy'])
+
+function providerLabel(provider, displayName = '') {
+  if (displayName) return displayName
+  return provider === 'codex' ? 'Codex' : provider === 'workbuddy' ? 'WorkBuddy' : provider === 'antigravity' ? 'Antigravity' : String(provider || 'Agent')
 }
 
-function extract(session, provider = 'antigravity') {
-  const tag = providerLabel(provider)
+function providerTopicLabel(provider, displayName = '') {
+  if (provider === 'codex') return 'Codex 会话'
+  if (provider === 'workbuddy') return 'WorkBuddy 会话'
+  if (provider === 'antigravity') return '反重力会话'
+  return `${displayName || provider || '自定义'} 会话`
+}
+
+function getSessionMap(p, provider) {
+  if (!p) return null
+  if (BUILTIN_PROVIDERS.has(provider)) return p[provider]
+  return p.customSessions?.[provider]
+}
+
+function setSessionMap(p, provider, sessionId, chatIndex) {
+  if (BUILTIN_PROVIDERS.has(provider)) {
+    p[provider] ??= {}
+    p[provider][sessionId] = { chat: chatIndex }
+  } else {
+    p.customSessions ??= {}
+    p.customSessions[provider] ??= {}
+    p.customSessions[provider][sessionId] = { chat: chatIndex }
+  }
+}
+
+function extract(session, provider = 'antigravity', displayName = '') {
+  const tag = providerLabel(provider, displayName)
   const lines = session.messages.map((m) => m.role + '：' + m.content)
   const meta = session.messages.map((m) => tag + ' · ' + m.at + ' · 步骤 ' + m.step)
   return { lines, meta }
 }
 
-export function inspectSession(p, session, provider = 'antigravity') {
-  const { lines, meta } = extract(session, provider)
-  const map = provider === 'codex' ? p?.codex : p?.antigravity
+export function inspectSession(p, session, provider = 'antigravity', displayName = '') {
+  const { lines, meta } = extract(session, provider, displayName)
+  const map = getSessionMap(p, provider)
   const previous = map?.[session.id]
   if (!previous) return { kind: '新增', added: lines.length }
   const k = previous.chat
@@ -36,21 +63,19 @@ export function inspectSession(p, session, provider = 'antigravity') {
 }
 
 // Never mutate previously committed arrays. Undo and SQLite snapshots share their identity.
-export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider = 'antigravity', workspacePath = '') {
+export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider = 'antigravity', workspacePath = '', displayName = '') {
   const changes = []
-  const label = provider === 'codex' ? 'Codex 会话' : '反重力会话'
-  const mapKey = provider === 'codex' ? 'codex' : 'antigravity'
+  const label = providerTopicLabel(provider, displayName)
   for (const session of sessions) {
-    const plan = inspectSession(p, session, provider)
+    const plan = inspectSession(p, session, provider, displayName)
     if (!plan.added) continue
-    const { lines, meta } = extract(session, provider)
+    const { lines, meta } = extract(session, provider, displayName)
     const k = plan.chat ?? p.chats.length
     const title = session.title
     p.chats[k] = [title, ...lines]
     p.meta = { ...p.meta }
     p.meta[k] = meta
-    p[mapKey] ??= {}
-    p[mapKey][session.id] = { chat: k }
+    setSessionMap(p, provider, session.id, k)
     if (plan.chat === undefined) {
       if (!Array.isArray(p.topics) || !p.topics.length) p.topics = ['未分类']
       let c = p.topics.indexOf(label)
@@ -72,13 +97,14 @@ export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider =
 
   p.agents ??= {}
   const prev = p.agents[provider] || {}
+  const totalCount = Object.keys(getSessionMap(p, provider) || {}).length
   p.agents[provider] = {
     id: provider,
-    name: prev.name || providerLabel(provider),
+    name: prev.name || providerLabel(provider, displayName),
     platform: provider,
     status: prev.status || 'active',
     workspacePath: workspacePath || prev.workspacePath || p.agWorkspace || '',
-    currentTask: prev.currentTask || `已同步 ${Object.keys(p[mapKey] || {}).length} 个${providerLabel(provider)}会话`,
+    currentTask: prev.currentTask || `已同步 ${totalCount} 个${providerLabel(provider, displayName)}会话`,
     completed: prev.completed || [],
     nextSteps: prev.nextSteps || [],
     updatedAt: new Date().toISOString(),
@@ -92,6 +118,7 @@ export function ensureProjectAgents(p) {
   const out = {}
   const agCount = Object.keys(p.antigravity || {}).length
   const cxCount = Object.keys(p.codex || {}).length
+  const wbCount = Object.keys(p.workbuddy || {}).length
   if (agCount > 0 || p.agWorkspace) {
     out.antigravity = {
       id: 'antigravity',
@@ -116,6 +143,35 @@ export function ensureProjectAgents(p) {
       completed: [],
       nextSteps: [],
       updatedAt: '',
+    }
+  }
+  if (wbCount > 0) {
+    out.workbuddy = {
+      id: 'workbuddy',
+      name: 'WorkBuddy',
+      platform: 'workbuddy',
+      status: 'standby',
+      workspacePath: '',
+      currentTask: `已导入 ${wbCount} 个会话`,
+      completed: [],
+      nextSteps: [],
+      updatedAt: '',
+    }
+  }
+  for (const [cid, cmap] of Object.entries(p.customSessions || {})) {
+    const cnt = Object.keys(cmap || {}).length
+    if (cnt > 0 && !out[cid]) {
+      out[cid] = {
+        id: cid,
+        name: cid,
+        platform: cid,
+        status: 'standby',
+        workspacePath: '',
+        currentTask: `已导入 ${cnt} 个会话`,
+        completed: [],
+        nextSteps: [],
+        updatedAt: '',
+      }
     }
   }
   return out

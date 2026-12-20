@@ -39,9 +39,9 @@ const shortPath = (p) => {
 }
 
 const getMappedChatCount = (project, agent) => {
-  const mapKey = agent.platform === 'codex' ? 'codex' : agent.platform === 'antigravity' ? 'antigravity' : ''
-  if (!mapKey || !project[mapKey]) return 0
-  return Object.keys(project[mapKey]).length
+  const p = agent.platform || agent.id
+  if (['codex', 'antigravity', 'workbuddy'].includes(p)) return Object.keys(project[p] || {}).length
+  return Object.keys(project.customSessions?.[p] || {}).length
 }
 
 export function renderRail({ railAgentsEl, project, view }) {
@@ -65,7 +65,7 @@ export function renderRail({ railAgentsEl, project, view }) {
     .join('')
 }
 
-export function renderOverviewScreen({ project, desktop, syncingIncremental = false, reviewCount = 0 }) {
+export function renderOverviewScreen({ project, desktop, syncingIncremental = false, reviewCount = 0, customAgents = [] }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
   const buckets = classifyCards(project.cards || {})
@@ -76,6 +76,8 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
   const boundDirs = new Set([
     ...getBoundWorkspaces(project, 'codex').workspacePaths,
     ...getBoundWorkspaces(project, 'antigravity').workspacePaths,
+    ...getBoundWorkspaces(project, 'workbuddy').workspacePaths,
+    ...(customAgents || []).flatMap((a) => getBoundWorkspaces(project, a.id).workspacePaths),
   ]).size
 
   const cardsHtml = agents.length
@@ -151,7 +153,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
               </div>
               <div class="sync-capsule-actions">
                 <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
-                <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '同步中…' : '立即增量同步'}</button>
+                <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '正在同步对话…' : '同步最近对话'}</button>
                 <button type="button" class="outline" data-a="manageSyncWorkspaces">监控目录 (${boundDirs})</button>
                 ${pendingCount ? `<button type="button" class="outline" data-a="inbox">核对待确认 (${pendingCount})</button>` : ''}
               </div>
@@ -166,7 +168,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
   `
 }
 
-export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop, projectRuleStatus }) {
+export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop, projectRuleStatus, customAgents = [] }) {
   const agents = ensureProjectAgents(project)
   const a = agents[agentId]
   if (!a) {
@@ -174,8 +176,16 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
   }
 
   const dot = dotOf(a.status)
-  const mapKey = a.platform === 'codex' ? 'codex' : a.platform === 'antigravity' ? 'antigravity' : ''
-  const mappedChats = mapKey && project[mapKey] ? Object.values(project[mapKey]).map((x) => x.chat) : []
+  const plat = a.platform || agentId
+  const sessionMap = ['codex', 'antigravity', 'workbuddy'].includes(plat)
+    ? project[plat]
+    : project.customSessions?.[plat]
+  const mappedChats = sessionMap ? Object.values(sessionMap).map((x) => x.chat) : []
+  const canImport = Boolean(
+    desktop &&
+      (['codex', 'antigravity', 'workbuddy'].includes(plat) ||
+        (customAgents || []).some((ca) => ca.id === plat && ca.sessionsDir))
+  )
   const relCards = Object.entries(project.cards || {}).filter(
     ([, c]) => c.origin === agentId || c.origin === a.platform
   )
@@ -264,7 +274,7 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
       <section class="module-card">
         <div class="module-card-head">
           <h3>同步的对话记录（${mappedChats.length}）</h3>
-          ${desktop && (a.platform === 'codex' || a.platform === 'antigravity') ? `<button type="button" class="outline" data-a="agents:${esc(a.platform)}">＋ 导入历史对话</button>` : ''}
+          ${canImport ? `<button type="button" class="outline" data-a="agents:${esc(plat)}">＋ 导入历史对话</button>` : ''}
         </div>
         ${
           mappedChats.length
@@ -364,6 +374,7 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
     : [
         { id: 'antigravity', name: 'Antigravity', configPath: '~/.gemini/config/mcp_config.json', installed: false, upToDate: false },
         { id: 'codex', name: 'Codex', configPath: '~/.codex/config.toml', installed: false, upToDate: false },
+        { id: 'workbuddy', name: 'WorkBuddy', configPath: '~/.workbuddy/mcp.json', installed: false, upToDate: false },
       ]
 
   const targetsHtml = targets
@@ -380,7 +391,7 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
       return `<article class="mcp-target-card st-${dot}">
         <div class="mcp-target-top">
           <div>
-            <div class="mcp-target-name">${esc(t.name)}</div>
+            <div class="mcp-target-name">${esc(t.name)}${t.custom ? ' <span class="custom-agent-badge">自定义</span>' : ''}</div>
             <div class="mcp-target-path" title="${esc(t.configPath)}">${esc(t.configPath)}</div>
           </div>
           <span class="agent-badge badge-${dot}"><i class="hub-dot dot-${dot}"></i>${badge}</span>
@@ -393,12 +404,13 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
               : t.backupPath
                 ? '点击即可自动更新，已保留原配置备份（.threadmind.bak）。'
                 : '点击后自动备份原配置并写入仓库门牌号，不改动其他设置。'
-        }</p>
+        }${t.custom && t.sessionsDir ? '<br><span class="custom-agent-note">已配置聊天记录文件夹，支持导入历史对话与增量同步。</span>' : ''}</p>
         ${
           desktop
             ? `<div class="card-actions">
                 <button type="button" class="${t.installed && t.upToDate ? 'outline' : 'solid'}" data-a="mcpInstall:${esc(t.id)}">${btnLabel}</button>
                 ${t.installed ? `<button type="button" class="outline danger-btn" data-a="mcpUninstall:${esc(t.id)}">移除接入</button>` : ''}
+                ${t.custom ? `<button type="button" class="outline" data-a="editCustomAgent:${esc(t.id)}">编辑</button><button type="button" class="outline danger-btn" data-a="deleteCustomAgent:${esc(t.id)}">删除</button>` : ''}
               </div>`
             : ''
         }
@@ -432,7 +444,7 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
           <p class="module-sub">所有项目共用这一个本地仓库。首次接入或更新脚本后需刷新/重启一次对应 Agent；接通后 MCP 写入会触发桌面端实时刷新画布，本机对话自动增量采集默认关闭、可按项目开启。</p>
         </div>
         <div class="module-actions">
-          ${desktop ? '<button type="button" class="solid" data-a="mcpInstall:all">一键全部接入</button><button type="button" class="outline" data-a="mcpTest">测试 MCP 进程</button>' : ''}
+          ${desktop ? '<button type="button" class="solid" data-a="openAddCustomAgent">＋ 添加其他 Agent</button><button type="button" class="outline" data-a="mcpInstall:all">一键全部接入</button><button type="button" class="outline" data-a="mcpTest">测试 MCP 进程</button>' : ''}
           <button type="button" class="outline" data-a="copyMcpJson">复制 MCP 配置</button>
           <button type="button" class="outline" data-a="copyMcpPrompt">复制接手口令</button>
         </div>

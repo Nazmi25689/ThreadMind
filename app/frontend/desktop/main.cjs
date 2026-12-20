@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const { Readable } = require('node:stream')
@@ -67,6 +67,11 @@ async function start(){
   const codexHome=testing?path.join(app.getPath('userData'),'.codex'):mcpInstaller.resolveCodexHome(app.getPath('home'))
   const codexAdapter=require('./codex.cjs')
   const codexRoot=codexHome
+  const wbAdapter=require('./workbuddy.cjs')
+  const wbRoot=path.join(app.getPath(testing?'userData':'home'),'.workbuddy')
+  const customAgentsMod=require('./custom-agents.cjs')
+  const genericJsonl=require('./generic-jsonl.cjs')
+  const customAgentsFile=path.join(app.getPath('userData'),'custom-agents.json')
   ipcMain.handle('tm:codex',async(e,location,ids)=>{
     if(!trusted(e)) throw Error('非法来源')
     try {
@@ -75,11 +80,19 @@ async function start(){
       return {error:error.message.startsWith('未找到当前')?error.message:'读取失败，请稍后刷新。请确认 Codex 已在本机保存会话。'}
     }
   })
+  ipcMain.handle('tm:workbuddy',async(e,location,ids)=>{
+    if(!trusted(e)) throw Error('非法来源')
+    try {
+      return {items:location===undefined?wbAdapter.catalog(wbRoot):await wbAdapter.readSelected(wbRoot,location,ids)}
+    } catch(error) {
+      return {error:error.message.startsWith('未找到当前')?error.message:'读取失败，请稍后刷新。请确认 WorkBuddy 已在本机保存会话。'}
+    }
+  })
   ipcMain.handle('tm:scanBound',async(e,payload={})=>{
     if(!trusted(e)) throw Error('非法来源')
     const provider=payload?.provider||'all'
     const limit=Math.max(1,Math.min(50,Number(payload?.limit)||20))
-    const out={ok:true,codex:[],antigravity:[]}
+    const out={ok:true,codex:[],antigravity:[],workbuddy:[],custom:{}}
     try {
       if(provider==='all'||provider==='codex'){
         const res=await codexAdapter.readBound(codexRoot,{
@@ -99,9 +112,31 @@ async function start(){
         out.antigravity=(res.items||[]).filter(x=>!x.error)
         out.agErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
       }
+      if(provider==='all'||provider==='workbuddy'){
+        const res=await wbAdapter.readBound(wbRoot,{
+          workspacePaths:payload?.wbWorkspaces||payload?.workspacePaths||[],
+          sessionIds:payload?.wbSessionIds||[],
+          limit,
+        })
+        out.workbuddy=(res.items||[]).filter(x=>!x.error)
+        out.wbErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
+      }
+      const homeDir=app.getPath(testing?'userData':'home')
+      for(const a of customAgentsMod.loadCustomAgents(customAgentsFile)){
+        if(!a.sessionsDir) continue
+        if(provider!=='all'&&provider!==a.id) continue
+        const rootDir=customAgentsMod.expandPath(a.sessionsDir,homeDir)
+        const res=await genericJsonl.readBound(rootDir,{
+          workspacePaths:payload?.customWorkspaces?.[a.id]||payload?.workspacePaths||[],
+          sessionIds:payload?.customSessionIds?.[a.id]||[],
+          limit,
+          format:a.sessionFormat,
+        })
+        out.custom[a.id]=(res.items||[]).filter(x=>!x.error)
+      }
       return out
     } catch(err){
-      return {ok:false,error:err.message||'增量扫描失败',codex:[],antigravity:[]}
+      return {ok:false,error:err.message||'增量扫描失败',codex:[],antigravity:[],workbuddy:[],custom:{}}
     }
   })
   ipcMain.handle('tm:openPath',async(e,dirPath)=>{
@@ -119,6 +154,16 @@ async function start(){
     if(result.canceled || !result.filePaths?.[0]) return {canceled:true,path:''}
     return {canceled:false,path:result.filePaths[0].replace(/\\/g,'/').replace(/\/+$/,'')}
   })
+  ipcMain.handle('tm:pickConfigFile',async e=>{
+    if(!trusted(e)) throw Error('非法来源')
+    const result=await dialog.showOpenDialog(win,{
+      title:'选择工具的配置文件（JSON 或 TOML）',
+      properties:['openFile'],
+      filters:[{name:'配置文件 (JSON / TOML)',extensions:['json','toml']},{name:'所有文件',extensions:['*']}],
+    })
+    if(result.canceled || !result.filePaths?.[0]) return {canceled:true,path:''}
+    return {canceled:false,path:result.filePaths[0].replace(/\\/g,'/')}
+  })
   const stableMcpScript=mcpInstaller.syncStableMcpScript(path.join(__dirname,'../server/mcp-server.mjs'),app.getPath('userData'))
   const mcpOpts={
     homeDir:app.getPath(testing?'userData':'home'),
@@ -127,6 +172,7 @@ async function start(){
     mcpScript:stableMcpScript,
     nodePath:mcpInstaller.resolveNodePath()
   }
+  const getMcpOpts=()=>({...mcpOpts,customAgents:customAgentsMod.loadCustomAgents(customAgentsFile)})
   ipcMain.handle('tm:info',e=>{
     if(!trusted(e)) throw Error('非法来源')
     return {
@@ -137,11 +183,39 @@ async function start(){
   })
   ipcMain.handle('tm:mcp',async(e,action,target)=>{
     if(!trusted(e)) throw Error('非法来源')
-    if(action==='status') return {ok:true,status:mcpInstaller.getStatus(mcpOpts)}
-    if(action==='install') return mcpInstaller.installTarget(target||'all',mcpOpts)
-    if(action==='uninstall') return mcpInstaller.uninstallTarget(target||'all',mcpOpts)
-    if(action==='test') return mcpInstaller.testMcpServer(mcpOpts)
+    const opts=getMcpOpts()
+    if(action==='status') return {ok:true,status:mcpInstaller.getStatus(opts)}
+    if(action==='install') return mcpInstaller.installTarget(target||'all',opts)
+    if(action==='uninstall') return mcpInstaller.uninstallTarget(target||'all',opts)
+    if(action==='test') return mcpInstaller.testMcpServer(opts)
     return {ok:false,error:'不支持的 MCP 操作'}
+  })
+  ipcMain.handle('tm:customAgents',async(e,action,payload)=>{
+    if(!trusted(e)) throw Error('非法来源')
+    if(action==='list'||action==='presets'){
+      const agents=customAgentsMod.loadCustomAgents(customAgentsFile)
+      return {ok:true,agents,presets:customAgentsMod.AGENT_PRESETS,status:mcpInstaller.getStatus({...mcpOpts,customAgents:agents})}
+    }
+    if(action==='save'){
+      const res=customAgentsMod.saveCustomAgent(customAgentsFile,payload,{homeDir:mcpOpts.homeDir})
+      return {...res,status:mcpInstaller.getStatus(getMcpOpts())}
+    }
+    if(action==='delete'){
+      const res=customAgentsMod.deleteCustomAgent(customAgentsFile,payload?.id||payload)
+      return {...res,status:mcpInstaller.getStatus(getMcpOpts())}
+    }
+    return {ok:false,error:'不支持的自定义 Agent 操作'}
+  })
+  ipcMain.handle('tm:customSessions',async(e,agentId,location,ids)=>{
+    if(!trusted(e)) throw Error('非法来源')
+    const agent=customAgentsMod.loadCustomAgents(customAgentsFile).find(a=>a.id===agentId)
+    if(!agent||!agent.sessionsDir) return {error:'该工具尚未配置聊天记录文件夹。'}
+    try {
+      const rootDir=customAgentsMod.expandPath(agent.sessionsDir,mcpOpts.homeDir)
+      return {items:location===undefined?genericJsonl.catalog(rootDir,agent.sessionFormat):await genericJsonl.readSelected(rootDir,location,ids,agent.sessionFormat)}
+    } catch(error) {
+      return {error:error.message||'读取失败，请检查聊天记录文件夹路径是否正确。'}
+    }
   })
   ipcMain.handle('tm:projectRule',(e,action,payload={})=>{
     if(!trusted(e)) throw Error('非法来源')
@@ -193,6 +267,10 @@ async function start(){
     return {changed:Boolean(fp && fp!==lastFp)}
   })
   let failed = false
+  ipcMain.on('tm:theme',(e,theme)=>{
+    if (!trusted(e)) return
+    if (['light','dark','system'].includes(theme)) nativeTheme.themeSource = theme
+  })
   ipcMain.on('tm:read',e=>{
     try {
       if (!trusted(e)) throw Error()

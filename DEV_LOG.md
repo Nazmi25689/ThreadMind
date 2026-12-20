@@ -112,3 +112,47 @@
   - `npm run verify:desktop`（含 `build:web` + Electron 真机自测）全部通过，验证了外部 MCP 写入 → `fs.watch` 推送 → 画布自动刷新保留 120% 缩放视角，以及子分支弹窗与板块抽屉正常渲染，且临时目录自动清理。
 - **心得**：
   多 Agent 本地协作要同时做好两道防线：一道是**写入时的事务级指纹防覆盖**（不能靠人肉避免并发），一道是**读取时的主动监听 + 完整视角保留**（让自动同步真正“无感而不丢现场”）。对于自动采集范围，默认关闭、精确/子目录隔离、可视化显示已绑目录和匹配段数，才能让用户放心长期开启。
+
+## 2026-12-20 · 「一键整理 · 用 AI 整理本批卡片」整批报错（未确认目标降级与报错透出）
+
+- **问题现象**：
+  在「盐城比赛」画布点击「一键整理 → 用 AI 整理本批卡片」时，界面提示「AI 请求失败或建议无效。保留现有结果，未更新检查进度。」（未更新游标，未损坏数据）。
+- **根因**：
+  1. `盐城比赛` 当前批次 16 张卡片全部处于 `confirmed: false`（`未标记` / `待核对` / `待确认`）。`server/deep.mjs` 直接用严格版 `validateProposals()` 校验模型原始输出，模型只要返回哪怕 1 条 `重复` 或 `替代` 建议，就会因 `!b.confirmed` 整批抛错。
+  2. `maxTokens` 仅 `2400`，16 张卡时存在 JSON 输出截断风险，且没有受控重试；`extractJson()` 在空响应或附带说明文字时容易解析失败。
+  3. 前端 `board.js` 吞掉了具体 `err.message`，只显示笼统的「AI 请求失败或建议无效」。
+- **解决方法**：
+  1. 保留 `validateProposals()` 的严格语义用于 `applyReview()` 兜底；在 `server/deep.mjs` 新增 `sanitizeModelProposals()` 逐条清洗模型原始输出：不合规/锁定卡改写/同主题归类安全过滤（计入 `filteredCount`），`重复`/`替代` 目标未确认或已锁定时安全降级为仅连线的 `补充`（计入 `downgradedCount`），并注明原因。
+  2. `deepReview()` 提升 `maxTokens` 至 `4096`，在提示词中明确禁止未确认卡片作为 `重复`/`替代` 目标，并在 JSON 解析失败时执行 1 次精简受控重试。
+  3. 优化 `server/ai-middleware.mjs` 的 `extractJson()`（空返回明确报错、优先提取 fenced JSON 代码块）并透出 `filteredCount` / `downgradedCount`。
+  4. 优化 `src/canvas/board.js` 状态栏提示：成功时显示自动降级/过滤条数，失败时区分 401/403 密钥错误、超时与具体原因。
+- **验证结果**：
+  - `npm run typecheck` 通过。
+  - `node scripts/verify-tiers.mjs` 新增全未确认批次 + 重试 + 过滤/降级回归断言全部通过。
+  - `npm run verify:desktop`（含 `build:web` + Electron 真机自测）全部通过。
+- **心得**：
+  针对 AI 建议输出，应该把**严格红线校验放在“最终入库应用层”**，而在**“模型原始响应层”**做逐条清洗、安全降级与受控重试；既绝不放过越权操作，也不因为模型 1 条小偏差就把整批好结果全盘丢掉。同时前端报错一定要给出真实可定位的原因。
+
+
+## 2026-12-20 · 暖灰深色主题切换不同步（全模块 `light-dark()` 令牌化与瞬时切换）
+
+- **问题现象**：
+  在「历史记录与设置」中切换到「暖灰深色」后，记忆画布区域正常变暗，但左侧导航栏仍然停留在浅米白背景；排查其他模块后发现协作总览、Agent 详情、MCP 仓库以及历史设置抽屉的部分颜色均存在不同步或对比度不足的问题。
+- **根因**：
+  1. `src/canvas/hub.css` 中新增的模块化界面（左侧栏、协作总览、Agent 详情、MCP 仓库、窄屏媒体查询）大量写死了浅色 hex/rgba（如 `#fffdf9`、`#ffffff`、`#272c29`、`#e3dfd2`、`#3d6d5c` 等），未跟随 `canvas.css` 的 `light-dark(...)` 变量体系。
+  2. 历史记录与设置抽屉（`#tm-shade.drawer #tm-dialog`）引用了未定义的 `var(--bg)`，导致抽屉底色退回 `var(--paper)`、失去与模块卡片的层级分隔；`.menu-quick-tile.is-pending .menu-kpi`（`#9c5609`）和 `.menu-pill.is-safe`（`#1e6b4f`）写死深字，在深色模式下对比度偏低。
+  3. `src/canvas/inline.css` 中 `#tm-review article` 写死了 `#80808040` 与 `#476e62`。
+  4. `board.js` 之前只给 `#tm-shop` 设置 `colorScheme`，未同步 `document.documentElement.style.colorScheme` 与 Electron 的 `nativeTheme.themeSource`，导致滚动条与系统窗口外观不同步。
+  5. 带 `transition: background 0.15s` 的按钮（如 `.rail-quick-btn`）在动态切换 `color-scheme` 时会产生过渡滞后，且在隐藏窗口自测时过渡帧停在 `t = 0` 的浅色值。
+- **解决方法**：
+  1. 在 `src/canvas/hub.css` 顶部建立 `#tm-shop` 自适应语义令牌（全部使用 `light-dark(...)` 或引用 `var(--...)`），完整替换左侧栏、协作总览、Agent 详情、MCP 仓库、状态徽章/卡片渐变及窄屏规则中的全部硬编码浅色；保留画布 5 类想法状态标签、区域柔和底色和深度整理动作标签的高对比度配色不变。
+  2. 将抽屉底色修正为 `var(--base)`，同步修复 `.is-pending` 与 `.is-safe` 的深色对比度；将 `inline.css` 的 `#tm-review article` 改为 `var(--line)` 与 `var(--sage)`。
+  3. 在 `desktop/main.cjs` 与 `desktop/preload.cjs` 增加 `tm:theme` IPC 同步 `nativeTheme.themeSource`；在 `src/canvas/board.js` 同步 `document.documentElement.style.colorScheme`、`root.dataset.theme` 与 `desktop.setTheme`。
+  4. 新增 `.tm-theme-sync` 瞬时刷新机制，在主题切换瞬间临时关闭 CSS transition 并强制重排，消除按钮变色滞后。
+  5. 在 `desktop/verify.cjs` 新增全模块深浅主题同步回归测试（覆盖左侧栏、协作总览、Agent 详情、MCP 仓库、设置抽屉及底色分层、记忆画布，以及切回浅色后的恢复校验，并兼容渐变背景与 `color(srgb ...)` 格式）。
+- **验证结果**：
+  - `npm run typecheck` 通过。
+  - `src/canvas/hub.css` 正则复查无残留硬编码浅色（仅保留令牌块、`light-dark(...)` 与高对比度标签色）。
+  - `npm run verify:desktop`（含 `build:web` + Electron 真机自测）全部通过，输出 `Dark/light theme sync across rail, hub, agent, MCP, drawer and canvas OK`。
+- **心得**：
+  只要主题采用 CSS `light-dark()` + `color-scheme` 驱动，新增业务模块必须从第一天起全部引用语义变量，绝不能直接抄浅色色值；同时在主题切换瞬间临时禁用 transition，既能让用户觉得切换干脆利落，也能避免测试或慢帧设备读到过渡中间态。
