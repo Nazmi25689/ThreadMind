@@ -3,7 +3,11 @@ const { DatabaseSync } = require('node:sqlite')
 module.exports=async function verify(wc,reopen,file) {
   const run=code=>wc.executeJavaScript(`(async()=>{
     const $=s=>document.querySelector(s)
-    const click=a=>$('[data-a="'+a+'"]').click()
+    const click=a=>{
+      const button=$('button[data-a="'+a+'"]')
+      if(!button)throw Error('Missing action '+a)
+      button.click()
+    }
     for(let i=0;!$('#tm-area') && i<100;i++) await new Promise(r=>setTimeout(r,40))
     if(!$('#tm-area')) throw Error(document.body.innerText.slice(0,150))
     ${code}
@@ -31,18 +35,38 @@ module.exports=async function verify(wc,reopen,file) {
     click('setAgentStatus:antigravity:active')
     click('undo')
     click('viewCanvas')
+    if($('.hub-node').offsetLeft >= $('[data-a="topic:1"]').offsetLeft)throw Error('Default root must be left of topics')
+    click('treeDirection')
+    if($('.hub-node').offsetTop >= $('[data-a="topic:1"]').offsetTop)throw Error('Vertical layout')
+    click('treeDirection')
     if([...document.querySelectorAll('#tm-lines .edge-path:not(.is-trunk-edge),#tm-labels .rel')].some(el=>getComputedStyle(el).display!=='none'))throw Error('Idle canvas shows secondary links')
     const link=$('#tm-lines .edge-path:not(.is-trunk-edge):not(.is-topic-edge)')
     if(link){
-      const id=link.dataset.b
+      const id=[link.dataset.b,link.dataset.a].find(k=>$('[data-a="card:'+k+'"]'))
       click('card:'+id)
-      if(![...document.querySelectorAll('#tm-lines .is-edge-active')].some(el=>getComputedStyle(el).display!=='none'&&(el.dataset.a===id||el.dataset.b===id)))throw Error('Missing selection links')
+      if(![...document.querySelectorAll('#tm-lines .is-edge-active:not(.is-trunk-edge)')].some(el=>getComputedStyle(el).display!=='none'&&(el.dataset.a===id||el.dataset.b===id)))throw Error('Missing selection links')
       click('closeSource')
     }
     click('project'); click('createProject')
     $('#new-project').value='桌面回读验证'; click('saveProject')
     click('viewCanvas')
     if($('[data-a=materials]'))throw Error('Leaked materials')
+    click('new')
+    $('#tm-title').value='分支逐层展开'
+    $('#tm-branch').value='记忆画布 / 层级布局'
+    click('review')
+    click('closeSource')
+    const branches=[...document.querySelectorAll('.tree-branch')]
+    if(branches.length!==2 || branches[0].offsetLeft>=branches[1].offsetLeft)throw Error('Missing nested branches')
+    const fold=$('[data-a^="treeFold:"]').dataset.a
+    click(fold)
+    if($('.node[data-state]'))throw Error('Collapsed branch still shows descendants')
+    click(fold)
+    if(!$('.node[data-state]'))throw Error('Cannot reopen nested branch')
+    $('.tree-branch').click()
+    if($('.hub-node') || !$('.tree-path').textContent.includes('记忆画布'))throw Error('Subtree focus')
+    click('treeOverview')
+    click('undo')
     click('import'); $('#tm-text').value='用户：参赛案例 使用离线模式'+ '。'.repeat(12000)
     click('addChat'); click('acceptChat')
     click('card:material_index')
@@ -403,6 +427,46 @@ module.exports=async function verify(wc,reopen,file) {
   `)
   assert.deepEqual(customUi, { filledName: 'Claude Code', overflowX: false, hasBadge: true, installedOk: true, removedOk: true })
   console.log('Custom Agent modal, presets, dynamic MCP install & delete OK')
+  await run(`
+    click('viewCanvas');click('project');click('createProject')
+    $('#new-project').value='盐城比赛 · 画布示例'
+    $('#new-topics').value=['产品定位','产品开发','比赛准备'].join('\\n')
+    click('saveProject');click('viewCanvas')
+    const addIdea=(topic,branch,title)=>{
+      click('new')
+      $('#tm-title').value=title
+      $('#tm-topic').value=String(topic)
+      $('#tm-branch').value=branch
+      click('review');click('closeSource')
+    }
+    for(let i=0;i<9;i++)addIdea(0,'','定位想法 '+i)
+    for(const title of ['答辩','路演','计划书'])addIdea(2,'',title)
+    addIdea(1,'Agent 接入','读取历史对话')
+    addIdea(1,'自动同步','工作区匹配')
+    addIdea(1,'记忆画布 / 交互设计','双击聚焦板块')
+    for(const title of ['想法归属不清','分支逐层展开','新想法自动归类'])addIdea(1,'记忆画布 / 层级布局',title)
+    for(const el of [...document.querySelectorAll('.tree-branch')]){
+      if(['Agent 接入','自动同步','交互设计'].includes(el.textContent))
+        click(el.dataset.a.replace('treeFocus','treeFold'))
+    }
+    if(document.querySelectorAll('.node[data-state]').length!==3)throw Error('Unexpected leaf count')
+    $('#tm-stage').style.transition='none'
+    $('#tm-toast').textContent=''
+    const bounds=$('#tm-area').getBoundingClientRect()
+    for(const el of document.querySelectorAll('#tm-nodes .node,#tm-nodes .fold-toggle')){
+      const r=el.getBoundingClientRect()
+      if(r.left<bounds.left||r.right>bounds.right||r.top<bounds.top||r.bottom>bounds.bottom)
+        throw Error('Outside tree viewport: '+el.textContent)
+    }
+  `)
+  await run(`
+    click('fold:0')
+    click('treePage:t0')
+    if(!$('#tm-nodes').textContent.includes('定位想法 8'))throw Error('Missing second page')
+    click('treePage:t0')
+    if(!$('#tm-nodes').textContent.includes('定位想法 0'))throw Error('Missing first page')
+  `)
+  console.log('Five-level tree, fold, paging, focus, orientation and viewport OK')
   db.close()
   console.log('Desktop SQLite reopen, source identity, undo/redo, trace and local API status OK')
 }

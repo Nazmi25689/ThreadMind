@@ -1,3 +1,4 @@
+import { buildTree, arrangeTree } from './tree-layout.js'
 import {materials,ensureMaterialCard} from './materials.js'
 import {reviewBatch,localReview,applyReview} from './review-cards.js'
 import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
@@ -82,10 +83,8 @@ $('#tm-mag').innerHTML = ico('search')
 for (const name of ['home', 'tidy'])
   $('[data-a=' + name + ']').innerHTML = ico(name)
 
-const originalTopics = ['拍照记账', '隐私保护', '账单同步'],
-  originalIcons = ['camera', 'lock', 'cloud']
-let topics = originalTopics,
-  icons = originalIcons
+const originalTopics = ['拍照记账', '隐私保护', '账单同步']
+let topics = originalTopics
 const idea = (c, type, title, summary, refs = []) => ({
   c,
   type,
@@ -189,6 +188,9 @@ const initial = (p = 0, screen) => ({
   agentId: '',
   agentTab: 'overview',
   folded: [],
+  opened: [],
+  treePages: {},
+  treeFocus: '',
   detail: '',
   picked: [],
   multi: false,
@@ -218,13 +220,12 @@ let data = seed(),
   dialog = '',
   timer = 0,
   layout = [],
-  zoneBoxes = [],
+  tree,
   hoverId = '',
   stageTx = 0,
   stageTy = 0,
   stageScale = 1,
   W,
-  H,
   mobile,
   unit,
   base,
@@ -454,6 +455,7 @@ function focus(id, idx = 0) {
   hoverId = ''
   go({
     ...v,
+    ...(v.search ? {x:0,y:0,treeFocus:''} : {}),
     id,
     idx,
     topic: -1,
@@ -873,8 +875,9 @@ const at = (id) => layout.find((n) => n.id === id)
 function isTopic(id,names) {
   return /^t(0|[1-9]\d*)$/.test(id) && Number(id.slice(1))<names.length
 }
-const posKey = () => (mobile ? 'm/global' : 'd/global')
-const branchColors=['#34936e','#397fc0','#b36b21','#8557b5','#bb506f','#298996']
+const horizontalTree = () => data.treeDirection !== 'down'
+const posKey = () => (mobile ? 'm/' : 'd/') + (horizontalTree() ? 'right' : 'down')
+const branchColors=['#c28832','#34936e','#397fc0','#8557b5','#bb506f','#298996']
 const branchColor=i=>branchColors[i%branchColors.length]
 const stateColorGroup=state=>{
   if(state==='已确认'||state==='执行中'||state==='已完成')return 'done'
@@ -902,7 +905,6 @@ let lastNativeTheme = ''
 function draw() {
   W = root.clientWidth || 736
   topics = project().topics || (v.p === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
-  icons = v.p === 0 ? ['leaf', 'chat', 'home'] : originalIcons
 
   const scheme = data.theme === 'system' ? 'light dark' : data.theme
   const themeChanged = root.dataset.theme !== data.theme
@@ -972,7 +974,6 @@ function draw() {
   nodes.replaceChildren()
   zones.replaceChildren()
   layout = []
-  zoneBoxes = []
   shown = []
   pop()
   drawColorKey(topics)
@@ -991,7 +992,7 @@ function draw() {
   const edges = project().edges.filter(
     ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
   )
-  const add = (id, x, y, w, sz, isLead = false) => {
+  const add = (id, x, y, w, sz) => {
     if (id === 'hub') {
       const el = document.createElement('button')
       el.type = 'button'
@@ -1000,18 +1001,7 @@ function draw() {
       el.className = 'node hub-node'
       el.style.width = w + 'px'
       el.style.fontSize = sz + 'px'
-      el.innerHTML =
-        '<div class="hub-badge">' +
-        ico('leaf') +
-        '<span>核心主题</span></div>' +
-        '<strong class="hub-title">' +
-        esc(project().name) +
-        '</strong>' +
-        '<span class="hub-meta">' +
-        topics.length +
-        ' 条分支 · ' +
-        Object.keys(cards()).length +
-        ' 条线索</span>'
+      el.innerHTML = '<strong class="hub-title">' + esc(project().name) + '</strong>'
       nodes.append(el)
       const h = el.offsetHeight || Math.ceil(sz * 4.4 + 28)
       const n = { id, el, x, y, w, h }
@@ -1028,29 +1018,26 @@ function draw() {
       'node c' +
       (topics.length===3 ? c : 1) +
       (!item ? ' topic' : '') +
-      (isLead ? ' is-lead' : '') +
       (v.id === id ? ' active' : '')
     el.style.width = w + 'px'
     el.style.fontSize = sz + 'px'
     if (item) {
+      el.title = item.title
       const refCount = item.refs?.length || 0
       const state=item.locked?'已锁定':normalizeCardState(item.state)||'未标记'
       el.dataset.state=state
       el.dataset.stateGroup=stateColorGroup(state)
-      const branchPill = item.branch ? '<span class="branch-pill">' + esc(item.branch) + '</span>' : ''
       el.innerHTML =
         '<div class="card-top"><span class="tag">' +
         esc(item.type)+' · '+esc(state) +
         '</span>' +
-        branchPill +
         (item.materialIndex?'<span class="card-meta">'+materials(project()).length+' 组</span>':refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
         '</div><strong>' +
         esc(item.title) +
         '</strong>'
     } else {
-      el.title=topics[c]
+      el.title=topics[c]+' · 双击聚焦板块'
       el.innerHTML =
-        ico(icons[c] || 'leaf') +
         '<span>' +
         esc(topics[c]) +
         '</span><span class="topic-count">' +
@@ -1065,243 +1052,143 @@ function draw() {
     layout.push(n)
     return n
   }
-  const rel = (a, b, t, kind = 'edge', colorIdx = -1) => {
-    if (at(a) && at(b) && !shown.some((e) => e[0] === a && e[1] === b))
-      shown.push([a, b, t, kind, colorIdx])
-  }
-  const tie = (i, id) =>
-    rel(
-      't' + i,
-      id,
-      {
-        规则: '要求',
-        痛点: '表现为',
-        决定: '已选定',
-        方案: '落实为',
-        候选: '曾考虑',
-        反馈: '源自',
-        需求: '关注',
-      }[cards()[id].type] || '包含',
-      'topic',
-      i,
-    )
-  const sortBranchRest = (wingIdx, rest) => {
-    const score = (id) => {
-      let s = 0
-      for (const [a, b] of edges) {
-        const other = a === id ? b : b === id ? a : ''
-        if (!other || !cards()[other]) continue
-        const oc = cards()[other].c
-        if (wingIdx === 1) {
-          const w = other !== groups[oc]?.[0] ? 3 : 2
-          if (oc === 0) s -= w
-          else if (oc === 2) s += w
-        } else {
-          if (oc === 1) s += 2
-        }
-      }
-      return s
-    }
-    return rest.slice().sort((a, b) => score(a) - score(b))
-  }
-
-  const sz = base * (mobile ? 0.96 : 0.98)
+  tree = buildTree(topics, groups, cards(), edges)
+  const horizontal = horizontalTree()
   const viewport = area.clientHeight || 560
-
-  if (mobile) {
-    const hub = add('hub', 0, 54, Math.min(W - 64, 210), base * 1.02)
-    let cursorY = hub.y + hub.h / 2 + 28
-    const tw = Math.min(W - 44, base * 11.4)
-    const cw = Math.min(W - 48, 320)
-    for (let i = 0; i < groups.length; i++) {
-      const list = groups[i]
-      const t = add('t' + i, 0, cursorY + 22, tw, base * 1.04)
-      rel('hub', 't' + i, '', 'trunk', i)
-      cursorY = t.y + t.h / 2 + 22
-      list.forEach((id, idx) => {
-        const n = add(id, 0, 0, cw, sz, idx === 0)
-        n.y = cursorY + n.h / 2
-        cursorY = n.y + n.h / 2 + 18
-        if (idx === 0) tie(i, id)
-        else if (!edges.some(([a, b]) => a === id || b === id)) {
-          rel(list[0], id, '同主题', 'twig', i)
-        }
-      })
-      cursorY += 20
-    }
-    const off = project().pos[posKey()] || {}
-    for (const n of layout) {
-      const d = off[n.id] || [0, 0]
-      n.x += d[0]
-      n.y += d[1]
-    }
-    const minX = Math.min(...layout.map((n) => n.x - n.w / 2))
-    const maxX = Math.max(...layout.map((n) => n.x + n.w / 2))
-    const fitScale = Math.min(1, (W - 24) / Math.max(1, maxX - minX))
-    stageScale = fitScale * scale
-    stageTx = W / 2 + v.x
-    stageTy = 20 + v.y
-    H = Math.max(viewport, cursorY * stageScale + 40)
-  } else {
-    const hub = add('hub', 0, -78, 192, base * 1.02)
-
-    if (groups.length!==3) {
-      // Reserve a row for each topic and its cards, even when collapsed.
-      // Two balanced columns keep the central project visible.
-      const sides=[[],[]], heights=[0,0]
-      groups.forEach((ids,i)=>{
-        const side=heights[0]<=heights[1]?0:1
-        const dir=side===0?-1:1
-        const bubble=add('t'+i,dir*260,0,184,base)
-        rel('hub',bubble.id,'','trunk',i)
-        const members=ids.map((id,n)=>{
-          const card=add(id,dir*(506+226*(n%2)),0,198,sz,n===0)
-          tie(i,id)
-          return card
-        })
-        let height=0
-        for (let n=0;n<members.length;n+=2) {
-          const pair=members.slice(n,n+2)
-          const h=Math.max(...pair.map(card=>card.h))
-          for(const card of pair) card.y=height+h/2
-          height+=h+22
-        }
-        const span=Math.max(bubble.h,height-22)
-        sides[side].push({bubble,members,span})
-        heights[side]+=span+54
-      })
-      sides.forEach((blocks,side)=>{
-        let y=hub.y-(heights[side]-54)/2
-        for(const {bubble,members,span} of blocks) {
-          bubble.y=y+span/2
-          for(const member of members) member.y+=y
-          y+=span+54
-        }
-      })
+  let focused = tree.all.get(v.treeFocus)
+  const reveal = new Set()
+  const revealPath = id => {
+    for (let n = tree.all.get(id); n; n = n.parent) reveal.add(n.id)
+  }
+  revealPath(v.id)
+  if (v.search && v.query.trim()) matches().forEach(m => revealPath(m.id))
+  const impact = v.detail === 'impact'
+  if (impact) impactRows().forEach(r => revealPath(r.key))
+  const folded = new Set((v.folded || []).map(k => typeof k === 'number' ? 't'+k : k))
+  const opened = new Set(v.opened || [])
+  const visible = new Map()
+  if (impact || v.search || (v.id && !reveal.has(focused?.id))) focused = null
+  const populated = tree.root.children.filter(n => n.count)
+  const defaultTopic = populated[Math.floor(populated.length/2)]
+  const path = []
+  for (let n = tree.all.get(v.id)?.parent || focused || tree.all.get('t'+v.topic); n; n = n.parent) path.unshift(n)
+  const nav = $('#tm-nav')
+  nav.insertAdjacentHTML('beforeend',
+    btn('treeDirection', horizontal ? '左右布局 ⇄' : '上下布局 ⇅', 'paper', 'title="切换上下或左右布局"') +
+    (focused ? btn('treeOverview','全部板块','paper') : '') +
+    (path.length ? '<span class="tree-path">'+path.map(n=>esc(n.title || project().name)).join('　/　')+'</span>' : ''))
+  const sz = base * (mobile ? .95 : 1)
+  function mount(item) {
+    const {id,kind,topic,title} = item
+    let n
+    if (kind === 'branch' || kind === 'page') {
+      const el = document.createElement('button')
+      el.type = 'button'
+      el.className = 'node tree-branch'
+      el.dataset.a = kind === 'page' ? 'treePage:' + item.parent.id : 'treeFocus:' + id
+      el.textContent = title
+      el.title = kind === 'page' ? '切换到下一组，最后一组后返回开头' : '聚焦分支 · ' + title
+      const w = Math.round(clamp(title.length+4,8,15)*sz)
+      el.style.width = w+'px'
+      el.style.fontSize = sz+'px'
+      nodes.append(el)
+      n = {id,el,w,h:el.offsetHeight || 44}
+      layout.push(n)
     } else {
-      for (const i of [0, 2]) {
-        const dir = i === 0 ? -1 : 1
-        const list = groups[i]
-        add('t' + i, dir * 245, -172, 144, base * 1.0)
-        rel('hub', 't' + i, '', 'trunk', i)
-        if (!list.length) continue
-        const leadId = list[0]
-        const lead = add(leadId, dir * 255, -56, 176, sz, true)
-        tie(i, leadId)
-
-        const rest = sortBranchRest(i, list.slice(1))
-        if (rest.length === 1) {
-          add(rest[0], dir * 510, -56, 172, sz * 0.94, false)
-          if (!edges.some(([a, b]) => a === rest[0] || b === rest[0])) {
-            rel(leadId, rest[0], '同主题', 'twig', i)
-          }
-        } else if (rest.length === 2) {
-          add(rest[0], dir * 510, -130, 172, sz * 0.94, false)
-          add(rest[1], dir * 510, 25, 172, sz * 0.94, false)
-          for (const id of rest) {
-            if (!edges.some(([a, b]) => a === id || b === id)) {
-              rel(leadId, id, '同主题', 'twig', i)
-            }
-          }
-        } else if (rest.length >= 3) {
-          const yStart = -185
-          const yEnd = Math.max(78, yStart + (rest.length - 1) * 130)
-          rest.forEach((id, idx) => {
-            const tNorm = (idx / (rest.length - 1)) * 2 - 1
-            const x = dir * (530 - Math.abs(tNorm) * 32)
-            const y = yStart + (yEnd - yStart) * (idx / (rest.length - 1))
-            add(id, x, y, 172, sz * 0.94, false)
-            if (!edges.some(([a, b]) => a === id || b === id)) {
-              rel(leadId, id, '同主题', 'twig', i)
-            }
-          })
-        }
-      }
-
-      const list1 = groups[1]
-      add('t1', 0, 34, 144, base * 1.0)
-      rel('hub', 't1', '', 'trunk', 1)
-      if (list1.length) {
-        const lead1Id = list1[0]
-        add(lead1Id, 0, 146, 176, sz, true)
-        tie(1, lead1Id)
-        const rest1 = sortBranchRest(1, list1.slice(1))
-        const subGapX = 246
-        rest1.forEach((id, idx) => {
-          const x = (idx - (rest1.length - 1) / 2) * subGapX
-          const arcDip = rest1.length >= 3 && idx > 0 && idx < rest1.length - 1 ? 22 : 0
-          const y = 254 + arcDip
-          add(id, x, y, 172, sz * 0.94, false)
-          if (!edges.some(([a, b]) => a === id || b === id)) {
-            rel(lead1Id, id, '同主题', 'twig', 1)
-          }
-        })
-      }
-
+      const w = kind === 'root' ? clamp(project().name.length*1.55+2,12,19) : kind === 'topic' ? clamp(title.length+6,11,17) : 14
+      n = add(id,0,0,Math.round(w*sz),sz*(kind === 'root' ? 1.28 : 1))
     }
-    const off = project().pos[posKey()] || {}
-    for (const n of layout) {
-      const d = off[n.id] || [0, 0]
-      n.x += d[0]
-      n.y += d[1]
+    n.item = item
+    n.children = []
+    visible.set(id,n)
+    if (topic >= 0) n.el.style.setProperty('--branch', branchColor(topic))
+    const forced = reveal.has(id) || item === focused
+    // Leave the central topic open on busy boards, with explicit choices taking priority.
+    const dense = !focused && kind === 'topic' && tree.root.count > 6 &&
+      item.count > 2 && (item !== defaultTopic || [...opened].some(k => /^t[0-9]+$/.test(k)))
+
+    const closed = !forced && (folded.has(id) || (dense && !opened.has(id)))
+    if (item.children.length && kind !== 'root' && !v.detail && !v.search) {
+      const control = document.createElement('button')
+      control.type = 'button'
+      control.className = 'fold-toggle'
+      control.dataset.a = kind === 'topic' ? 'fold:'+topic : 'treeFold:'+id
+      control.setAttribute('aria-expanded',String(!closed))
+      control.title = (closed ? '展开' : '收起') + title + '（' + item.count + ' 条）'
+      control.setAttribute('aria-label',control.title)
+      control.textContent = closed ? '+' : '−'
+      nodes.append(control)
+      n.control = control
     }
-
-    const minX = Math.min(...layout.map((n) => n.x - n.w / 2))
-    const maxX = Math.max(...layout.map((n) => n.x + n.w / 2))
-    const minY = Math.min(...layout.map((n) => n.y - n.h / 2))
-    const maxY = Math.max(...layout.map((n) => n.y + n.h / 2))
-    const fitScale = Math.min(
-      1,
-      (W - 48) / Math.max(1, maxX - minX),
-      (viewport - 48) / Math.max(1, maxY - minY),
-    )
-    stageScale = fitScale * scale
-    const worldMidX = (minX + maxX) / 2
-    const worldMidY = (minY + maxY) / 2
-    stageTx = W / 2 - worldMidX * stageScale + v.x
-    stageTy = viewport / 2 - worldMidY * stageScale + v.y
-
-    // Move the drawer, never the camera, when a card is selected.
-    const target = at(v.id)
-    if(target && !source.hidden){
-      const screenX = stageTx + target.x * stageScale
-      source.classList.toggle('dock-left',screenX>W/2)
+    let children = item.children
+    // Keep large sibling lists legible. Search, multi-select and impact review need the full set.
+    if (!closed && kind !== 'root' && children.length > 7 && !v.search && !v.detail && !v.multi && !v.box) {
+      const size = 5
+      const pages = Math.ceil(children.length/size)
+      const selected = children.findIndex(c => reveal.has(c.id))
+      const page = selected < 0 ? (v.treePages?.[id] || 0) % pages : Math.floor(selected/size)
+      n.nextPage = (page+1)%pages
+      const start = page*size
+      children = children.slice(start,start+size)
+      children.push({kind:'page',topic,id:id+'//more',parent:item,children:[],
+        title:`${start+1}–${start+children.length} / ${item.children.length}　→`})
     }
-    zoneBoxes.push({
-      x: hub.x - 210,
-      y: hub.y - 210,
-      w: 420,
-      h: 420,
-    })
-    H = viewport
+    // Center the main nested branch without reordering cards or changing topic indexes.
+    if (kind !== 'root' && children.length >= 3 && children.every(c => c.kind === 'branch')) {
+      children = [...children]
+      const largest = children.reduce((a,b) => a.count >= b.count ? a : b)
+      children.splice(children.indexOf(largest),1)
+      children.splice(Math.floor(item.children.length/2),0,largest)
+    }
+    if (!closed) for (const child of children) {
+      shown.push([id,child.id,'','trunk',child.topic])
+      n.children.push(mount(child))
+    }
+    return n
   }
-
-  // Reserve the complete radial footprint. Folding affects visibility only.
-  const hidden = new Set(v.detail==='impact'?[]:v.folded||[])
-  if(v.id&&cards()[v.id])hidden.delete(cards()[v.id].c)
-  for(const i of hidden){
-    for(const id of groups[i].slice(1))at(id)?.el.remove()
+  const viewRoot = focused || tree.root
+  const head = mount(viewRoot)
+  arrangeTree(head,horizontal,base*(horizontal ? 2.6 : 1.8),base*(horizontal ? 3.4 : 5.1),horizontal ? viewport : 0)
+  const offsets = project().pos[posKey()] || {}
+  for (const n of layout) {
+    const [dx,dy] = offsets[n.id] || [0,0]
+    n.x += dx
+    n.y += dy
   }
-  layout=layout.filter(n=>n.el.parentNode===nodes)
-  shown=shown.filter(([a,b])=>at(a)&&at(b))
-  for(const [i,group] of groups.entries()){
-    if(group.length<=1||v.detail)continue
-    const topic=at('t'+i)
-    const control=document.createElement('button')
-    control.className='fold-toggle'
-    control.dataset.a='fold:'+i
-    control.setAttribute('aria-expanded',String(!hidden.has(i)))
-    control.setAttribute('aria-label',(hidden.has(i)?'展开':'收起')+topics[i])
-    control.textContent=hidden.has(i)?'+':'−'
-    control.title=control.getAttribute('aria-label')
-    nodes.append(control)
-    topic.control=control
+  const minX = Math.min(...layout.map(n=>n.x-n.w/2))
+  const maxX = Math.max(...layout.map(n=>n.x+n.w/2+(n.control?34:0)))
+  const minY = Math.min(...layout.map(n=>n.y-n.h/2))
+  const maxY = Math.max(...layout.map(n=>n.y+n.h/2))
+  const fit = Math.min(1,(W-52)/(maxX-minX),(viewport-132)/(maxY-minY))
+  stageScale = Math.max(.12,fit)*scale
+  stageTx = W/2 - (minX+maxX)/2*stageScale + v.x
+  stageTy = viewport/2 - (minY+maxY)/2*stageScale + v.y
+  const target = visible.get(v.id) || visible.get('t'+v.topic)
+  if (target && v.id && !v.x && !v.y && fit < .68) {
+    stageScale = .82*scale
+    stageTx = W*.32 - target.x*stageScale
+    stageTy = viewport/2 - target.y*stageScale
   }
-
-  stage.style.transform =
-    'translate(' + stageTx + 'px,' + stageTy + 'px) scale(' + stageScale + ')'
-
-  edges.forEach((e) => rel(e[0], e[1], e[2], 'edge', -1))
+  if (target && !source.hidden) {
+    const screenX = stageTx + target.x*stageScale
+    source.classList.toggle('dock-left',screenX>W/2)
+  }
+  stage.style.transform = 'translate('+stageTx+'px,'+stageTy+'px) scale('+stageScale+')'
+  const endpoint = id => {
+    let n = tree.all.get(id)
+    while (n && !visible.has(n.id)) n = n.parent
+    return n?.id
+  }
+  const linked = new Set()
+  for (const [from,to,label] of edges) {
+    const a = endpoint(from), b = endpoint(to)
+    if (!a || !b || a === b || tree.all.get(b).parent?.id === a) continue
+    if (a !== from && b !== to) continue
+    const key = JSON.stringify([a,b,label])
+    if (linked.has(key)) continue
+    linked.add(key)
+    shown.push([a,b,label,'edge',-1])
+  }
 
   if (v.detail === 'impact') {
     const rows = impactRows()
@@ -1372,7 +1259,7 @@ function applySpotlight(activeHoverId = '') {
     const tId = 't' + v.topic
     crisp.add(tId)
     crisp.add('hub')
-    const topicSet = new Set([tId])
+    const topicSet = new Set([tId,...layout.filter(n=>n.item.topic===v.topic).map(n=>n.id)])
     for (const [id, c] of Object.entries(cards())) {
       if (c.c === v.topic) topicSet.add(id)
     }
@@ -1404,6 +1291,13 @@ function applySpotlight(activeHoverId = '') {
     })
   }
 
+  for (const key of crisp) {
+    for (let n = tree.all.get(key); n?.parent; n = n.parent) {
+      neighbors.add(n.parent.id)
+      const edge = shown.findIndex(([a,b])=>a===n.parent.id && b===n.id)
+      if (edge >= 0) activeEdges.add(edge)
+    }
+  }
   for (const n of layout) {
     const isCrisp = crisp.has(n.id)
     const isNbr = neighbors.has(n.id)
@@ -1455,29 +1349,16 @@ function renderPositions() {
       n.control.style.top=n.y+'px'
     }
   }
-  zones.innerHTML = zoneBoxes
-    .map(
-      (zb) =>
-        '<div class="hub-aura" style="left:' +
-        zb.x +
-        'px;top:' +
-        zb.y +
-        'px;width:' +
-        zb.w +
-        'px;height:' +
-        zb.h +
-        'px"></div>',
-    )
-    .join('')
+  zones.replaceChildren()
   topics.forEach((_,i)=>{
-    const members=layout.filter(n=>n.el.isConnected&&cards()[n.id]?.c===i)
+    const members=layout.filter(n=>n.el.isConnected&&n.item.topic===i && n.item.kind!=='topic')
     const color=branchColor(i)
     const topic=at('t'+i)
     topic?.el.style.setProperty('--branch',color)
     if(!members.length)return
     const x=Math.min(...members.map(n=>n.x-n.w/2))-11
     const y=Math.min(...members.map(n=>n.y-n.h/2))-11
-    const right=Math.max(...members.map(n=>n.x+n.w/2))+11
+    const right=Math.max(...members.map(n=>n.x+n.w/2+(n.control?32:0)))+11
     const bottom=Math.max(...members.map(n=>n.y+n.h/2))+11
     const zone=document.createElement('div')
     zone.className='cluster-zone'
@@ -1493,12 +1374,22 @@ function renderPositions() {
       n = at(b)
     if (!m || !n) return
     const isTrunk = kind === 'trunk'
-    const isTopicEdge = kind === 'topic' || kind === 'twig'
+    if (isTrunk) {
+      const right = horizontalTree()
+      const sx = m.x + (right ? m.w/2 + (m.control ? 30 : 0) : 0)
+      const sy = m.y + (right ? 0 : m.h/2)
+      const ex = n.x - (right ? n.w/2 : 0)
+      const ey = n.y - (right ? 0 : n.h/2)
+      const mid = right ? (sx+ex)/2 : (sy+ey)/2
+      const curve = right ? [mid,sy,mid,ey] : [sx,mid,ex,mid]
+      svg += `<path class="edge-path is-trunk-edge" data-edge-idx="${edgeIdx}" data-a="${esc(a)}" data-b="${esc(b)}" d="M${sx} ${sy} C${curve.join(' ')} ${ex} ${ey}" fill="none" style="stroke:${branchColor(colorIdx)};stroke-width:${a==='hub'?3.5:2.4}px"/>`
+      return
+    }
     const dx = n.x - m.x,
       dy = n.y - m.y
     const vert =
       Math.abs(dy) - (m.h + n.h) / 2 > 22 &&
-      (Math.abs(dx) < (m.w + n.w) / 2 + 24 || isTopicEdge)
+      (Math.abs(dx) < (m.w + n.w) / 2 + 24)
     const sx = vert
       ? m.x + clamp(dx * 0.22, -m.w * 0.28, m.w * 0.28)
       : m.x + (Math.sign(dx) * m.w) / 2
@@ -1507,21 +1398,20 @@ function renderPositions() {
       : m.y + clamp(dy * 0.2, -m.h * 0.28, m.h * 0.28)
     const ex = vert
       ? n.x - clamp(dx * 0.19, -n.w * 0.26, n.w * 0.26)
-      : n.x - Math.sign(dx) * (n.w / 2 + (isTrunk ? 0 : 3))
+      : n.x - Math.sign(dx) * (n.w / 2 + 3)
     const ey = vert
-      ? n.y - Math.sign(dy) * (n.h / 2 + (isTrunk ? 0 : 3))
+      ? n.y - Math.sign(dy) * (n.h / 2 + 3)
       : n.y - clamp(dy * 0.2, -n.h * 0.28, n.h * 0.28)
     const mx = (sx + ex) / 2,
       my = (sy + ey) / 2
+    const arc = Math.abs(dy)<5 ? Math.min(86,Math.abs(dx)*.18) : 0
     const cx1 = vert ? sx + 8 : mx,
-      cy1 = vert ? my : sy + 4,
+      cy1 = vert ? my : sy + arc,
       cx2 = vert ? ex - 8 : mx,
-      cy2 = vert ? my : ey - 4
+      cy2 = vert ? my : ey + arc
     const isConflict = label === '有冲突'
     svg +=
       '<path class="edge-path' +
-      (isTrunk ? ' is-trunk-edge c' + (topics.length===3 ? colorIdx : 1) : '') +
-      (isTopicEdge ? ' is-topic-edge' : '') +
       (isConflict ? ' is-conflict' : '') +
       '" data-edge-idx="' +
       edgeIdx +
@@ -1536,9 +1426,9 @@ function renderPositions() {
       ' C' +
       [cx1, cy1, cx2, cy2, ex, ey].join(' ') +
       '" fill="none" stroke="var(--link)" stroke-width="1.5"' +
-      (isTrunk || isTopicEdge ? '' : ' marker-end="url(#tm-arrow)"') +
+      ' marker-end="url(#tm-arrow)"' +
       '/>'
-    if (!label || isTopicEdge) return
+    if (!label) return
     const pad = label.length * base * 0.44 + 10
     let lx = mx,
       ly = my
@@ -1582,7 +1472,6 @@ function renderPositions() {
     used.push({ x: lx, y: ly, pad })
     chips +=
       '<span class="rel' +
-      (isTopicEdge ? ' is-topic-edge' : '') +
       (isConflict ? ' conflict' : '') +
       '" data-edge-idx="' +
       edgeIdx +
@@ -1892,7 +1781,7 @@ function editor(id = '', prior = null) {
         '所属子分支（可选）',
         '<input id="tm-branch" maxlength="32" list="tm-branch-list" value="' +
           esc(c.branch || '') +
-          '" placeholder="留空或填写子分支名，如 记忆画布 / 模型接入">' +
+          '" placeholder="用 / 分层，例如 记忆画布 / 层级布局">' +
           '<datalist id="tm-branch-list">' +
           [...new Set(Object.values(cards()).map((x) => x.branch).filter(Boolean))]
             .map((b) => '<option value="' + esc(b) + '"></option>')
@@ -2891,6 +2780,7 @@ async function checkExternalSync({ force = false } = {}) {
         z: v.z,
         x: v.x,
         y: v.y,
+        opened: v.opened || [], treePages: v.treePages || {}, treeFocus: v.treeFocus || '',
         folded: Array.isArray(v.folded) ? v.folded.slice() : [],
         id: v.id,
         topic: v.topic,
@@ -3254,24 +3144,33 @@ function act(action) {
       return rewind()
     case 'redo':
       return rewind(true)
+    case 'treePage':
+      return go({treePages:{...v.treePages,[b]:at(b).nextPage},id:'',picked:[],topic:-1,x:0,y:0})
+    case 'treeDirection':
+      data.treeDirection = horizontalTree() ? 'down' : 'right'
+      return go({x:0,y:0,z:100},false)
+    case 'treeOverview':
+      return go({treeFocus:'',id:'',topic:-1,picked:[],x:0,y:0,z:100})
+    case 'treeFocus':
+      if (v.detail) return
+      return go({treeFocus:b,id:'',topic:-1,picked:[],x:0,y:0,z:100,search:false})
+    case 'treeFold':
     case 'fold': {
-      const index=Number(b)
-      const folded=new Set(v.folded||[])
-      const opening=folded.delete(index)
-      if(!opening)folded.add(index)
-      const items=Object.keys(cards()).filter(id=>cards()[id].c===index).slice(1)
-      const removed=opening?[]:items
-      const close=removed.includes(v.id)
-      hoverId=''
-      go({folded:[...folded],picked:v.picked.filter(id=>!removed.includes(id)),...(close?{id:'',panel:false,topic:-1,detail:''}:{})})
-      if(opening&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){
-        const origin=at('t'+index)
-        for(const key of items){
-          const n=at(key)
-          n?.el.animate?.([{left:origin.x+'px',top:origin.y+'px',opacity:0},{left:n.x+'px',top:n.y+'px',opacity:1}],{duration:240,easing:'ease-out'})
-        }
-      }
-      return
+      const id = a === 'fold' ? 't'+b : b
+      const node = at(id)
+      if (!node?.control) return
+      const opening = node.control.getAttribute('aria-expanded') === 'false'
+      const folded = new Set((v.folded||[]).map(k=>typeof k==='number'?'t'+k:k))
+      const opened = new Set(v.opened||[])
+      if (opening) { folded.delete(id); opened.add(id) }
+      else { folded.add(id); opened.delete(id) }
+      const removed = new Set()
+      function hide(n) { removed.add(n.id); n.children.forEach(hide) }
+      if (!opening) node.item.children.forEach(hide)
+      hoverId = ''
+      return go({folded:[...folded],opened:[...opened],x:0,y:0,picked:v.picked.filter(k=>!removed.has(k)),
+        treeFocus:!opening && v.treeFocus===id ? '' : v.treeFocus,
+        ...(removed.has(v.id)||v.id===id?{id:'',panel:false,topic:-1,detail:''}:{})})
     }
     case 'topic':
       if (v.multi || v.box) return togglePick('t' + b)
@@ -3801,7 +3700,7 @@ root.addEventListener('click', (e) => {
     const now=performance.now()
     if(lastTopicTap?.id===id && now-lastTopicTap.time<380){
       lastTopicTap=null
-      return act('fold:'+id)
+      return act('treeFocus:t'+id)
     }
     lastTopicTap={id,time:now}
   }else lastTopicTap=null
@@ -4914,7 +4813,7 @@ function moveBox(x, y) {
   })
   drag.selected = layout
     .filter((n) => {
-      if (n.id === 'hub') return false
+      if (n.item.kind !== 'topic' && n.item.kind !== 'card') return false
       const sx = stageTx + n.x * stageScale,
         sy = stageTy + n.y * stageScale
       return sx >= left && sx <= left + w && sy >= top && sy <= top + h
