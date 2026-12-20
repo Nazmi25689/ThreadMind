@@ -209,8 +209,8 @@
   transform-origin: 0 0;
   will-change: transform;
 }
-#tm-shop #tm-area:not(.dragging) #tm-stage {
-  transition: transform 240ms cubic-bezier(.22, 1, .36, 1);
+#tm-shop #tm-area:not(.dragging):not(.fine-zoom) #tm-stage {
+  transition: transform 100ms ease-out;
 }
 #tm-shop #tm-zones,
 #tm-shop #tm-lines,

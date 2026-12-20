@@ -71,36 +71,94 @@ for (const [width, height] of [
   assert.match($('.mcp-page').textContent, /MCP 共享记忆仓库/)
   click('viewCanvas')
   assert.equal($('#tm-hub').hidden, true)
-  assert.equal(w.document.querySelectorAll('.node').length, 16)
+  assert.equal(w.document.querySelectorAll('.node').length, 8)
   assert.equal($('#tm-scale').textContent, '100%')
   assert.equal($('#tm-shop').style.colorScheme, 'light')
   assert.equal($('#records'), null)
   assert.equal($('#eras'), null)
   const camera=()=>$('#tm-stage').style.transform
+  if(width===1366){
+    const snapshot=read()
+    const p=snapshot.data.projects[0]
+    p.topics=['项目讨论']
+    p.cards=Object.fromEntries(Array.from({length:536},(_,i)=>['inc_'+i,{
+      title:['画布缩放','模型选择','部署测试','同步接入'][i%4]+' '+i,
+      summary:'示例',type:i%3?'想法':'决策',state:'待确认',c:0,refs:[[0,0]],
+      sourceSession:'会话 '+(i%7)
+    }]))
+    p.edges=[['inc_0','inc_1','依赖']]
+    p.handoffs=[{at:'2026-12-18',currentTask:'初版',taskName:'设计'},{at:'2026-12-19',currentTask:'第二阶段',taskName:'开发',completed:['已上线'],nextSteps:['回访']}]
+    const large=init(JSON.stringify(snapshot))
+    const {click:press,$:find,w:win}=large
+    press('viewHub')
+    assert.match(find('.stage-summary').textContent,/第二阶段/)
+    press('stages')
+    assert.match(find('#tm-dialog').textContent,/回访/)
+    press('dismiss')
+    press('inbox')
+    assert.equal(find('.inbox-row'),null)
+    press('inbox:2')
+    assert.equal(win.document.querySelectorAll('.inbox-row').length,5)
+    press('dismiss')
+    press('viewCanvas')
+    assert.equal(find('.topic-count').textContent,'4 支')
+    assert.equal(find('.node[data-state]'),null)
+    press('topic:0')
+    assert.equal(win.document.querySelectorAll('.branch-card-btn').length,4)
+    press('closeSource')
+    const branch=[...win.document.querySelectorAll('.tree-branch')].find(el=>el.textContent.includes('画布'))
+    branch.click()
+    assert.match(find('#branch-links').textContent,/依赖/)
+    find('#branch-links button').click()
+    assert.match(find('.tree-path').textContent,/模型与用量/)
+    assert.equal(Object.keys(large.read().data.projects[0].cards).length,536)
+    win.close()
+  }
   const initialCamera=camera()
   const doubleTap=()=>{for(const detail of [1,2])$('[data-a="topic:1"]').dispatchEvent(new w.MouseEvent('click',{detail,bubbles:true}))}
   doubleTap()
-  assert.equal($('[data-a="fold:1"]').getAttribute('aria-expanded'),'false')
+  assert.equal(read().v.treeFocus,'t1')
+  assert.equal($('.hub-node'),null)
+  click('treeOverview')
   assert.equal(camera(),initialCamera)
-  doubleTap()
-  assert.equal($('[data-a="fold:1"]').getAttribute('aria-expanded'),'true')
-  click('home')
+  click('topic:1')
+  click('closeSource')
+  assert.equal($('#tm-source').hidden,true)
+  const expandAll=()=>{
+    for(const i of [0,1,2]){
+      const a='fold:'+i
+      if($('[data-a="'+a+'"]')?.getAttribute('aria-expanded')==='false')click(a)
+    }
+  }
+  expandAll()
+  assert.equal(w.document.querySelectorAll('.node').length,16)
   click('fold:0')
-  click('fold:2')
-  assert.equal(w.document.querySelectorAll('.node').length,10)
-  assert.equal(camera(),initialCamera)
+  assert.equal(w.document.querySelectorAll('.node').length,12)
   click('fold:0')
-  assert.equal(w.document.querySelectorAll('.node').length,13)
-  click('fold:2')
-  assert.equal(camera(),initialCamera)
   click('card:flat')
-  assert.equal(camera(),initialCamera)
   assert.equal(w.document.querySelectorAll('.node').length, 16)
   assert.equal(read().v.z, 100)
   assert.ok($('[data-id="flat"]').classList.contains('active'))
   assert.ok($('[data-id="find"]').classList.contains('is-neighbor'))
   assert.ok($('[data-id="early"]').classList.contains('is-dimmed'))
   assert.ok($('#tm-source').classList.contains('detail-drawer'))
+  // A zoom around the pointer must preserve the world point even on auto-focused trees.
+  const transform=()=>camera().match(/-?[\d.]+/g).map(Number)
+  const originalNode=$('.node.active')
+  const beforeCamera=camera()
+  const beforeZoom=transform()
+  $('#tm-area').dispatchEvent(new w.WheelEvent('wheel',{
+    deltaY:-100,bubbles:true,cancelable:true,clientX:110,clientY:160,
+  }))
+  assert.ok(originalNode.isConnected,'Zoom rebuilt the tree')
+  const afterZoom=transform()
+  assert.ok(Math.abs(afterZoom[2]/beforeZoom[2]-1.1)<1e-5)
+  for(const [axis,pixel] of [110,160].entries()){
+    const world=t=>(pixel-t[axis])/t[2]
+    assert.ok(Math.abs(world(beforeZoom)-world(afterZoom))<.01)
+  }
+  click('back')
+  assert.equal(camera(),beforeCamera)
   const focused = read().v
   click('viewCanvas')
   click('trace')
@@ -126,6 +184,7 @@ for (const [width, height] of [
   previous.data.projects[0].cards.flat.title='已保存的旧项目'
   const old=init(JSON.stringify(previous),'threadmind:workspace:v1')
   old.click('viewCanvas')
+  if (old.$('[data-a="fold:2"]').getAttribute('aria-expanded')==='false') old.click('fold:2')
   assert.match(old.$('#tm-nodes').textContent,/已保存的旧项目/)
   old.w.close()
   const legacy = JSON.parse(saved)
@@ -134,6 +193,7 @@ for (const [width, height] of [
   legacy.v.era = 'past'
   const migrated = init(JSON.stringify(legacy))
   migrated.click('viewCanvas')
+  if (migrated.$('[data-a="fold:2"]').getAttribute('aria-expanded')==='false') migrated.click('fold:2')
   assert.equal(migrated.$('#tm-shop').style.colorScheme, 'light')
   assert.match(migrated.$('#tm-nodes').textContent, /改用 3D 空间/)
   migrated.w.close()
@@ -195,6 +255,7 @@ for (const [width, height] of [
   )
   click('undo')
   click('home')
+  expandAll()
   for (const name of ['flat', 'find']) {
     $('[data-id="' + name + '"]').dispatchEvent(
       new w.MouseEvent('click', { ctrlKey: true, bubbles: true }),
@@ -217,6 +278,7 @@ for (const [width, height] of [
   assert.equal(read().v.picked.length, 15)
   click('clearPick')
   click('home')
+  expandAll()
   click('card:find')
   click('toggleRefs')
   assert.match($('#tm-source').textContent, /太多会话/)
@@ -225,6 +287,7 @@ for (const [width, height] of [
   q.focus()
   q.value = '所有操作都要可以撤回'
   q.dispatchEvent(new w.Event('input', { bubbles: true }))
+  assert.ok($('[data-id="undo"].match'))
   click('hit:undo:0')
   assert.match($('.quote').textContent, /记得所有操作都要可以撤回/)
   click('home')
@@ -237,9 +300,20 @@ for (const [width, height] of [
       clientY: 210,
     }),
   )
+  assert.equal($('#tm-scale').textContent,'110%')
+  assert.equal(read().v.z,100,'Wheel must not write per event')
+  w.dispatchEvent(new w.Event('pagehide'))
   assert.equal(read().v.z, 110)
+  $('#ask-input').click()
+  assert.equal(w.document.querySelectorAll('[data-example]').length,7)
+  $('[data-example]').click()
+  assert.ok($('[data-config]'))
+  assert.equal($('#ask-send'),null)
+  assert.ok($('#ask-input').value.length)
   click('project')
   click('choose:1')
+  assert.equal($('#ask-input').value,'')
+  assert.equal($('#ask-content').textContent,'')
   click('card:cloud')
   click('trial')
   click('preview')

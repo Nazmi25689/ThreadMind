@@ -134,7 +134,9 @@ module.exports=async function verify(wc,reopen,file) {
     Object.values(broken.project.cards)[0].refs=[[99,0]]
     await choose(JSON.stringify(broken))
     const rejected=!$('#project-preview button')
-    await choose(raw)
+    const nested=JSON.parse(raw)
+    Object.values(nested.project.cards)[0].branch='开发 / 画布'
+    await choose(JSON.stringify(nested))
     $('#project-preview button').click()
     return rejected
   `)
@@ -144,6 +146,7 @@ module.exports=async function verify(wc,reopen,file) {
   assert.equal(copies.at(-2).id,p.id)
   assert.notEqual(copies.at(-1).id,p.id)
   assert.deepEqual(copies.at(-1).cards[Object.keys(p.cards)[0]].refs,[[0,0]])
+  assert.equal(copies.at(-1).cards[Object.keys(p.cards)[0]].branch,'开发 / 画布')
   console.log('Project transfer, duplicate names and broken reference rejection OK')
   await require('./verify-bindings.cjs')(run,read,reopen,require('node:path').dirname(file))
   const layout=await run(`
@@ -453,10 +456,18 @@ module.exports=async function verify(wc,reopen,file) {
     $('#tm-stage').style.transition='none'
     $('#tm-toast').textContent=''
     const bounds=$('#tm-area').getBoundingClientRect()
-    for(const el of document.querySelectorAll('#tm-nodes .node,#tm-nodes .fold-toggle')){
-      const r=el.getBoundingClientRect()
-      if(r.left<bounds.left||r.right>bounds.right||r.top<bounds.top||r.bottom>bounds.bottom)
-        throw Error('Outside tree viewport: '+el.textContent)
+    for(const direction of ['左右','上下']){
+      if(!$('[data-a="treeDirection"]').textContent.startsWith(direction))throw Error('Wrong direction')
+      const boxes=[]
+      for(const el of document.querySelectorAll('#tm-nodes .node,#tm-nodes .fold-toggle')){
+        const r=el.getBoundingClientRect()
+        if(r.left<bounds.left||r.right>bounds.right||r.top<bounds.top||r.bottom>bounds.bottom)
+          throw Error('Outside tree viewport: '+el.textContent)
+        if(boxes.some(b=>r.left<b.right && r.right>b.left && r.top<b.bottom && r.bottom>b.top))
+          throw Error('Tree controls overlap: '+el.textContent)
+        boxes.push(r)
+      }
+      click('treeDirection')
     }
   `)
   await run(`
@@ -466,6 +477,42 @@ module.exports=async function verify(wc,reopen,file) {
     click('treePage:t0')
     if(!$('#tm-nodes').textContent.includes('定位想法 0'))throw Error('Missing first page')
   `)
+  await run(`
+    click('fold:0')
+    const q=$('#tm-q')
+    const search=text=>{
+      q.focus()
+      q.value=text
+      q.dispatchEvent(new Event('input',{bubbles:true}))
+    }
+    search('层级布局')
+    if(document.querySelectorAll('.node.match').length!==3)throw Error('Branch search')
+    search('定位想法 8')
+    if(!$('.node.match')?.textContent.includes('定位想法 8'))throw Error('Hidden search result')
+    $('[data-a^="hit:"]').click()
+    if(!$('.node.active')?.textContent.includes('定位想法 8'))throw Error('Missing search selection')
+    click('treePage:t0')
+    if(!$('#tm-nodes').textContent.includes('定位想法 0'))throw Error('Page collapsed after search')
+  `)
+  const zoomMs=await run(`
+    click('home')
+    const node=$('.hub-node')
+    const area=$('#tm-area')
+    const started=performance.now()
+    for(let i=0;i<200;i++)area.dispatchEvent(new WheelEvent('wheel',{
+      clientX:350,clientY:300,deltaY:-1,bubbles:true,cancelable:true
+    }))
+    const elapsed=performance.now()-started
+    if(!node.isConnected || $('#tm-scale').textContent!=='120%')throw Error('Continuous zoom')
+    return elapsed
+  `)
+  await new Promise(resolve=>setTimeout(resolve,500))
+  assert.equal(read().v.z,120)
+  await run(`
+    click('back')
+    if($('#tm-scale').textContent!=='100%')throw Error('Wheel gesture history')
+  `)
+  console.log('200 fine wheel events, no node replacement, delayed save and back OK, dispatch ms:',zoomMs)
   console.log('Five-level tree, fold, paging, focus, orientation and viewport OK')
   db.close()
   console.log('Desktop SQLite reopen, source identity, undo/redo, trace and local API status OK')

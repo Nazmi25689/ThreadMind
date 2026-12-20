@@ -39,6 +39,7 @@
           <div id="tm-results" class="paper" hidden></div>
         </div>
         <button type="button" class="outline" data-a="runIncrementalSync" hidden title="同步当前项目已绑定的工作区和会话，保留自动同步设置">同步最近对话</button>
+        <button class="outline" data-a="stages">项目阶段</button>
         <button class="outline" data-a="discoverBranches">发现分支</button>
         <button class="solid" data-a="canvasReview">一键整理</button>
         <button class="outline" data-a="import">＋ 添加对话</button>
@@ -55,6 +56,7 @@
           <div id="tm-labels"></div>
           <div id="tm-nodes"></div>
         </div>
+        <div id="branch-links" class="paper" hidden></div>
         <div id="selection-box" hidden></div>
         <div id="tm-source" hidden></div>
       </div>
@@ -76,6 +78,17 @@
             <button data-a="branch" class="solid">续写</button>
           </div>
         </div>
+        <section id="project-ask" aria-label="问思绪">
+          <div id="ask-panel" class="paper" hidden>
+            <div class="row"><strong>问思绪</strong><button type="button" class="push" id="ask-examples">常见问题</button><button type="button" id="ask-new">新对话</button><button type="button" id="ask-close" aria-label="收起问答">×</button></div>
+            <div id="ask-prompts"></div><div id="ask-content" aria-live="polite"></div>
+            <small id="ask-status" class="dim"></small>
+          </div>
+          <form id="ask-form" class="paper">
+            <input id="ask-input" aria-label="向思绪提问" aria-controls="ask-panel" placeholder="问思绪，项目进展到哪了？" maxlength="500" autocomplete="off">
+            <button type="submit" class="solid">发送</button>
+          </form>
+        </section>
         <div class="canvas-corner">
           <div class="paper" id="color-key" aria-label="想法状态颜色说明">
             <div id="key-items"></div>

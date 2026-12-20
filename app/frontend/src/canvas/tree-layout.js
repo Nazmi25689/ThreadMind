@@ -1,6 +1,7 @@
 // A display tree only. Never write inferred parents back to the memory graph.
-export function buildTree(topics, groups, cards, edges) {
+export function buildTree(topics, groups, cards, edges, paths = new Map()) {
   const all = new Map()
+  const branchByCard = new Map()
   function node(id, kind, topic, title, parent) {
     const item = { id, kind, topic, title, parent, children: [], count: 0 }
     all.set(id, item)
@@ -12,24 +13,29 @@ export function buildTree(topics, groups, cards, edges) {
     const topic = node('t' + i, 'topic', i, topics[i], root)
     for (const id of ids) {
       let parent = topic
-      const parts = String(cards[id].branch || '').split(/[\/／]/).map(s => s.trim()).filter(Boolean)
+      const parts = String(paths.get(id) || cards[id].branch || '').split(/[\/／]/).map(s => s.trim()).filter(Boolean)
       for (const part of parts) {
         const key = parent.id + '/' + encodeURIComponent(part)
         parent = all.get(key) || node(key, 'branch', i, part, parent)
       }
+      if (parent.kind === 'branch') branchByCard.set(id,parent)
       node(id, 'card', i, cards[id].title, parent)
+      if(paths.has(id)){
+        topic.grouped=true
+        for(let n=parent;n.kind==='branch';n=n.parent)n.inferred=true
+      }
     }
   })
   // Only an unambiguous continuation can move a card beneath another card.
   const parents = new Map()
   for (const [a,b,label] of edges) {
     if (label !== '续写' || all.get(a)?.kind !== 'card' || all.get(b)?.kind !== 'card') continue
-    parents.set(b, parents.has(b) ? null : a)
+    if (a !== b && parents.get(b) !== a) parents.set(b, parents.has(b) ? null : a)
   }
   for (const [b,a] of parents) {
     const child = all.get(b), parent = all.get(a)
     if (!parent || child.topic !== parent.topic) continue
-    if (cards[b].branch && cards[b].branch !== cards[a].branch) continue
+    if (branchByCard.has(b) && branchByCard.get(b) !== branchByCard.get(a)) continue
     let ancestor = parent
     while (ancestor && ancestor !== child) ancestor = ancestor.parent
     if (ancestor) continue

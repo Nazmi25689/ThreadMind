@@ -109,6 +109,13 @@ module.exports=async function verifyMemory(run,read,reopen,dir){
   await run(`click('menu');click('projectPrivacy');$('#project-local').checked=true;click('savePrivacy')`)
   await reopen()
   assert.equal(current().localOnly,true)
+  assert.ok(await run(`
+    $('#ask-input').value='目前进度'
+    $('#ask-form').requestSubmit()
+    const ok=!$('#ask-send') && $('#ask-content').textContent.includes('仅本地')
+    $('#ask-close').click()
+    return ok
+  `))
   assert.equal(await run("click('import');return !!document.querySelector('[data-a=organize]')"),false)
   assert.equal(await run(`$('#tm-text').value='email: fake@example.invalid';$('#tm-text').oninput();return $('#tm-err').textContent.includes('敏感')`),true)
   // Verify quickState confirm/undo/reopen flow in unified inbox

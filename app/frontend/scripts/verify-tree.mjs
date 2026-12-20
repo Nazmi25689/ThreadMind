@@ -24,6 +24,12 @@ assert.equal(all.get('c').parent.parent,all.get('a').parent.parent)
 assert.equal(all.get('f').parent.id,'t0')
 assert.equal(all.get('g').parent.id,'t1')
 
+const sameBranch = buildTree(['开发'],[['a','b','c']],{
+  a:{branch:'开发 / 画布'}, b:{branch:'开发／画布'}, c:{branch:'开发/画布'}
+},[['a','b','续写'],['b','c','续写'],['b','c','续写']])
+assert.equal(sameBranch.all.get('b').parent.id,'a')
+assert.equal(sameBranch.all.get('c').parent.id,'b')
+
 for (const right of [false,true]) {
   const nodes = [...all.values()]
   nodes.forEach((n,i)=>Object.assign(n,{w:130+i*13,h:45+i%3*19,control:n.children.length>0}))

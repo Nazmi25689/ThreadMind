@@ -1,3 +1,4 @@
+import {stages,reviewGroups} from './project-overview.js'
 import {taskTree} from './task-tree.js'
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
 import { classifyCards } from './memory.js'
@@ -65,12 +66,24 @@ export function renderRail({ railAgentsEl, project, view }) {
     .join('')
 }
 
+export function stageSummary(project,expanded=false){
+  const {now,done,next,history}=stages(project)
+  const tile=(label,text)=>`<div><b>${label}</b><p>${esc(text||'暂无记录')}</p></div>`
+  const recent=expanded?history:history.slice(0,4)
+  return `<section class="stage-summary">
+    <div class="row"><strong>项目阶段</strong>${!expanded&&history.length?'<button class="green push" data-a="stages">查看历程 →</button>':''}</div>
+    <div class="stage-grid">${tile('当前',now)}${tile('最近完成',done)}${tile('下一步',next)}</div>
+    ${expanded ? '<ol>'+recent.map(h=>'<li><small>'+esc(h.when)+'</small> <b>'+esc(h.name)+'</b><p>'+esc(h.text)+'</p></li>').join('')+'</ol>' :
+      '<div class="stage-route">'+recent.reverse().map(h=>esc(h.name.split('/').at(-1))).join('　→　')+'</div>'}
+  </section>`
+}
+
 export function renderOverviewScreen({ project, desktop, syncingIncremental = false, reviewCount = 0, customAgents = [] }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
   const buckets = classifyCards(project.cards || {})
   const lockedCount = buckets.redlines.length + (project.limits || []).length
-  const pendingCount = buckets.pending.length + buckets.review.length
+  const pendingCount = reviewGroups(project.cards)[0].length
   const totalChats = (project.chats || []).length
   const syncCfg = defaultSyncConfig(project)
   const boundDirs = new Set([
@@ -120,8 +133,8 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
             <span class="stat-pill">已连接 <b>${agents.length}</b> 个 Agent</span>
             <span class="stat-pill"><b>${lockedCount}</b> 条锁定红线</span>
             <span class="stat-pill"><b>${totalChats}</b> 段同步对话</span>
-            <button type="button" class="stat-pill stat-pill-btn ${reviewCount>=8?'has-pending':''}" data-a="deepReview"><b>${reviewCount}</b> 条变更 · 深度整理</button>
-            <button type="button" class="stat-pill stat-pill-btn ${pendingCount ? 'has-pending' : ''}" data-a="inbox"><b>${pendingCount}</b> 条待确认</button>
+            <button type="button" class="stat-pill stat-pill-btn" data-a="deepReview">深度整理</button>
+            <button type="button" class="stat-pill stat-pill-btn" data-a="inbox">${pendingCount?'重点核对':'资料归档'}</button>
           </div>
         </div>
         <div class="module-actions">
@@ -131,6 +144,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
         </div>
       </header>
 
+      ${stageSummary(project)}
       <div class="hub-legend" aria-label="Agent 状态颜色说明">
         <span class="legend-pill"><i class="hub-dot dot-green"></i>主力使用中</span>
         <span class="legend-pill"><i class="hub-dot dot-amber"></i>交接中 / 待核对</span>
@@ -155,7 +169,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
                 <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
                 <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '正在同步对话…' : '同步最近对话'}</button>
                 <button type="button" class="outline" data-a="manageSyncWorkspaces">监控目录 (${boundDirs})</button>
-                ${pendingCount ? `<button type="button" class="outline" data-a="inbox">核对待确认 (${pendingCount})</button>` : ''}
+
               </div>
             </section>`
           : ''

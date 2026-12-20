@@ -306,7 +306,7 @@ async function start(){
     } catch {return {ok:false}}
   })
   ipcMain.handle('tm:ai',async(e,route,body)=>{
-    if (!trusted(e) || !['/api/ai/status','/api/ai/test','/api/ai/organize','/api/ai/rank','/api/ai/deep'].includes(route)) throw Error('接口不可用')
+    if (!trusted(e) || !['/api/ai/status','/api/ai/test','/api/ai/organize','/api/ai/rank','/api/ai/ask','/api/ai/deep'].includes(route)) throw Error('接口不可用')
     const req=Object.assign(Readable.from([body || '{}']),{method:body?'POST':'GET',url:route})
     let result
     await ai(req,{setHeader(){},end(data){result=JSON.parse(data)}})

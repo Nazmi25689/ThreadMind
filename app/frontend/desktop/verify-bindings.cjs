@@ -62,6 +62,20 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
     }
     assert.equal(url,'https://fixture.invalid/v1/chat/completions')
     sent=JSON.parse(JSON.parse(options.body).messages[1].content)
+    if(sent.sources){
+      if(sent.question==='还有呢？'){
+        assert.equal(sent.history[0].answer,'找到了这条原话')
+        const content=JSON.stringify({answers:[{text:'第二轮回答',sources:[1]}]})
+        return {ok:true,json:async()=>({choices:[{message:{content}}]})}
+      }
+      const source=sent.sources.find(row=>row.label.startsWith('原话') && row.text.includes('只发送这一行'))
+      assert.ok(source)
+      const content=JSON.stringify({answers:[
+        {text:'找到了这条原话',sources:[source.number]},
+        {text:'无效引用内容',sources:[999]},
+      ]})
+      return {ok:true,json:async()=>({choices:[{message:{content}}]})}
+    }
     if(sent.cards){
       assert.ok(sent.cards.length>0&&sent.cards.every(c=>!c.refs&&!c.sourceSession))
       return {ok:true,json:async()=>({choices:[{message:{content:'{"suggestions":[]}'}}]})}
@@ -180,6 +194,35 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
       click('dismiss')
     `)
     assert.ok(sent.cards?.length)
+    await run(wait+`
+      const input=$('#ask-input')
+      input.focus(); input.click()
+      if(!input.offsetWidth||document.querySelectorAll('[data-example]').length!==7)throw Error('Question entry '+[input.offsetWidth,document.querySelectorAll('[data-example]').length,document.activeElement.id,$('footer').hidden,$('#project-ask').hidden,$('#tm-area').hidden,input.closest('[inert]')?.tagName])
+      input.value='只发送这一行的原话依据在哪里？'
+      $('#ask-form').requestSubmit()
+      if($('#ask-send')||$('#ask-sources'))throw Error('Unexpected preview step')
+      if($('#ask-panel').getBoundingClientRect().top<0 || $('#ask-panel').scrollWidth>$('#ask-panel').clientWidth+1) throw Error('Question overflow')
+      await wait('#ask-content','找到了这条原话')
+      if($('#ask-content').textContent.includes('无效引用内容'))throw Error('Invalid source')
+      input.value='还有呢？'
+      $('#ask-form').requestSubmit()
+      await wait('#ask-content','第二轮回答')
+      if(document.querySelectorAll('.ask-user').length!==2)throw Error('No thread')
+      const citation=$('[data-cite]')
+      citation.click()
+      if($('.ask-proof').hidden)throw Error('No source expansion')
+      $('.ask-proof button').click()
+      if(!$('.chat-scroll-body .chosen')?.textContent.includes('只发送这一行'))throw Error('Wrong quote')
+      click('dismiss')
+      input.value='密码：abcd1234'
+      $('#ask-form').requestSubmit()
+      if(!$('#ask-content').textContent.includes('敏感信息'))throw Error('Sensitive question')
+      $('#ask-new').click()
+      if($('.ask-user'))throw Error('Thread not cleared')
+      $('#ask-close').click()
+    `)
+    assert.ok(sent.sources.length<=18 && sent.sources.every(r=>Object.keys(r).sort().join(',')==='label,number,text'))
+    console.log('Canvas direct multi-turn chat, mock model, citation validation and quote navigation OK')
     await reopen()
     assert.ok(await run("return document.querySelector('[data-a=\"topic:1\"]').textContent.includes('新进展')"))
   } finally {globalThis.fetch=originalFetch}
