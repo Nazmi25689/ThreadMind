@@ -141,15 +141,16 @@ export function buildHandoffMarkdown(p) {
     '## 1. Agent 停点与最近变更',
     ...(agents.length
       ? agents.map(([k, a]) => {
-          const out = [`- **${a.name || k}** [${AGENT_STATUSES[a.status]?.label || '待命'}]${a.stage ? ` · 阶段：${a.stage}` : ''} · 目录：\`${a.workspacePath || '未记录'}\` · 当前：${a.currentTask || '暂无'}`]
+          const out = [`- **${a.name || k}** [${AGENT_STATUSES[a.status]?.label || '待命'}]${a.stage ? ` · 阶段：${a.stage}` : ''} · 目录：\`${a.workspacePath || '未记录'}\` · 当前：${a.primaryTask?a.primaryTask+' · ':''}${a.currentTask || '暂无'}`]
           if (Array.isArray(a.completed) && a.completed.length) out.push(`  - 已完成：${a.completed.join('；')}`)
           if (Array.isArray(a.nextSteps) && a.nextSteps.length) out.push(`  - 下一步：${a.nextSteps.join('；')}`)
+          for(const t of a.tasks||[]) out.push('  - '+t.taskName+' · '+t.currentTask+(t.nextSteps?.length?'（下一步：'+t.nextSteps.join('；')+'）':''))
           return out.join('\n')
         })
       : ['- 暂无已登记的 Agent']),
     ...(handoffs.length
       ? ['', '### 最近接力变更记录', ...handoffs.map((h) => {
-          const out = [`- **${h.agentName || h.agent}**${h.stage ? ` · ${h.stage}` : ''}：${h.currentTask || ''}`]
+          const out = [`- **${h.agentName || h.agent}**${h.taskName?' · '+h.taskName:''}${h.stage ? ` · ${h.stage}` : ''}：${h.currentTask || ''}`]
           if (Array.isArray(h.changedFiles) && h.changedFiles.length) out.push(`  - 改动文件：${h.changedFiles.join('；')}`)
           if (Array.isArray(h.pitfalls) && h.pitfalls.length) out.push(`  - 踩坑与解法：${h.pitfalls.join('；')}`)
           if (Array.isArray(h.verified) && h.verified.length) out.push(`  - 已验证：${h.verified.join('；')}`)

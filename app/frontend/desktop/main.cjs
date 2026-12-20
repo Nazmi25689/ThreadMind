@@ -5,7 +5,7 @@ const { Readable } = require('node:stream')
 const { openStore } = require('./store.cjs')
 const testing = process.argv.includes('--self-test')
 app.setName('ThreadMind')
-if (testing) app.setPath('userData',fs.mkdtempSync(path.join(app.getPath('temp'),'tm-test-')))
+if (testing) app.setPath('userData',fs.mkdtempSync(path.join(process.env.THREADMIND_TEST_TEMP||app.getPath('temp'),'tm-test-')))
 else app.setPath('userData',path.join(app.getPath('appData'),'ThreadMind'))
 if (!app.requestSingleInstanceLock()) app.quit()
 else app.whenReady().then(start).catch(error=>{
@@ -14,8 +14,20 @@ else app.whenReady().then(start).catch(error=>{
   app.exit(1)
 })
 async function start(){
+  if(testing){
+    process.env.OPENCSG_API_KEY='fixture-env'
+    process.env.OPENCSG_BASE_URL='https://gateway.fixture.invalid/v1'
+  }
   const {createMiddleware} = await import('../server/ai-middleware.mjs')
-  const ai = createMiddleware()
+  const vault=require('./credentials.cjs')(process.env.OPENCSG_BASE_URL||'https://opencsg.com/aigateway/v1',testing)
+  const ai = createMiddleware(async config=>{
+    try {
+      const key=await vault('read',config)
+      if(key)return key
+    } catch {}
+    throw Error('无法读取保存的密钥，请重新输入或检查 Windows 凭据管理器')
+  })
+  const { callTool } = await import('../server/mcp-server.mjs')
   const file = path.join(app.getPath('userData'),'memory.db')
   let store = openStore(file)
   const win = new BrowserWindow({
@@ -101,6 +113,12 @@ async function start(){
       return {ok:!err}
     } catch { return {ok:false} }
   })
+  ipcMain.handle('tm:pickDirectory',async e=>{
+    if(!trusted(e)) throw Error('非法来源')
+    const result=await dialog.showOpenDialog(win,{title:'选择要监听的工作区目录',properties:['openDirectory']})
+    if(result.canceled || !result.filePaths?.[0]) return {canceled:true,path:''}
+    return {canceled:false,path:result.filePaths[0].replace(/\\/g,'/').replace(/\/+$/,'')}
+  })
   const stableMcpScript=mcpInstaller.syncStableMcpScript(path.join(__dirname,'../server/mcp-server.mjs'),app.getPath('userData'))
   const mcpOpts={
     homeDir:app.getPath(testing?'userData':'home'),
@@ -139,6 +157,36 @@ async function start(){
     return {ok:false,error:'不支持的项目规则操作'}
   })
   let lastFp = store.fingerprint()
+  let watchTimer = null
+  let dbWatcher = null
+  const dbBase = path.basename(file)
+  function startDbWatch() {
+    if (dbWatcher) return
+    try {
+      dbWatcher = fs.watch(path.dirname(file), (_, name) => {
+        if (name && !String(name).startsWith(dbBase)) return
+        clearTimeout(watchTimer)
+        watchTimer = setTimeout(() => {
+          if (win.isDestroyed()) return
+          try {
+            const fp = store.fingerprint()
+            if (fp && fp !== lastFp) {
+              wc.send('tm:externalChange', { changed: true })
+            }
+          } catch {}
+        }, 200)
+      })
+      dbWatcher.on?.('error', () => {})
+    } catch {}
+  }
+  function stopDbWatch() {
+    clearTimeout(watchTimer)
+    watchTimer = null
+    if (dbWatcher) {
+      try { dbWatcher.close() } catch {}
+      dbWatcher = null
+    }
+  }
   ipcMain.handle('tm:checkSync',e=>{
     if(!trusted(e)) throw Error('非法来源')
     const fp=store.fingerprint()
@@ -156,29 +204,52 @@ async function start(){
   ipcMain.on('tm:write',(e,payload)=>{
     try {
       if (failed || !trusted(e)) throw Error()
-      store.write(payload)
+      store.write(payload, lastFp)
       lastFp=store.fingerprint()
       e.returnValue=true
-    } catch { e.returnValue=false }
+    } catch (err) {
+      if (err && err.code === 'TM_CONFLICT') e.returnValue='conflict'
+      else e.returnValue=false
+    }
+  })
+  ipcMain.handle('tm:recall',(e,project,task)=>{
+    if(!trusted(e)) throw Error('非法来源')
+    const { DatabaseSync }=require('node:sqlite')
+    const db=new DatabaseSync(file,{readOnly:true})
+    try{
+      const r=callTool(db,'threadmind_get_context',{project,task,includeEvidence:true,limit:12})
+      return r.isError?{error:r.content[0].text}:JSON.parse(r.content[0].text)
+    }finally{db.close()}
+  })
+  ipcMain.handle('tm:credential',async(e,action,config)=>{
+    if(!trusted(e)||process.platform!=='win32'||!['exists','write','delete'].includes(action))throw Error('接口不可用')
+    try {
+      return {ok:true,found:(await vault(action,config))==='OK'}
+    } catch {return {ok:false}}
   })
   ipcMain.handle('tm:ai',async(e,route,body)=>{
-    if (!trusted(e) || !['/api/ai/status','/api/ai/test','/api/ai/organize'].includes(route)) throw Error('接口不可用')
+    if (!trusted(e) || !['/api/ai/status','/api/ai/test','/api/ai/organize','/api/ai/rank','/api/ai/deep'].includes(route)) throw Error('接口不可用')
     const req=Object.assign(Readable.from([body || '{}']),{method:body?'POST':'GET',url:route})
     let result
     await ai(req,{setHeader(){},end(data){result=JSON.parse(data)}})
     return result
   })
   app.on('second-instance',()=>{win.restore();win.focus()})
-  app.on('will-quit',()=>store.close())
+  app.on('will-quit',()=>{stopDbWatch();store.close()})
   win.on('closed',()=>app.quit())
   const load=()=>win.loadFile(path.join(__dirname,'../dist-web/index.html'))
   await load()
+  startDbWatch()
   if (testing) {
     await require('./verify.cjs')(wc,async()=>{
+      stopDbWatch()
       store.close()
       store=openStore(file)
+      lastFp=store.fingerprint()
       await load()
+      startDbWatch()
     },file)
+    stopDbWatch()
     app.quit()
   } else win.show()
 }

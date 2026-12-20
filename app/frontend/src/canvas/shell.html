@@ -7,6 +7,7 @@
         <div class="rail-heading">当前项目</div>
         <button type="button" class="rail-item" data-a="viewHub"><span class="rail-label">协作总览</span></button>
         <button type="button" class="rail-item" data-a="viewCanvas"><span class="rail-label">记忆画布</span></button>
+        <button type="button" class="rail-item" hidden data-a="recall"><span class="rail-label">按任务找记忆</span></button>
       </nav>
 
       <nav class="rail-section" aria-label="已连接 Agent">
@@ -33,6 +34,8 @@
           <label class="search"><span id="tm-mag"></span><input id="tm-q" type="search" placeholder="搜索想法、主题或原话" aria-label="搜索想法、主题或原话" autocomplete="off" maxlength="60"></label>
           <div id="tm-results" class="paper" hidden></div>
         </div>
+        <button class="outline" data-a="discoverBranches">发现分支</button>
+        <button class="solid" data-a="canvasReview">一键整理</button>
         <button class="outline" data-a="import">＋ 添加对话</button>
         <button class="solid" data-a="new">＋ 新想法</button>
       </header>
@@ -68,12 +71,18 @@
             <button data-a="branch" class="solid">续写</button>
           </div>
         </div>
+        <div class="canvas-corner">
+          <details class="paper" id="color-key">
+            <summary>底色看板块 · 标签看状态</summary>
+            <div id="key-items"></div>
+          </details>
         <div class="paper zoom">
           <button data-a="tidy" aria-label="一键整理"></button>
           <button data-a="minus" aria-label="缩小">−</button>
           <button data-a="home" aria-label="居中全图"></button>
           <span id="tm-scale"></span>
           <button data-a="plus" aria-label="放大">＋</button>
+        </div>
         </div>
       </footer>
     </div>

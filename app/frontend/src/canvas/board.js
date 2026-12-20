@@ -1,7 +1,11 @@
+import {materials,ensureMaterialCard} from './materials.js'
+import {reviewBatch,localReview,applyReview} from './review-cards.js'
 import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
+import {filterRows,mapIdeas} from './local-filter.js'
 import { conversations } from './conversations.js'
 import { candidates, addIdeas, states, sensitiveLines, normalizeCardState, classifyCards } from './memory.js'
 import { defaultSyncConfig, getBoundWorkspaces, runIncrementalSync } from './incremental-sync.js'
+import { discoverBranches, applyBranchProposals, branchProgress, branchSources } from './canvas-branches.js'
 import {unassigned,cleanName,topicKey,topicIndex,prepareTopics,resolveTopics} from './topics.js'
 import { changes } from './changes.js'
 import competition from './yancheng.json'
@@ -256,18 +260,21 @@ const saveAiConfig = () => {
 const isAiReady = () =>
   !project().localOnly && aiConfig.enabled &&
   (aiConfig.useCustom
-    ? Boolean(aiConfig.baseUrl && aiConfig.model && (aiConfig.ollama || aiConfig.apiKey))
-    : aiServer.serverKeyConfigured)
+    ? Boolean(aiConfig.baseUrl && aiConfig.model && (aiConfig.ollama || aiConfig.apiKey || aiConfig.rememberKey))
+    : aiConfig.manualOpenCSG ? Boolean(aiConfig.apiKey || aiConfig.rememberKey) : aiServer.serverKeyConfigured)
 const activeModelName = () =>
   (aiConfig.useCustom
     ? aiConfig.model
     : aiConfig.model || aiServer.defaultModel) || 'deepseek-v4.1-flash-1017'
 const getApiPayload = () => ({
+  provider:aiConfig.provider,
   useCustom: !!aiConfig.useCustom,
+  manualOpenCSG:!!aiConfig.manualOpenCSG,
   ollama:!!aiConfig.ollama,
   baseUrl: aiConfig.baseUrl,
   model: aiConfig.model,
   apiKey: aiConfig.apiKey,
+  rememberKey:!!aiConfig.rememberKey,
 })
 function updateAiButton() {
   const b = $('[data-a=aiConfig]')
@@ -289,6 +296,14 @@ async function refreshAiStatus() {
     if (!resp.ok) return
     const info = await resp.json()
     aiServer = { ...aiServer, ...info, checked: true }
+    const active=aiConfig
+    if(active.rememberKey){
+      const result=await desktop?.credential?.('exists',getApiPayload()).catch(()=>null)
+      if(active===aiConfig&&!result?.found){
+        active.rememberKey=false
+        notify('未找到可用的已存密钥，请在 AI 接入中检查或重新输入')
+      }
+    }
     updateAiButton()
     updateComposer()
   } catch {
@@ -313,6 +328,7 @@ function notify(msg) {
 }
 
 const desktop = window.threadmindDesktop
+if(desktop?.recall) $('[data-a=recall]').hidden=false
 if(desktop?.antigravity) $('[data-a=agents]').hidden=false
 const storageLabel = desktop ? '本机 SQLite 存储' : '仅保存在当前浏览器'
 const sourceIds = new WeakMap()
@@ -343,8 +359,11 @@ function persistDesktop(state) {
     next.add(id)
     return id
   })
-  if (!desktop.write({state:packed,sources})) throw Error('保存失败')
+  const res = desktop.write({state:packed,sources})
+  if (res === 'conflict') return 'conflict'
+  if (!res) throw Error('保存失败')
   persisted = next
+  return true
 }
 function loadDesktop() {
   const result = desktop.read()
@@ -372,8 +391,14 @@ function save() {
   if (readFailed) return false
   try {
     const state = {version:2,data,milestones,v:capture(),past:past.slice(-20),future:future.slice(-20),views:views.slice(-25)}
-    if (desktop) persistDesktop(state)
-    else localStorage.setItem(storageKey,JSON.stringify(state))
+    if (desktop) {
+      const res = persistDesktop(state)
+      if (res === 'conflict') {
+        notify('检测到共享仓库有新外部写入，已优先同步最新内容，避免覆盖')
+        setTimeout(() => checkExternalSync({ force: true }), 0)
+        return 'conflict'
+      }
+    } else localStorage.setItem(storageKey,JSON.stringify(state))
   } catch {
     notify('本地保存失败，数据仅在内存中，请勿关闭页面')
     return false
@@ -393,6 +418,7 @@ function restore() {
     past = s.past || []
     future = s.future || []
     views = existing ? s.views || [] : []
+    if(ensureMaterialCard(project()))save()
   } catch {
     readFailed=true
     throw Error('无法读取本地进度，已停止写入')
@@ -445,6 +471,7 @@ function commit(label, change, previous = data, previousView = capture()) {
   if (past.length>20) past.shift()
   future = []
   change()
+  ensureMaterialCard(project())
   const p = project(),
     old = past.at(-1).data.projects[v.p] || { cards: {} }
   const diff = [
@@ -549,10 +576,74 @@ function searchUI() {
   applySpotlight(hoverId)
 }
 function pop() {
-  source.hidden = !v.id
+  source.hidden = !(v.id || v.topic >= 0)
   source.removeAttribute('style')
   source.className = ''
   source.innerHTML = ''
+  if (!v.id && v.topic >= 0 && topics[v.topic]) {
+    const tIdx = v.topic
+    const tName = topics[tIdx]
+    const discovered = discoverBranches(project())
+    const tInfo = discovered.topics.find((t) => t.topicIndex === tIdx)
+    const prog = tInfo?.progress || branchProgress([])
+    const src = tInfo?.sources || branchSources(project(), [])
+    source.className = mobile ? 'detail-drawer sheet topic-drawer' : 'detail-drawer topic-drawer'
+    const srcParts = []
+    if (src.origins.length) srcParts.push(src.origins.join(' · '))
+    if (src.sessions.length) srcParts.push(src.sessions.length + ' 段对话')
+    if (src.refCount) srcParts.push(src.refCount + ' 处原话')
+    const subHtml = (tInfo?.subBranches || [])
+      .map((b) => {
+        const bp = b.progress
+        const bs = b.sources
+        const bSrc = [
+          bs.origins.join(' · '),
+          bs.sessions.length ? bs.sessions.length + ' 段对话' : '',
+        ].filter(Boolean).join(' · ')
+        const linksHtml = b.taskLinks?.length
+          ? '<span class="branch-task-tag">关联任务：' + esc(b.taskLinks.join('、')) + '</span>'
+          : ''
+        const cardBtns = b.cardIds
+          .filter((cid) => cards()[cid])
+          .map((cid) => {
+            const c = cards()[cid]
+            const st = c.locked ? '已锁定' : normalizeCardState(c.state) || '未标记'
+            return '<button type="button" class="branch-card-btn" data-a="card:' + esc(cid) + '"><span>' + esc(c.title) + '</span><small>' + esc(st) + '</small></button>'
+          })
+          .join('')
+        return '<div class="subbranch-card">' +
+          '<div class="subbranch-head"><b>' + esc(b.name) + '</b><span class="branch-pct">' + bp.percent + '%</span></div>' +
+          '<div class="branch-bar"><i style="width:' + bp.percent + '%"></i></div>' +
+          '<div class="branch-stats">' +
+          '<span>已完成 ' + bp.done + '</span>' +
+          '<span>已确认 ' + bp.confirmed + '</span>' +
+          '<span>待确认 ' + bp.pending + '</span>' +
+          (bp.locked ? '<span>锁定 ' + bp.locked + '</span>' : '') +
+          (bp.history ? '<span>历史 ' + bp.history + '</span>' : '') +
+          '</div>' +
+          (bSrc ? '<div class="branch-sources">来源：' + esc(bSrc) + '</div>' : '') +
+          linksHtml +
+          '<div class="branch-card-list">' + cardBtns + '</div>' +
+          '</div>'
+      })
+      .join('')
+    source.innerHTML =
+      '<div class="headline">' +
+      '<span class="tag" style="background:' + branchColor(tIdx) + ';color:#fff">板块</span>' +
+      '<span class="detail-title">' + esc(tName) + '</span>' +
+      btn('discoverBranches', '发现分支', 'green push') +
+      ib('closeSource', 'close', '关闭') +
+      '</div>' +
+      '<div class="topic-overview-box">' +
+      '<div class="subbranch-head"><b>板块独立进度</b><span class="branch-pct">' + prog.percent + '%</span></div>' +
+      '<div class="branch-bar"><i style="width:' + prog.percent + '%"></i></div>' +
+      '<div class="branch-stats"><span>共 ' + prog.total + ' 条</span><span>已完成 ' + prog.done + '</span><span>已确认 ' + prog.confirmed + '</span><span>待确认 ' + prog.pending + '</span></div>' +
+      (srcParts.length ? '<div class="branch-sources">多来源：' + esc(srcParts.join(' · ')) + '</div>' : '') +
+      '</div>' +
+      '<h4>子分支与独立进度</h4>' +
+      (subHtml || '<p class="dim">该板块下暂无记忆卡片。</p>')
+    return
+  }
   if (!v.id) return
   if (v.detail) return showInline()
   const r = refs(v.id),
@@ -760,9 +851,10 @@ function pop() {
   source.innerHTML =
     top +
     summaryHtml +
+    (c.materialIndex?materialSources():'') +
     globalImpactHtml +
     actionsHtml +
-    quotesHtml +
+    (c.materialIndex?'':quotesHtml) +
     neighborsHtml +
     contextHtml
   source.scrollTop = v.scroll || 0
@@ -772,6 +864,18 @@ function isTopic(id,names) {
   return /^t(0|[1-9]\d*)$/.test(id) && Number(id.slice(1))<names.length
 }
 const posKey = () => (mobile ? 'm/global' : 'd/global')
+const branchColors=['#34936e','#397fc0','#b36b21','#8557b5','#bb506f','#298996']
+const branchColor=i=>branchColors[i%branchColors.length]
+function drawColorKey(names){
+  const items=$('#key-items')
+  const signature=JSON.stringify(names)
+  if(items.dataset.topics===signature)return
+  items.dataset.topics=signature
+  items.innerHTML='<strong>板块底色</strong><div class="key-grid">'+
+    names.map((name,i)=>'<span style="--branch:'+branchColor(i)+'">'+esc(name)+'</span>').join('')+
+    '</div><strong>状态标签</strong><div class="key-grid">'+
+    [...states,'已锁定','未标记'].map(name=>'<span data-state="'+name+'">'+name+'</span>').join('')+'</div>'
+}
 function draw() {
   W = root.clientWidth || 736
   topics = project().topics || (v.p === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
@@ -813,6 +917,9 @@ function draw() {
   }
   $('[data-a=minus]').disabled = v.z <= 60
   $('[data-a=plus]').disabled = v.z >= 160
+  // The project rail is outside the drawable viewport.
+  W=area.clientWidth||W
+  mobile=W<Math.max(695,base*45)
   $('#tm-scale').textContent = v.z + '%'
   $('#tm-nav').innerHTML =
     views.length || v.id || v.topic >= 0 || v.z !== 100 || v.x || v.y || v.search
@@ -827,8 +934,18 @@ function draw() {
   zoneBoxes = []
   shown = []
   pop()
+  drawColorKey(topics)
   const groups = topics.map((_, i) =>
-    Object.keys(cards()).filter((k) => cards()[k].c === i),
+    Object.keys(cards())
+      .filter((k) => cards()[k].c === i)
+      .sort((a, b) => {
+        const ba = String(cards()[a]?.branch || '')
+        const bb = String(cards()[b]?.branch || '')
+        if (ba && bb && ba !== bb) return ba.localeCompare(bb, 'zh-CN')
+        if (ba && !bb) return -1
+        if (!ba && bb) return 1
+        return 0
+      }),
   )
   const edges = project().edges.filter(
     ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
@@ -876,11 +993,15 @@ function draw() {
     el.style.fontSize = sz + 'px'
     if (item) {
       const refCount = item.refs?.length || 0
+      const state=item.locked?'已锁定':normalizeCardState(item.state)||'未标记'
+      el.dataset.state=state
+      const branchPill = item.branch ? '<span class="branch-pill">' + esc(item.branch) + '</span>' : ''
       el.innerHTML =
         '<div class="card-top"><span class="tag">' +
-        esc(item.type)+(item.locked?' · 锁定':item.state?' · '+esc(item.state):'') +
+        esc(item.type)+' · '+esc(state) +
         '</span>' +
-        (refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
+        branchPill +
+        (item.materialIndex?'<span class="card-meta">'+materials(project()).length+' 组</span>':refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
         '</div><strong>' +
         esc(item.title) +
         '</strong>'
@@ -1262,7 +1383,7 @@ function applySpotlight(activeHoverId = '') {
   const edgeLabels = labels.querySelectorAll('.rel')
   edgePaths.forEach((p) => {
     const idx = Number(p.dataset.edgeIdx)
-    const isAct = activeEdges.has(idx)
+    const isAct = activeEdges.has(idx)&&!(mode==='topic'&&shown[idx][3]==='edge')
     p.classList.toggle('is-edge-active', isAct)
     p.classList.toggle(
       'is-edge-dimmed',
@@ -1273,7 +1394,7 @@ function applySpotlight(activeHoverId = '') {
   })
   edgeLabels.forEach((lbl) => {
     const idx = Number(lbl.dataset.edgeIdx)
-    const isAct = activeEdges.has(idx)
+    const isAct = activeEdges.has(idx)&&mode!=='topic'
     lbl.classList.toggle('is-edge-active', isAct)
     lbl.classList.toggle(
       'is-edge-dimmed',
@@ -1306,6 +1427,21 @@ function renderPositions() {
         'px"></div>',
     )
     .join('')
+  topics.forEach((_,i)=>{
+    const members=layout.filter(n=>n.el.isConnected&&cards()[n.id]?.c===i)
+    const color=branchColor(i)
+    const topic=at('t'+i)
+    topic?.el.style.setProperty('--branch',color)
+    if(!members.length)return
+    const x=Math.min(...members.map(n=>n.x-n.w/2))-11
+    const y=Math.min(...members.map(n=>n.y-n.h/2))-11
+    const right=Math.max(...members.map(n=>n.x+n.w/2))+11
+    const bottom=Math.max(...members.map(n=>n.y+n.h/2))+11
+    const zone=document.createElement('div')
+    zone.className='cluster-zone'
+    zone.style.cssText='--branch:'+color+';left:'+x+'px;top:'+y+'px;width:'+(right-x)+'px;height:'+(bottom-y)+'px'
+    zones.append(zone)
+  })
   let svg =
       '<defs><marker id="tm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" stroke="var(--link)" stroke-width="1.6" fill="none"/></marker></defs>',
     chips = ''
@@ -1358,9 +1494,9 @@ function renderPositions() {
       ' C' +
       [cx1, cy1, cx2, cy2, ex, ey].join(' ') +
       '" fill="none" stroke="var(--link)" stroke-width="1.5"' +
-      (isTrunk ? '' : ' marker-end="url(#tm-arrow)"') +
+      (isTrunk || isTopicEdge ? '' : ' marker-end="url(#tm-arrow)"') +
       '/>'
-    if (!label) return
+    if (!label || isTopicEdge) return
     const pad = label.length * base * 0.44 + 10
     let lx = mx,
       ly = my
@@ -1394,11 +1530,13 @@ function renderPositions() {
       for (const offset of [16, -16, 28, -28]) {
         if (isClear(mx + nx * offset, my + ny * offset)) {
           lx = mx + nx * offset
+          found = true
           ly = my + ny * offset
           break
         }
       }
     }
+    if(!found)return
     used.push({ x: lx, y: ly, pad })
     chips +=
       '<span class="rel' +
@@ -1428,6 +1566,10 @@ function closeDialog() {
   root
     .querySelectorAll('header,footer,#tm-area,#tm-nav')
     .forEach((e) => (e.inert = false))
+  if (pendingExternalSync) {
+    pendingExternalSync = false
+    setTimeout(() => checkExternalSync(), 0)
+  }
 }
 function modal(name, title, body, cls = '') {
   v.search = false
@@ -1619,6 +1761,17 @@ function editor(id = '', prior = null) {
         ),
       ) +
       '</div>' +
+      field(
+        '所属子分支（可选）',
+        '<input id="tm-branch" maxlength="32" list="tm-branch-list" value="' +
+          esc(c.branch || '') +
+          '" placeholder="留空或填写子分支名，如 记忆画布 / 模型接入">' +
+          '<datalist id="tm-branch-list">' +
+          [...new Set(Object.values(cards()).map((x) => x.branch).filter(Boolean))]
+            .map((b) => '<option value="' + esc(b) + '"></option>')
+            .join('') +
+          '</datalist>',
+      ) +
       (id === 'cloud' && cards().rule
         ? btn('staff', '试改为店员核对', 'green')
         : '') +
@@ -1645,6 +1798,9 @@ function review(del = false) {
     $('#tm-summary').value.trim(),
     old?.refs || [],
   )
+  const branchVal = $('#tm-branch')?.value.trim() || ''
+  if (branchVal) c.branch = branchVal
+  else if (old && 'branch' in old) delete c.branch
   if (!id) {
     c.state='待确认'
     const key = 'n' + Date.now()
@@ -1688,6 +1844,7 @@ function applyEdit() {
   const { id } = draft
   commit('删除想法', () => {
     const p = project()
+    if(p.cards[id].materialIndex)p.dismissedMaterials=true
     delete p.cards[id]
     p.edges = p.edges.filter(([a, b]) => a !== id && b !== id)
     for (const positions of Object.values(p.pos)) delete positions[id]
@@ -1728,14 +1885,17 @@ function exportNotes(){
 }
 function reviewInbox(){
   const b=classifyCards(cards())
+  const titleKey=c=>String(c.title||'').trim().toLowerCase()
+  const lockedTitles=new Set(Object.values(cards()).filter(c=>c.locked).map(titleKey))
   const items=[...b.pending,...b.review]
   const renderRow=({id,card:c,state,bucket})=>{
     const tag=bucket==='review'?'旧卡待复核':(state||'待确认')
     const originLabel=c.origin?` · ${esc(c.origin)}`:''
     const refText=Array.isArray(c.refs)&&c.refs.length?`${c.refs.length} 段出处`:'依据待补'
-    const lockTag=c.locked?' · 已锁定冲突':''
+    const needsReview=!c.locked && lockedTitles.has(titleKey(c))
+    const lockTag=c.locked?' · 已锁定冲突':needsReview?' · 与锁定卡同名，请对照内容':''
     const quick=(!c.locked)
-      ? `<div class="inbox-row-actions">${btn('quickState:'+id+':已确认','确认','green')}${btn('quickState:'+id+':已否决','驳回','outline')}</div>`
+      ? `<div class="inbox-row-actions">${needsReview?btn('hit:'+id+':0','查看','outline'):btn('quickState:'+id+':已确认','确认','green')}${btn('quickState:'+id+':已否决','驳回','outline')}</div>`
       : '<div class="inbox-row-actions"><span class="dim">请先解锁</span></div>'
     return `<div class="inbox-row">${btn('hit:'+id+':0',esc((topics[c.c]||'未分类')+' · '+c.title)+
       `<span class="dim"> · [${esc(tag)}${lockTag}]${originLabel} · ${refText}</span>`,'entry')}${quick}</div>`
@@ -1759,7 +1919,7 @@ function checkProject(raw){
         !Array.isArray(c.refs) || !c.refs.every(([k,i])=>Number.isInteger(k)&&Number.isInteger(i)&&i>=0&&typeof p.chats[k]?.[i+1]==='string'))
       throw Error('想法或原话引用无效')
     const normState = normalizeCardState(c.state) || undefined
-    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),origin:['api','antigravity','codex'].includes(c.origin)?c.origin:'import',locked:c.locked===true,state:normState}
+    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),...(c.materialIndex===true?{materialIndex:true}:{}),origin:['api','antigravity','codex'].includes(c.origin)?c.origin:'import',locked:c.locked===true,state:normState}
   }
   const valid = id=>Object.hasOwn(cards,id) || isTopic(id,p.topics)
   if (!p.edges.every(e=>strings(e)&&e.length===3&&valid(e[0])&&valid(e[1]))) throw Error('关系引用无效')
@@ -1769,6 +1929,9 @@ function checkProject(raw){
     if(/^[a-f0-9-]{36}$/i.test(id)&&Number.isInteger(item?.chat)&&p.chats[item.chat]&&Array.isArray(meta[item.chat])) antigravity[id]={chat:item.chat}
   }
   const agents = p.agents && typeof p.agents === 'object' ? p.agents : {}
+  for(const a of Object.values(agents)){
+    if(a.tasks!==undefined&&(!Array.isArray(a.tasks)||a.tasks.some(t=>!t||typeof t.taskName!=='string'||!t.taskName||t.taskName.length>64||typeof t.currentTask!=='string'||(t.nextSteps!==undefined&&!strings(t.nextSteps)))))throw Error('任务分支格式无效')
+  }
   const handoffs = Array.isArray(p.handoffs) ? p.handoffs : []
   const organized = p.organized && typeof p.organized === 'object' ? p.organized : {}
   const syncConfig = { ...defaultSyncConfig(p), enabled: false }
@@ -1938,7 +2101,7 @@ function organizeSaved(k){
   pushSlice(0, rows.length, '全量')
   modal('organizeSaved','整理 · '+name,
     field('消息范围',pick('saved-range',batches.map((b,i)=>[i,(b.group==='仅新增'?'仅整理新增：':'')+'第 '+(b.indices[0]+1)+' 至 '+(b.indices.at(-1)+1)+' 条消息']),0))+
-    '<textarea readonly id="tm-text" rows="7"></textarea><p class="dim">复用原始对话，不重复保存。API 只发送本批正文和当前主题名。</p>'+
+    '<textarea readonly id="tm-text" rows="7"></textarea><p class="dim">预览本地过滤后的正文，原话仍保留。选择 API 时只发送预览内容和主题名。</p>'+
     '<div id="tm-err" class="red" role="alert"></div>'+btn('addChat','离线预览','outline')+
     (isAiReady()?btn('organize','发送本批给 API 整理','solid'):'')+
     '<section id="tm-review"></section>')
@@ -1948,7 +2111,7 @@ function organizeSaved(k){
     $('#tm-review').replaceChildren()
     const indices=batches[range.value].indices
     const batch=indices.map(i=>rows[i])
-    input.value=batch.join('\n\n')
+    input.value=filterRows(batch).lines.join('\n\n')
     input.syncPlan={saved:k,owner:project(),plan:{start:0,indices,batch}}
     $('#tm-err').textContent=sensitiveLines(batch).length?'疑似含敏感信息，请核对。':''
   }
@@ -2231,7 +2394,9 @@ async function previewChat(ai) {
     err.textContent = '这段原文已导入当前项目。若来自其他会话，请填写不同来源名称。'
     return
   }
-  if(ai && sensitiveLines([...rows,...topics]).length){
+  const filtered=filterRows(rows)
+  if(!filtered.lines.length){err.textContent='本批仅含日志、附件或无效信息，没有候选。';return}
+  if(ai && sensitiveLines([...filtered.lines,...topics]).length){
     err.textContent='检测到可能的联系方式或密钥，请先脱敏或使用离线预览。未调用 API。'
     return
   }
@@ -2243,14 +2408,14 @@ async function previewChat(ai) {
       review.textContent = '正在整理，请稍候…'
       const response = await aiRequest('/api/ai/organize', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({rows,topics,apiConfig:getApiPayload()})
+        body:JSON.stringify({rows:filtered.lines,topics,apiConfig:getApiPayload()})
       })
       const result = await response.json()
       if (!response.ok || !result.ok) throw Error(result.error || '整理失败')
       items = result.ideas
     } else {
       const distinct = new Map()
-      rows.forEach((line,i)=>{
+      filtered.lines.forEach((line,i)=>{
         const s = line.trim()
         if (!s) return
         if (!distinct.has(s)) distinct.set(s,{type:'想法',title:s.slice(0,24),summary:s.slice(0,180),topic:null,lines:[]})
@@ -2260,6 +2425,7 @@ async function previewChat(ai) {
     }
     if (draft !== pending || !input.isConnected) return
     if (!items.length) throw Error('没有识别出有效想法，请检查原文或改用离线预览')
+    items=mapIdeas(items,filtered.groups)
     pending.choices = prepareTopics(topics,items)
     const options = pending.choices.map((name,i)=>[i,i<topics.length?name:'＋ '+name])
     candidates(project(),rows,items)
@@ -2335,7 +2501,7 @@ function renderHub() {
       desktop,
     })
   } else {
-    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental })
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental, reviewCount:reviewBatch(project(),topics).pending })
   }
 }
 
@@ -2375,17 +2541,59 @@ async function runMcpAction(actionName, target) {
 }
 
 let checkingSync = false
-async function checkExternalSync() {
-  if (!desktop?.checkSync || checkingSync || dialog || draft) return
-  const tag = document.activeElement?.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+let pendingExternalSync = false
+async function checkExternalSync({ force = false } = {}) {
+  if (!desktop?.checkSync || checkingSync) return
+  if (!force) {
+    if (dialog || draft) {
+      pendingExternalSync = true
+      return
+    }
+    const tag = document.activeElement?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      pendingExternalSync = true
+      return
+    }
+  }
   checkingSync = true
   try {
-    const res = await desktop.checkSync()
+    const res = force ? { changed: true } : await desktop.checkSync()
     if (res?.changed) {
-      const prev = { screen: v.screen, agentId: v.agentId, agentTab: v.agentTab }
+      pendingExternalSync = false
+      const prevProjectId = project()?.id || ''
+      const prevView = {
+        screen: v.screen,
+        agentId: v.agentId,
+        agentTab: v.agentTab,
+        z: v.z,
+        x: v.x,
+        y: v.y,
+        folded: Array.isArray(v.folded) ? v.folded.slice() : [],
+        id: v.id,
+        topic: v.topic,
+        query: v.query,
+        search: v.search,
+        panel: v.panel,
+        detail: v.detail,
+      }
       restore()
-      v = { ...v, ...prev }
+      let nextP = v.p
+      if (prevProjectId) {
+        const foundIdx = data.projects.findIndex((p) => p.id === prevProjectId)
+        if (foundIdx >= 0) nextP = foundIdx
+      }
+      const nextProj = data.projects[nextP] || data.projects[0]
+      const keepId = prevView.id && nextProj?.cards?.[prevView.id] ? prevView.id : ''
+      const keepTopic = Number.isInteger(prevView.topic) && prevView.topic >= 0 && nextProj?.topics?.[prevView.topic] ? prevView.topic : -1
+      v = {
+        ...v,
+        ...prevView,
+        p: nextP,
+        id: keepId,
+        topic: keepTopic,
+        detail: keepId ? prevView.detail : '',
+        panel: keepId || keepTopic >= 0 ? prevView.panel : false,
+      }
       draw()
       notify('检测到 Agent 通过 MCP 写入新进度，已自动同步')
     }
@@ -2393,11 +2601,16 @@ async function checkExternalSync() {
   finally { checkingSync = false }
 }
 if (desktop?.checkSync) {
-  window.addEventListener('focus', checkExternalSync)
-  setInterval(checkExternalSync, 3500)
+  desktop.onExternalChange?.(() => checkExternalSync())
+  window.addEventListener('focus', () => checkExternalSync())
+  document.addEventListener('focusout', () => {
+    if (pendingExternalSync) setTimeout(() => checkExternalSync(), 50)
+  })
+  setInterval(() => checkExternalSync(), 3500)
 }
 
 let syncingIncremental = false
+let lastAutoTickAt = 0
 async function runProjectIncrementalSync({ silent = false } = {}) {
   if (!desktop?.scanBound || syncingIncremental) return
   if (silent && (dialog || draft)) return
@@ -2415,6 +2628,7 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
   }
 
   syncingIncremental = true
+  lastAutoTickAt = Date.now()
   if (!silent) draw()
   try {
     const scanRes = await desktop.scanBound({
@@ -2429,27 +2643,23 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       if (!silent) notify(scanRes?.error || '增量扫描失败')
       return
     }
-    const aiReady = isAiReady() && !pRef.localOnly
-    const organizeFn = aiReady
-      ? async (rows, topicNames) => {
-          const response = await aiRequest('/api/ai/organize', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rows, topics: topicNames, apiConfig: getApiPayload() }),
-          })
-          const result = await response.json()
-          if (!response.ok || !result.ok) throw Error(result.error || '整理失败')
-          return result.ideas
-        }
-      : null
-
+    // Automatic capture is always local, even when the project has a model configured.
+    if(project()!==pRef || dialog || draft || (silent&&!defaultSyncConfig(pRef).enabled))return
+    if((await desktop.checkSync()).changed){await checkExternalSync();return}
+    if(project()!==pRef || dialog || draft)return
+    const prevErr = defaultSyncConfig(pRef).lastError
+    const prevMatched = defaultSyncConfig(pRef).lastMatchedCount
+    const matchedTotal = (scanRes.codex?.length || 0) + (scanRes.antigravity?.length || 0)
     const working = snapshot({ projects: [project()] }).projects[0]
     const result = await runIncrementalSync(working, {
       codexSessions: scanRes.codex || [],
       antigravitySessions: scanRes.antigravity || [],
-      organizeFn,
-      aiEnabled: aiReady,
+      aiEnabled: false,
     })
+    working.syncConfig.lastMatchedCount = matchedTotal
+    if (matchedTotal === 0 && result.newMessages === 0) {
+      working.syncConfig.lastSummary = '未匹配到绑定目录会话（请核对工作区路径）'
+    }
 
     const hasDataChange = result.newMessages > 0 || result.processedMessages > 0 || result.createdCards > 0
     if (hasDataChange) {
@@ -2467,11 +2677,12 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       })
     } else {
       project().syncConfig = working.syncConfig
-      save()
+      const metaChanged = !silent || !result.ok || working.syncConfig.lastError !== prevErr || matchedTotal !== prevMatched
+      if (metaChanged) save()
       draw()
     }
     if (!silent || hasDataChange || !result.ok) {
-      notify(`增量同步：${result.summary}`)
+      notify(`增量同步：${working.syncConfig.lastSummary}`)
     }
   } catch (err) {
     if (!silent) notify(err?.message || '增量同步失败')
@@ -2481,7 +2692,12 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
   }
 }
 if (desktop?.scanBound) {
-  setInterval(() => runProjectIncrementalSync({ silent: true }), 60000)
+  setInterval(() => {
+    const cfg = defaultSyncConfig(project())
+    if (!cfg.enabled) return
+    if (Date.now() - lastAutoTickAt < cfg.intervalSec * 1000) return
+    runProjectIncrementalSync({ silent: true })
+  }, 10000)
 }
 
 function acceptChat() {
@@ -2814,6 +3030,10 @@ function act(action) {
       return editor(draft.id, draft.c)
     case 'apply':
       return applyEdit()
+    case 'deepReview': return openDeepReview()
+    case 'canvasReview': return openDeepReview(true)
+    case 'discoverBranches': return openDiscoverBranches()
+    case 'recall': return openRecall()
     case 'viewHub':
       return go({ screen: 'hub' }, false)
     case 'viewCanvas':
@@ -2870,6 +3090,19 @@ function act(action) {
       const nextPath = $('#agent-path-input')?.value.trim() || ''
       const nextTask = $('#agent-task-input')?.value.trim() || ''
       const pRef = project()
+      const owner=ensureProjectAgents(pRef)[b]
+      const now=new Date().toISOString()
+      const tasks=(owner.tasks||[]).map((t,i)=>{
+        const currentTask=$('[data-task-index="'+i+'"]')?.value.trim()??t.currentTask
+        return currentTask===t.currentTask?t:{...t,currentTask,updatedAt:now}
+      })
+      const name=$('#branch-name').value.trim(),progress=$('#branch-progress').value.trim()
+      if(name||progress){
+        const taskName=[$('#branch-parent').value,name].filter(Boolean).join('/')
+        if(!name||name.includes('/')||taskName.length>64)return notify('请填写分支名，不含 /，完整路径最多 64 字')
+        if(taskName===(owner.primaryTask||'主任务')||tasks.some(t=>t.taskName===taskName))return notify('该位置已有同名分支')
+        tasks.push({taskName,currentTask:progress||'待开始',updatedAt:now,status:'standby'})
+      }
       const shouldAutoRule = pRef.agents?.[b]?.autoRule !== false
       commit('更新 Agent 状态与位置', () => {
         const p = project()
@@ -2878,8 +3111,8 @@ function act(action) {
           p.agents[b] = {
             ...p.agents[b],
             workspacePath: nextPath,
-            currentTask: nextTask,
-            updatedAt: new Date().toISOString(),
+            currentTask: nextTask,tasks,
+            updatedAt: owner.currentTask===nextTask?owner.updatedAt:now,
           }
         }
       })
@@ -3010,14 +3243,20 @@ function act(action) {
       return notify('已复制无缝接手包（可直接贴给任何 AI）')
     }
     case 'toggleAutoSync': {
-      return commit('切换项目增量自动同步', () => {
+      let enabledNow = false
+      commit('切换项目增量自动同步', () => {
         const p = project()
         const cur = defaultSyncConfig(p)
-        p.syncConfig = { ...cur, enabled: !cur.enabled }
+        enabledNow = !cur.enabled
+        p.syncConfig = { ...cur, enabled: enabledNow }
       })
+      if (enabledNow) runProjectIncrementalSync({ silent: false })
+      return
     }
     case 'runIncrementalSync':
       return runProjectIncrementalSync({ silent: false })
+    case 'manageSyncWorkspaces':
+      return openSyncWorkspacesModal()
     case 'reloadWarehouse':
       if (!desktop) return
       try {
@@ -3097,6 +3336,7 @@ q.addEventListener('keydown', (e) => {
   }
 })
 root.addEventListener('keydown', (e) => {
+  if (dlg.inert)return
   if (e.key === 'Escape') {
     e.preventDefault()
     if (v.memory && !dialog) go({ memory: false }, false)
@@ -3612,10 +3852,17 @@ function traceCard() {
   )
 }
 const levels = ['直接影响', '连带影响', '预计不受影响']
+const providers = {
+  deepseek: {name:'DeepSeek',url:'https://api.deepseek.com',model:'deepseek-flash'},
+  qwen: {name:'通义千问（阿里云百炼 · 北京）',url:'https://dashscope.aliyuncs.com/compatible-mode/v1',model:'qwen-plus'},
+  openai: {name:'OpenAI',url:'https://api.openai.com/v1',model:'gpt-4o-mini'},
+}
 function openAiConfig() {
+  const initial=aiConfig.ollama?'local':!aiConfig.useCustom?'default':
+    Object.hasOwn(providers,aiConfig.provider)?aiConfig.provider:'custom'
   const serverBadge = aiServer.serverKeyConfigured
-    ? '服务端已内置 OpenCSG 密钥（开箱即用）'
-    : '未检测到服务端 OPENCSG_API_KEY'
+    ? '环境变量（已检测到密钥）'
+    : '环境变量（未设置 OPENCSG_API_KEY）'
   modal(
     'aiConfig',
     'AI 模型接入设置',
@@ -3623,29 +3870,31 @@ function openAiConfig() {
       (aiConfig.enabled ? 'checked' : '') +
       '>启用 API 整理（发送前手动选择）</label>' +
       field(
-        '接入方式',
+        '模型服务商',
         pick(
           'ai-mode',
           [
-            ['default', '服务端 OpenCSG（' + (aiServer.serverKeyConfigured ? '已内置密钥' : '未配置密钥') + '）'],
-            ['custom', '自定义 OpenAI 兼容接口'],
+            ...Object.entries(providers).map(([id,p])=>[id,p.name]),
+            ['default', 'OpenCSG'],
+            ['custom', '其他服务商（自定义兼容接口）'],
             ['local','本机 Ollama（需先启动服务）'],
           ],
-          aiConfig.ollama ? 'local' : aiConfig.useCustom ? 'custom' : 'default',
+          initial,
         ),
       ) +
       '<div id="ai-default-fields" ' +
       (aiConfig.useCustom ? 'hidden' : '') +
       '>' +
       '<div class="block dim">' +
-      esc(serverBadge) +
-      '<br>接口：' +
+      '接口：' +
       esc(aiServer.defaultBaseUrl) +
       '</div>' +
+      field('密钥来源',pick('csg-source',[['env',serverBadge],['manual','手动输入']],aiConfig.manualOpenCSG?'manual':'env')) +
+      field('OpenCSG 网关 API Key','<input id="csg-key" type="password" autocomplete="off" placeholder="gw-sk-…">') +
       field(
         '模型名称（可选覆盖）',
         '<input id="ai-model" value="' +
-          esc(aiConfig.model) +
+          esc(initial==='default'?aiConfig.model:'') +
           '" placeholder="' +
           esc(aiServer.defaultModel) +
           '">',
@@ -3655,24 +3904,25 @@ function openAiConfig() {
       (aiConfig.useCustom ? '' : 'hidden') +
       '>' +
       field(
-        'API Base URL',
+        '接口地址（Base URL）',
         '<input id="ai-base-url" value="' +
           esc(aiConfig.baseUrl) +
           '" placeholder="https://api.openai.com/v1">',
       ) +
       field(
-        '模型名称',
+        '模型名称（可自定义）',
         '<input id="ai-custom-model" value="' +
           esc(aiConfig.model) +
           '" placeholder="deepseek-chat / gpt-4o-mini">',
       ) +
       field(
-        'API Key（仅当前页面有效）',
-        '<input id="ai-api-key" type="password" value="' +
-          esc(aiConfig.apiKey) +
+        'API Key',
+        '<input id="ai-api-key" type="password" autocomplete="off" value="' +
+          esc(aiConfig.useCustom?aiConfig.apiKey:'') +
           '" placeholder="sk-...">',
       ) +
       '</div>' +
+      '<div id="vault-field" hidden><label class="rule-check"><input type="checkbox" id="remember-key">在此电脑记住密钥</label><div class="dim" id="vault-hint"></div></div>'+
       '<div id="ai-test-status" class="dim">本次会话已调用 ' +
       aiStats.calls +
       ' 次 · 共 ' +
@@ -3683,54 +3933,146 @@ function openAiConfig() {
       btn('saveAiConfig', '保存设置', 'solid') +
       '</div>',
   )
-  $('#ai-api-key').parentElement.hidden=!!aiConfig.ollama
-  $('#tm-ai-mode')?.addEventListener('change', (e) => {
-    const local=e.target.value==='local'
-    const custom = e.target.value !== 'default'
-    const url=$('#ai-base-url')
-    if(local){
-      url.value='http://127.0.0.1:11434'
-      $('#ai-custom-model').value='qwen3.5:4b-q4_K_M'
-      $('#ai-api-key').value=''
-    } else if(url.value.startsWith('http://127.0.0.1:11434')) url.value=''
-    $('#ai-api-key').parentElement.hidden=local
-    $('#ai-default-fields').hidden = custom
-    $('#ai-custom-fields').hidden = !custom
+  const mode=$('#tm-ai-mode'),url=$('#ai-base-url'),key=$('#ai-api-key'),model=$('#ai-custom-model')
+  const status=$('#ai-test-status')
+  const source=$('#tm-csg-source'),csgKey=$('#csg-key')
+  if(initial==='default'&&aiConfig.manualOpenCSG)csgKey.value=aiConfig.apiKey
+  csgKey.parentElement.hidden=source.value!=='manual'
+  source.addEventListener('change',()=>{
+    csgKey.value=''
+    csgKey.parentElement.hidden=source.value!=='manual'
+    status.textContent=''
+    if(source.value==='manual')csgKey.focus()
   })
-}
-function applyAiConfig(close = true) {
-  const ollama=$('#tm-ai-mode').value==='local'
-  const custom = ollama || $('#tm-ai-mode').value === 'custom'
-  aiConfig = {
-    enabled: !!$('#ai-enabled')?.checked,
-    useCustom: custom, ollama,
-    baseUrl: ($('#ai-base-url')?.value || '').trim(),
-    model: (custom ? $('#ai-custom-model')?.value : $('#ai-model')?.value || '').trim(),
-    apiKey: ($('#ai-api-key')?.value || '').trim(),
+  const remember=$('#remember-key'),hint=$('#vault-hint')
+  let lookup=0,timer
+  async function checkVault(){
+    const request=++lookup
+    clearTimeout(timer)
+    remember.checked=false
+    remember.dataset.saved=''
+    const config=readAiForm()
+    const manual=config.manualOpenCSG || (config.useCustom&&!config.ollama)
+    $('#vault-field').hidden=!manual
+    if(!manual)return
+    const input=config.useCustom?key:csgKey
+    input.placeholder=config.useCustom?'sk-…':'gw-sk-…'
+    remember.disabled=true
+    hint.textContent='密钥仅本次有效。Windows 桌面版可为 HTTPS 接口保存密钥。'
+    if(!desktop?.credential||!/^https:\/\//i.test(config.useCustom?config.baseUrl:aiServer.defaultBaseUrl))return
+    hint.textContent='正在检查 Windows 凭据管理器…'
+    const result=await desktop.credential('exists',{...config,apiKey:''}).catch(()=>null)
+    if(request!==lookup||!remember.isConnected)return
+    if(!result?.ok){
+      hint.textContent='无法访问 Windows 凭据管理器，手填密钥仅本次有效。'
+      return
+    }
+    remember.disabled=false
+    remember.checked=result.found
+    remember.dataset.saved=result.found?'yes':''
+    if(result.found)input.placeholder='已保存 · 留空继续使用，输入新密钥可替换'
+    hint.textContent=result.found?'已保存在 Windows 凭据管理器。取消勾选并保存设置即可删除。':'勾选后保存到 Windows 凭据管理器，否则仅本次有效。'
   }
+  source.addEventListener('change',checkVault)
+  const names={...aiConfig.providerModels}
+  let previous=initial
+  function selectProvider(reset){
+    const id=mode.value,preset=providers[id],local=id==='local'
+    $('#ai-default-fields').hidden=id!=='default'
+    $('#ai-custom-fields').hidden=id==='default'
+    key.parentElement.hidden=local
+    url.readOnly=!!preset
+    if(reset){
+      key.value=''
+      csgKey.value=''
+      if(previous==='default')names.default=$('#ai-model').value.trim()
+      if(providers[previous])names[previous]=model.value.trim()
+      previous=id
+      model.value=preset?(names[id]||preset.model):(local?'qwen3.5:4b-q4_K_M':'')
+      url.value=local?'http://127.0.0.1:11434':''
+      $('#ai-model').value=names.default||''
+      status.textContent=''
+    }
+    if(preset){
+      url.value=preset.url
+      if(!model.value)model.value=preset.model
+    }
+  }
+  selectProvider(false)
+  checkVault()
+  mode.addEventListener('change',()=>{selectProvider(true);checkVault()})
+  url.addEventListener('input',()=>{
+    key.value=''
+    lookup++
+    remember.checked=false
+    remember.disabled=true
+    remember.dataset.saved=''
+    clearTimeout(timer)
+    timer=setTimeout(()=>{if(remember.isConnected)checkVault()},350)
+  })
+  for(const input of dlg.querySelectorAll('input'))input.addEventListener('input',()=>{status.textContent=''})
+}
+function readAiForm(){
+  const provider=$('#tm-ai-mode').value
+  const ollama=provider==='local',custom=provider!=='default'
+  const manualOpenCSG=!custom&&$('#tm-csg-source').value==='manual'
+  return {
+    rememberKey:$('#remember-key').checked && !!$('#remember-key').dataset.saved,
+    provider,enabled:$('#ai-enabled').checked,useCustom:custom,ollama,manualOpenCSG,
+    baseUrl:custom?(providers[provider]?.url||$('#ai-base-url').value.trim()):'',
+    model:(custom?$('#ai-custom-model'):$('#ai-model')).value.trim(),
+    apiKey:manualOpenCSG?$('#csg-key').value.trim():custom&&!ollama?$('#ai-api-key').value.trim():'',
+  }
+}
+async function applyAiConfig(close = true) {
+  const next=readAiForm()
+  const providerModels={...aiConfig.providerModels}
+  const remember=$('#remember-key')
+  if(dlg.inert)return
+  const deleting=remember.dataset.saved&&!remember.checked
+  if((next.enabled||remember.checked)&&!deleting&&(next.manualOpenCSG||next.useCustom&&!next.ollama)&&!next.apiKey&&!next.rememberKey)
+    return notify('请先输入所选服务商的 API Key')
+  if(deleting||remember.checked&&next.apiKey){
+    dlg.inert=true
+    const result=await desktop.credential(deleting?'delete':'write',deleting?{...next,apiKey:''}:next).catch(()=>null)
+    dlg.inert=false
+    if(!result?.ok||!result.found)return notify('Windows 凭据操作失败，设置未更新')
+    if(!deleting){
+      next.rememberKey=true
+      next.apiKey=''
+    }
+    if(deleting&&!next.apiKey)next.enabled=false
+  }
+  if(providers[next.provider]||next.provider==='default')providerModels[next.provider]=next.model
+  aiConfig={...next,providerModels}
   saveAiConfig()
   updateAiButton()
   updateComposer()
   if (close) {
     closeDialog()
-    notify(isAiReady() ? 'AI 已启用 · ' + activeModelName() : '已保存 AI 设置')
+    notify(deleting?'已删除此接口的 Windows 凭据':isAiReady() ? 'AI 已启用 · ' + activeModelName() : '已保存 AI 设置')
   }
 }
 async function testAiConnection() {
-  applyAiConfig(false)
+  const config=readAiForm()
   const box = $('#ai-test-status')
-  if (box) box.textContent = '正在测试连接 ' + activeModelName() + '…'
+  const current=()=>box?.isConnected&&JSON.stringify(config)===JSON.stringify(readAiForm())
+  if((config.manualOpenCSG||config.useCustom&&!config.ollama)&&!config.apiKey&&!config.rememberKey){
+    box.textContent='请先输入所选服务商的 API Key'
+    return
+  }
+  box.textContent = '正在测试连接 ' + (config.model||aiServer.defaultModel) + '…'
   try {
     const resp = await aiRequest('/api/ai/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiConfig: getApiPayload() }),
+      body: JSON.stringify({ apiConfig: config }),
     })
     const res = await resp.json()
     if (!resp.ok || !res.ok) throw new Error(res.error || '连接失败')
     aiStats.calls++
     aiStats.totalTokens += res.usage?.total_tokens || 0
-    if (box) {
+    if (current()) {
       box.innerHTML =
         '<span class="green">连接成功</span> · ' +
         esc(res.model) +
@@ -3741,10 +4083,12 @@ async function testAiConnection() {
         ' tokens'
     }
   } catch (err) {
-    if (box) {
+    if (current()) {
       box.innerHTML =
         '<span class="red">连接失败：</span>' +
-        esc(err instanceof Error ? err.message : '未知错误')
+        esc(/返回 401/.test(err.message)
+          ? (config.provider==='default'?'OpenCSG 验证失败。请在密钥来源中选择手动输入，使用已启用的 gw-sk- 网关密钥。':'请确认密钥有效且属于所选服务商。')
+          : err instanceof Error ? err.message : '未知错误')
     }
   }
 }
@@ -4333,3 +4677,420 @@ new ResizeObserver(() => {
 }).observe(root)
 
 
+
+function openRecall(){
+  const owner=project()
+  modal('recall','按任务找记忆',
+    '<p class="dim">仅搜索「'+esc(owner.name)+'」的卡片及直接关联。待复核和历史内容仅供参考。</p>'+
+    '<form id="recall-form" class="row"><input id="recall-task" aria-label="当前任务" placeholder="例如，继续优化画布" maxlength="500" required>'+
+    '<button type="submit" class="solid">离线查找</button></form>'+
+    '<p class="dim" id="recall-status" role="status"></p><div id="recall-results"></div>','agent-panel')
+  const task=$('#recall-task'),status=$('#recall-status'),results=$('#recall-results')
+  let rev=0
+  const current=n=>task.isConnected&&n===rev&&owner===project()
+  task.oninput=()=>{rev++;results.replaceChildren();status.textContent=''}
+  const labels={redline:'已锁定',history:'历史',pending:'待确认',review:'待复核',consensus:'有效'}
+  function row(c){
+    const tag=[labels[c.bucket],c.state,c.topic].filter(Boolean)
+    const why=c.via?'关联 · '+c.via.relation+' · '+(owner.cards[c.via.from]?.title||''):c.matched?.join('、')
+    return '<article class="recall-item"><div class="dim">'+esc([...new Set(tag)].join(' · '))+'</div>'+
+      '<button type="button" class="green" data-recall="'+esc(c.id)+'">'+esc(c.title)+'</button>'+
+      '<p>'+esc(c.summary)+'</p>'+(why?'<small>'+esc(why)+'</small>':'')+
+      (c.evidence.length?'<details><summary>查看原话摘录 · '+c.evidence.length+'</summary>'+
+        c.evidence.map(x=>'<small>'+esc(x.session)+' · 第 '+x.line+' 条 '+esc(x.meta)+'</small><p>'+esc(x.quote)+(x.truncated?'…':'')+'</p>').join('')+'</details>':
+        '<small> · 暂无可用原话</small>')+'</article>'
+  }
+  results.addEventListener('click',e=>{
+    const b=e.target.closest('[data-recall]')
+    if(!b||owner!==project()||!Object.hasOwn(owner.cards,b.dataset.recall))return
+    closeDialog()
+    go({screen:'canvas',multi:false,box:false},false)
+    focus(b.dataset.recall)
+  })
+  task.form.onsubmit=async event=>{
+    event.preventDefault()
+    const n=++rev,query=task.value.trim()
+    results.replaceChildren()
+    if(!query){status.textContent='请输入任务。';return}
+    status.textContent='正在查找…'
+    try{
+      const data=await desktop.recall(owner.id||owner.name,query)
+      if(!current(n))return
+      if(data.error||data.project!==owner.name||data.projectId!==owner.id){status.textContent=data.error||'项目已变化，请刷新后重试。';return}
+      const {matches,constraints,goals,progress,total}=data
+      status.textContent=total?'找到 '+total+' 条，显示 '+matches.length+' 条。点标题回到画布。':'没有匹配的卡片。可换关键词，或在原文中搜索。'
+      results.innerHTML=(constraints.length?'<h4>有效约束与锁定项</h4>'+constraints.map(row).join(''):'')+
+        (goals.length||progress.length?'<details><summary>项目目标与进度</summary>'+goals.map(row).join('')+
+          progress.map(a=>'<p>'+esc(a.agent)+' · '+esc(a.task)+'</p>').join('')+'</details>':'')+
+        (matches.length?'<h4>任务相关记忆</h4>':'')+'<div id="recall-options"></div><div id="recall-list">'+matches.map(row).join('')+'</div>'
+      if(!isAiReady()||matches.length<2)return
+      const candidates=matches.map(c=>({title:String(c.title||'').slice(0,100),summary:String(c.summary||'').slice(0,240)}))
+      const options=$('#recall-options'),list=$('#recall-list')
+      if(sensitiveLines([query,...candidates.flatMap(c=>[c.title,c.summary])]).length){
+        options.textContent='可能含敏感信息，仅显示离线结果。'
+        return
+      }
+      options.innerHTML='<details><summary>可选 · AI 排序</summary><p>仅发送任务和下列候选标题、摘要给 '+esc(activeModelName())+'。请先核对。</p>'+
+        '<pre>'+esc([query,...candidates.map(c=>c.title+'\n'+c.summary)].join('\n\n'))+'</pre>'+
+        '<button type="button" class="outline">发送并重新排序</button></details>'
+      const send=options.querySelector('button')
+      send.onclick=async()=>{
+        if(!current(n)||!isAiReady())return
+        send.disabled=true
+        status.textContent='正在排序…'
+        try{
+          const res=await aiRequest('/api/ai/rank',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({task:query,candidates,apiConfig:getApiPayload()})})
+          const out=await res.json()
+          if(!current(n))return
+          if(!out.ok)throw Error()
+          list.innerHTML=out.order.map(i=>row(matches[i])).join('')
+          status.textContent='已按 AI 建议排序。卡片内容和状态保持原样。'
+          options.innerHTML='<button class="green" type="button">恢复离线顺序</button>'
+          options.querySelector('button').onclick=()=>task.form.requestSubmit()
+        }catch{
+          if(current(n)){status.textContent='排序失败，已保留离线结果。';send.disabled=false}
+        }
+      }
+    }catch{if(current(n))status.textContent='读取失败，请检查项目是否已保存。'}
+  }
+}
+
+function normalizeWsPath(p) {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([a-z]):/i, (_, d) => d.toUpperCase() + ':')
+}
+async function openSyncWorkspacesModal() {
+  const p = project()
+  const syncCfg = defaultSyncConfig(p)
+  const baseDirs = new Set()
+  for (const a of Object.values(p.agents || {})) {
+    const norm = normalizeWsPath(a?.workspacePath)
+    if (norm && norm !== '未关联目录') baseDirs.add(norm)
+  }
+  if (p.agWorkspace) {
+    const norm = normalizeWsPath(p.agWorkspace)
+    if (norm && norm !== '未关联目录') baseDirs.add(norm)
+  }
+  const extraDirs = syncCfg.extraWorkspaces.map(normalizeWsPath).filter(Boolean)
+  const allBoundKeys = new Set([...baseDirs, ...extraDirs].map((d) => d.toLowerCase()))
+
+  const saveExtraDirs = (nextList, label) => {
+    const dedup = []
+    const seen = new Set()
+    for (const raw of nextList) {
+      const norm = normalizeWsPath(raw)
+      if (!norm) continue
+      const key = norm.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      dedup.push(norm)
+    }
+    commit(label, () => {
+      const cur = project()
+      cur.syncConfig = { ...defaultSyncConfig(cur), extraWorkspaces: dedup }
+    })
+    openSyncWorkspacesModal()
+  }
+
+  const baseHtml = baseDirs.size
+    ? [...baseDirs]
+        .map((d) => '<div class="sync-ws-row"><span class="sync-ws-path" title="' + esc(d) + '">' + esc(d) + '</span><span class="sync-ws-tag">Agent 默认</span></div>')
+        .join('')
+    : '<p class="dim">暂无 Agent 默认工作区，可在下方直接添加。</p>'
+
+  const extraHtml = extraDirs.length
+    ? extraDirs
+        .map(
+          (d, i) =>
+            '<div class="sync-ws-row"><span class="sync-ws-path" title="' + esc(d) + '">' + esc(d) + '</span>' +
+            '<button type="button" class="outline danger-btn sync-ws-del" data-idx="' + i + '">移除</button></div>',
+        )
+        .join('')
+    : '<p class="dim">尚未添加额外监控目录。</p>'
+
+  modal(
+    'syncWorkspaces',
+    '增量采集监控目录 · ' + p.name,
+    '<p class="dim">仅监听下列目录及其<b>子目录</b>中的 Codex / Antigravity 对话，绝不反向扫描父目录或无关项目；自动采集固定纯本地过滤、不调用模型。</p>' +
+      '<h4>Agent 默认工作区（自动覆盖子目录）</h4>' +
+      '<div class="sync-ws-list">' + baseHtml + '</div>' +
+      '<h4>额外监控目录（' + extraDirs.length + '）</h4>' +
+      '<div class="sync-ws-list" id="sync-ws-extra">' + extraHtml + '</div>' +
+      '<div class="sync-ws-add">' +
+      '<input id="sync-ws-input" type="text" placeholder="输入目录路径，如 D:/Users/.../ocps盐城比赛">' +
+      '<button type="button" class="solid" id="sync-ws-add">添加</button>' +
+      (desktop?.pickDirectory ? '<button type="button" class="outline" id="sync-ws-pick">选择文件夹</button>' : '') +
+      '</div>' +
+      '<div class="sync-ws-interval">' +
+      '<label for="sync-interval">自动同步间隔</label>' +
+      '<select id="sync-interval">' +
+      [
+        [30, '每 30 秒'],
+        [60, '每 1 分钟'],
+        [180, '每 3 分钟'],
+        [300, '每 5 分钟'],
+      ]
+        .map(([sec, lbl]) => '<option value="' + sec + '"' + (syncCfg.intervalSec === sec ? ' selected' : '') + '>' + lbl + '</option>')
+        .join('') +
+      '</select>' +
+      '</div>' +
+      '<h4>本机已发现的会话目录</h4>' +
+      '<div id="sync-ws-discovered" class="sync-ws-list"><p class="dim">正在检测本机目录…</p></div>' +
+      '<div class="chat-sticky-footer">' +
+      btn('dismiss', '完成', 'outline') +
+      '</div>',
+    'agent-panel',
+  )
+
+  dlg.querySelectorAll('.sync-ws-del').forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.idx)
+      saveExtraDirs(extraDirs.filter((_, i) => i !== idx), '移除增量监控目录')
+    }
+  })
+  const addInput = $('#sync-ws-input')
+  const addBtn = $('#sync-ws-add')
+  if (addBtn) {
+    addBtn.onclick = () => {
+      const val = normalizeWsPath(addInput?.value)
+      if (!val) return notify('请先填写有效的目录路径')
+      if (allBoundKeys.has(val.toLowerCase())) return notify('该目录已在监控列表中')
+      saveExtraDirs([...extraDirs, val], '添加增量监控目录')
+    }
+  }
+  const pickBtn = $('#sync-ws-pick')
+  if (pickBtn && desktop?.pickDirectory) {
+    pickBtn.onclick = async () => {
+      try {
+        const res = await desktop.pickDirectory()
+        if (!res?.canceled && res?.path) {
+          const norm = normalizeWsPath(res.path)
+          if (allBoundKeys.has(norm.toLowerCase())) return notify('该目录已在监控列表中')
+          saveExtraDirs([...extraDirs, norm], '添加增量监控目录')
+        }
+      } catch (err) {
+        notify(err?.message || '打开文件夹选择失败')
+      }
+    }
+  }
+  const intervalSel = $('#sync-interval')
+  if (intervalSel) {
+    intervalSel.onchange = () => {
+      const sec = Math.max(30, Number(intervalSel.value) || 60)
+      commit('调整增量同步周期', () => {
+        const cur = project()
+        cur.syncConfig = { ...defaultSyncConfig(cur), intervalSec: sec }
+      })
+      notify('已更新自动同步周期为 ' + sec + ' 秒')
+    }
+  }
+
+  // Asynchronously discover local Codex & Antigravity directories without blocking the modal
+  const discEl = $('#sync-ws-discovered')
+  if (!discEl || (!desktop?.codex && !desktop?.antigravity)) {
+    if (discEl) discEl.innerHTML = '<p class="dim">当前模式不支持自动扫描本机目录。</p>'
+    return
+  }
+  try {
+    const found = new Map()
+    const merge = (items, label) => {
+      for (const g of items || []) {
+        const norm = normalizeWsPath(g?.location)
+        if (!norm || norm === '未关联目录') continue
+        const key = norm.toLowerCase()
+        if (allBoundKeys.has(key)) continue
+        if (!found.has(key)) found.set(key, { path: norm, tags: [], count: 0 })
+        const slot = found.get(key)
+        slot.tags.push(label + ' ' + (g.sessions?.length || 0))
+        slot.count += g.sessions?.length || 0
+      }
+    }
+    const [cxRes, agRes] = await Promise.all([
+      desktop.codex?.().catch(() => null),
+      desktop.antigravity?.().catch(() => null),
+    ])
+    if (cxRes?.items) merge(cxRes.items, 'Codex')
+    if (agRes?.items) merge(agRes.items, 'Antigravity')
+    if (!discEl.isConnected) return
+    const list = [...found.values()].sort((a, b) => b.count - a.count)
+    if (!list.length) {
+      discEl.innerHTML = '<p class="dim">没有其他未绑定的本机会话目录。</p>'
+      return
+    }
+    discEl.innerHTML = list
+      .map(
+        (item, i) =>
+          '<div class="sync-ws-row">' +
+          '<div class="sync-ws-path" title="' + esc(item.path) + '">' + esc(item.path) + '<br><small class="dim">' + esc(item.tags.join(' · ')) + ' 段会话</small></div>' +
+          '<button type="button" class="outline sync-ws-bind" data-idx="' + i + '">＋ 绑定</button>' +
+          '</div>',
+      )
+      .join('')
+    discEl.querySelectorAll('.sync-ws-bind').forEach((el) => {
+      el.onclick = () => {
+        const item = list[Number(el.dataset.idx)]
+        if (!item) return
+        saveExtraDirs([...extraDirs, item.path], '绑定已发现的监控目录')
+      }
+    })
+  } catch {
+    if (discEl.isConnected) discEl.innerHTML = '<p class="dim">暂无可展示的本机会话目录。</p>'
+  }
+}
+function openDiscoverBranches() {
+  const p = project()
+  const result = discoverBranches(p)
+  const topicsHtml = result.topics
+    .map((t) => {
+      const subs = t.subBranches
+        .map((b) => {
+          const bp = b.progress
+          const bs = b.sources
+          const srcLabel = [
+            bs.origins.join(' / '),
+            bs.sessions.length ? bs.sessions.length + ' 段对话' : '',
+            bs.refCount ? bs.refCount + ' 处原话' : '',
+          ].filter(Boolean).join(' · ')
+          return '<div class="branch-preview-row">' +
+            '<b>' + esc(b.name) + '</b>' +
+            '<span class="branch-pct">' + bp.percent + '%</span>' +
+            '<small>' + bp.total + ' 卡 · 完成 ' + bp.done + ' · 已确认 ' + bp.confirmed + ' · 待确认 ' + bp.pending + (bp.locked ? ' · 锁定 ' + bp.locked : '') + (srcLabel ? ' ｜ ' + esc(srcLabel) : '') + '</small>' +
+            '</div>'
+        })
+        .join('')
+      return '<div class="branch-topic-group"><h4>' + esc(t.topicName) + ' <small class="dim">(' + t.progress.percent + '% · ' + t.progress.total + ' 卡)</small></h4>' + (subs || '<p class="dim">暂无卡片</p>') + '</div>'
+    })
+    .join('')
+
+  const propHtml = result.proposals.length
+    ? result.proposals
+        .map(
+          (pr, i) =>
+            '<label class="recall-item branch-prop-row"><input type="checkbox" class="branch-prop-cb" value="' + i + '" checked> ' +
+            '<span><b>' + esc(pr.cardTitle) + '</b> → <span class="branch-pill">' + esc(pr.suggestedBranch) + '</span>' +
+            '<br><small class="dim">' + esc(pr.reason) + '</small></span></label>',
+        )
+        .join('')
+    : '<p class="dim">当前没有需要归类的新增子分支建议（已锁定卡片不会被自动修改）。</p>'
+
+  modal(
+    'discoverBranches',
+    '跨对话发现子分支 · ' + p.name,
+    '<p class="dim">本地确定性分析（不调用外部模型），共识别 <b>' + result.totalBranches + '</b> 个子分支、<b>' + result.totalCards + '</b> 张记忆卡片。保留全部多来源引用与锁定状态。</p>' +
+      '<div class="branch-preview-topics">' + topicsHtml + '</div>' +
+      '<h4>可应用的子分支归类建议 (' + result.proposals.length + ')</h4>' +
+      '<div id="branch-prop-list">' + propHtml + '</div>' +
+      '<div class="chat-sticky-footer">' +
+      (result.proposals.length ? '<button type="button" class="solid" id="branch-apply">应用所选分支</button>' : '') +
+      btn('dismiss', '关闭', 'outline') +
+      '</div>',
+    'agent-panel',
+  )
+  const applyBtn = $('#branch-apply')
+  if (applyBtn) {
+    applyBtn.onclick = () => {
+      const checked = [...dlg.querySelectorAll('.branch-prop-cb:checked')].map((el) => result.proposals[+el.value]).filter(Boolean)
+      if (!checked.length) return notify('请先勾选至少一条分支归类建议')
+      const appliedRes = applyBranchProposals(project(), checked)
+      if (!appliedRes.applied) {
+        closeDialog()
+        return notify('所选卡片已在对应子分支中')
+      }
+      commit('应用跨对话子分支归类', () => {
+        project().cards = appliedRes.cards
+      })
+      closeDialog()
+      notify('已归类 ' + appliedRes.applied + ' 张卡片到对应子分支（可撤销）')
+    }
+  }
+}
+function openDeepReview(canvas=false){
+  const p=project(),names=[...topics]
+  const freshBatch=reviewBatch(p,names)
+  const recheck=canvas&&!freshBatch.pending&&Object.keys(p.reviewed||{}).length>0
+  const batch=recheck?reviewBatch({...p,reviewed:{}},names):freshBatch
+  const {cards:rows,ids,pending}=batch
+  const changed=rows.filter(c=>c.changed).length
+  const sensitive=sensitiveLines(rows.flatMap(c=>[c.title,c.summary,c.topic,c.type])).length
+  const canSend=isAiReady()&&!sensitive
+  modal('deepReview',(canvas?'一键整理':'深度整理')+' · '+p.name,
+    '<p>本地查重已就绪。AI 可建议归类、合并重复卡片、标记冲突和建立关联。只应用你勾选的建议。</p>'+
+    (pending?'<p><b>'+pending+(recheck?' 张卡片可重新检查':' 张卡片有变化')+'</b> · 本批 '+changed+' 张变化卡，另含 '+(rows.length-changed)+' 张已检查的参考卡。</p>'+
+      '<details id="deep-preview"><summary>核对本批内容 · 不含会话原文和出处字段</summary>'+
+      rows.map((c,i)=>'<article class="recall-item"><small>'+(i+1)+' · '+esc([c.changed?'变化':'参考',c.topic,c.type,c.state,c.locked?'已锁定':''].filter(Boolean).join(' · '))+'</small><br><b>'+esc(c.title)+'</b><p>'+esc(c.summary)+'</p></article>').join('')+'</details>'+
+      (canSend?'<p class="dim">核对后可将以上卡片字段发送给 '+esc(activeModelName())+'，摘要中也可能有个人信息。</p><button type="button" class="solid" id="deep-ai">用 AI 整理本批卡片</button>':
+       '<p class="dim">'+(p.localOnly?'仅本地项目':sensitive?'检测到疑似敏感内容':'AI 尚未启用')+ '，仅进行本地精确查重。</p>'+(!p.localOnly&&!sensitive?btn('aiConfig','配置 AI','outline'):''))+
+      '<p role="status" id="deep-status"></p><div id="deep-items"></div><p class="dim">完成后本批标为已检查。未勾选的建议不执行。可撤销或重新检查。</p>'+
+      '<button type="button" id="deep-apply" class="solid">完成本批检查</button>':'<p>当前没有新增或修改的卡片。</p>')+
+      (Object.keys(p.reviewed||{}).length?'<button type="button" class="outline" id="deep-reset">重置检查进度</button>':''),'agent-panel')
+  const reset=$('#deep-reset')
+  const fresh=async el=>{
+    if(desktop?.checkSync&&(await desktop.checkSync()).changed){
+      if(el.isConnected){closeDialog();await checkExternalSync();notify('项目已更新，请重新核对。')}
+      return false
+    }
+    return el.isConnected&&p===project()
+  }
+  if(reset)reset.onclick=async()=>{if(await fresh(reset))commit('重置检查进度',()=>{p.reviewed={}})}
+  if(!pending)return
+  const send=$('#deep-ai'),status=$('#deep-status'),items=$('#deep-items'),apply=$('#deep-apply')
+  let proposals=[]
+  function render(list,mode){
+    proposals=list
+    status.textContent=mode+' · '+list.length+' 条建议'
+    items.innerHTML=list.map((s,i)=>{
+      const a=rows[s.from],b=rows[s.to]
+      const effect={
+        '重复':'将左侧出处补入右侧，左侧标为已替代',
+        '替代':'右侧替代左侧，左侧标为已替代',
+        '归档':'左侧标为已替代，原话保留',
+        '归类':'将左侧移到「'+(b?.topic||'')+'」',
+      }[s.action]||'只添加关系，保留双方状态'
+      return '<article class="recall-item"><label><input type="checkbox" value="'+i+'"> <b>'+esc(s.action+' · '+a.title+(b?' → '+b.title:''))+'</b></label>'+
+        '<p>'+esc(s.reason)+'</p><small>'+esc(effect)+'</small>'+
+        [s.from,s.to].filter(Number.isInteger).map(j=>{
+          const c=p.cards[ids[j]]
+          return '<details><summary>核对 #'+(j+1)+' '+esc(c.title)+' · '+esc(rows[j].state)+'</summary><p>'+esc(c.summary)+'</p>'+
+            ((c.refs||[]).map(([k,r])=>'<p>'+esc(p.chats[k]?.[0])+' · '+(r+1)+'<br>'+esc(p.chats[k]?.[r+1])+'</p>').join('')||'暂无原话')+'</details>'
+        }).join('')+'</article>'
+    }).join('')
+  }
+  render(localReview(batch),'本地查重')
+  if(send)send.onclick=async()=>{
+    if(!isAiReady()||!await fresh(send))return
+    send.disabled=apply.disabled=true
+    status.textContent='正在比对卡片…'
+    try{
+      const res=await aiRequest('/api/ai/deep',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({cards:rows,apiConfig:getApiPayload()})})
+      const data=await res.json()
+      if(!res.ok||!data.ok)throw Error(data.error||'无有效建议')
+      if(items.isConnected&&p===project())render(data.suggestions,'AI 核对')
+    }catch(err){status.textContent=(/401/.test(err.message)?'密钥验证失败，请检查 AI 设置。':'AI 请求失败或建议无效。')+'保留现有结果，未更新检查进度。'}
+    finally{send.disabled=apply.disabled=false}
+  }
+  apply.onclick=async()=>{
+    if(!await fresh(apply))return
+    const selected=[...items.querySelectorAll('input:checked')].map(el=>proposals[Number(el.value)])
+    try{
+      const patch=applyReview(recheck?{...p,reviewed:{}}:p,names,batch,selected)
+      commit('深度整理 · 采纳 '+selected.length+' 条建议',()=>Object.assign(p,patch))
+    }catch(err){status.textContent=err.message}
+  }
+}
+
+function materialSources(){
+  const owner=project(), groups=materials(owner)
+  const rows=groups.map(g=>{
+    const sources=g.sources.map(s=>{
+      const label=esc(s.label)
+      if(s.id)return btn('card:'+esc(s.id),'定位卡片 · '+label,'green')
+      if(s.chat!==undefined)return btn('chat:'+s.chat+':'+s.line,'查看原话 · '+label,'green')
+      return '<small>'+label+'</small>'
+    }).join('<br>')
+    const notes=g.notes.map(t=>'<p>'+esc(t)+'</p>').join('')
+    return '<article class="recall-item"><b>'+esc(g.title)+'</b>'+
+      '<div>'+sources+'</div>'+(notes?'<details><summary>查看记录与文件位置</summary>'+notes+'</details>':'')+'</article>'
+  })
+  return '<div id="material-list"><h4>材料出处 · '+groups.length+' 组</h4>'+rows.join('')+'</div>'
+}

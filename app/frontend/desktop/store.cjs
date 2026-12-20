@@ -38,10 +38,19 @@ function openStore(path) {
       current = ids(state)
       return {state, sources:[...current].map(id=>[id, JSON.parse(find.get(id).body)])}
     },
-    write({state,sources}) {
+    write({state,sources}, expectedFp = '') {
       const next = ids(state)
       db.exec('BEGIN IMMEDIATE')
       try {
+        if (expectedFp) {
+          const curRow = db.prepare('SELECT body FROM workspace WHERE id=1').get()
+          const curFp = curRow?.body ? crypto.createHash('sha1').update(curRow.body).digest('hex') : ''
+          if (curFp !== expectedFp) {
+            const conflict = Error('外部写入冲突')
+            conflict.code = 'TM_CONFLICT'
+            throw conflict
+          }
+        }
         for (const [id,lines] of sources) {
           if (!next.has(id)) throw Error('来源不在项目内')
           insert.run(id, JSON.stringify(lines))

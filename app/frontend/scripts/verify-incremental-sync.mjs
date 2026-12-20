@@ -76,7 +76,8 @@ try {
   assert.equal(r1.ok, true)
   assert.equal(r1.newMessages, 4)
   assert.equal(r1.processedMessages, 4)
-  assert.equal(seenBatches[0].length, 4)
+  assert.equal(seenBatches[0].length, 3) // skip a trivial acknowledgement
+  assert.equal(r1.filteredMessages,1)
   assert.equal(p.organized[0], 4)
   // Locked card preserved untouched!
   assert.equal(p.cards.lock1.locked, true)

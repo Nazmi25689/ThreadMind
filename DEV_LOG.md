@@ -91,3 +91,24 @@
   3. 桌面端协作总览新增可开关的「增量采集与整理」控制条（默认关闭，支持随时手动点「立即增量同步」）。
 - **心得**：
   自动化最怕两件事：一是把噪音和失败吞掉导致静默漏消息，二是每次重跑全量浪费 token。先用 `0.5.0` 把滤网和分类桶修好，再用 `0.6.0` 做「默认关、仅绑本项目、游标按批提交、失败可续」的增量管道，才是真正敢长期开启的自动化。
+
+## 2026-12-20 · 自动实时同步三大隐患排查与记忆画布跨对话子分支开发
+
+- **问题现象**：
+  1. 跨 Agent 记忆共享：本机 `%APPDATA%\ThreadMind\mcp-server.mjs` 已更新为 `0.7.1`（8 个工具），但当前 Antigravity 会话挂载的旧 MCP 常驻进程仍只暴露早期 5 个工具；且旧版 `store.write()` 没有乐观并发指纹校验，外部 MCP 写入后如果桌面端同时触发保存，存在静默覆盖风险。
+  2. 对话自动增量采集：`盐城比赛` 项目中 `syncConfig` 默认关闭，且仅绑了精确路径 `.../ocps盐城比赛/ThreadMind`，漏掉了父目录 `ocps盐城比赛`（21 段 Codex 会话、1 段 Antigravity 会话）和 `Antigravity/opc`（5 段 Antigravity 会话）；同时开启自动同步后要干等 60 秒才跑第一轮，静默无变化时仍会重写整个 `workspace` 行。
+  3. 画布自动刷新：原版仅依赖 3.5s 轮询和窗口聚焦刷新，外部 MCP 写入时没有 `fs.watch` 主动推送；且刷新时只保留了 `screen`/`agentId`/`agentTab`，会丢失画布缩放、平移、折叠、选中卡片和板块视角。
+- **根因**：
+  1. MCP 进程按启动时脚本驻留内存，升级固定路径脚本后需要刷新/重启 Agent 才会加载新工具清单。
+  2. `desktop/codex.cjs` 与 `desktop/antigravity.cjs` 的 `readBound()` 只做目录精确相等比较，不支持子目录匹配，也没有 `extraWorkspaces` 多目录合并机制。
+  3. `desktop/store.cjs` 缺少事务内指纹校验，`desktop/main.cjs` 未监听 SQLite 文件变化推送给渲染进程。
+- **解决方法**：
+  1. **防覆盖乐观锁**：在 `desktop/store.cjs` 的 `BEGIN IMMEDIATE` 事务内校验 `expectedFp`，不一致抛出 `TM_CONFLICT`；`desktop/main.cjs` 返回 `'conflict'`；`board.js` 收到后拒绝覆盖并立即拉取最新外部写入。
+  2. **子目录与多工作区采集**：`codex.cjs` / `antigravity.cjs` 支持精确或子目录匹配（严格拒绝父目录与同前缀无关目录）；`incremental-sync.js` 新增 `extraWorkspaces` 和 `lastMatchedCount`；开启自动同步时立即触发首轮扫描，并避免静默无变化时重复写盘。
+  3. **实时推送与视角保留**：`desktop/main.cjs` 新增 `fs.watch`（200ms 防抖）推送 `tm:externalChange` 并妥善在重开/退出时关闭句柄；`board.js` 增加 `pendingExternalSync` 弹窗/输入后延迟补偿，刷新时完整保留 `z/x/y/folded/id/topic/query/search/panel/detail` 视角；同步修正 `hub-view.js` 容易误解的文案。
+  4. **记忆画布跨对话子分支**：新增纯逻辑模块 `src/canvas/canvas-branches.js`，支持本地确定性发现板块子分支、汇总跨对话/跨 Agent 多来源与独立进度（已完成/已确认/待确认/锁定/历史），锁定卡绝不被自动提案修改；画布顶栏新增「发现分支」预览应用弹窗，点击板块节点打开「子分支与独立进度」右侧抽屉，卡片编辑器支持手动指定/清空 `card.branch`。
+- **验证结果**：
+  - `npm run typecheck`、13 项单元/专项验证脚本（含新增 `verify-realtime-sync.mjs` 与 `verify-canvas-branches.mjs`）全部通过。
+  - `npm run verify:desktop`（含 `build:web` + Electron 真机自测）全部通过，验证了外部 MCP 写入 → `fs.watch` 推送 → 画布自动刷新保留 120% 缩放视角，以及子分支弹窗与板块抽屉正常渲染，且临时目录自动清理。
+- **心得**：
+  多 Agent 本地协作要同时做好两道防线：一道是**写入时的事务级指纹防覆盖**（不能靠人肉避免并发），一道是**读取时的主动监听 + 完整视角保留**（让自动同步真正“无感而不丢现场”）。对于自动采集范围，默认关闭、精确/子目录隔离、可视化显示已绑目录和匹配段数，才能让用户放心长期开启。

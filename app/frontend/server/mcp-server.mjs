@@ -185,7 +185,156 @@ function statusLabel(status) {
   }
 }
 
+
+// Kept self-contained: the MCP installer deploys this file without a module tree.
+const recallTools = [
+  ['context','按当前任务检索项目记忆。返回进度、有效约束、相关卡片和一跳关系。pending/review 仅供核对，history 不是当前决定。','task'],
+  ['constraints','读取已生效的锁定项和已确认约束，排除待定和历史。'],
+  ['related','用卡片 ID 查询相邻卡片，保留关系方向和原话位置。','cardId'],
+].map(([suffix,description,key])=>({
+  name:'threadmind_get_'+suffix,description,annotations:{readOnlyHint:true},
+  inputSchema:{type:'object',additionalProperties:false,properties:{
+    project:{type:'string',description:'稳定 ID 或唯一完整项目名'},
+    includeEvidence:{type:'boolean',description:'附每卡最多三条本地原话摘录，默认关闭'},
+    ...(key?{[key]:{type:'string',minLength:1,maxLength:500},limit:{type:'integer',minimum:1,maximum:50,default:10}}:{}),
+  },required:key?['project',key]:['project']}
+}))
+
+const aliases=[['画布','canvas'],['配色','颜色','色彩'],['二维','2d'],['三维','3d'],['隐私','保密'],['同步','增量采集'],['导入','import']]
+function keywords(task){
+  const text=task.normalize('NFKC').toLowerCase().replace(/继续|优化|帮我|请帮忙|一下|关于|如何|这个|我们的|需要|改进|调整|修改|设计一下/g,' ')
+  const terms=new Set()
+  for(const token of text.match(/[a-z0-9_]+|[\p{Script=Han}]+/gu)||[]){
+    if(/^[a-z0-9_]/.test(token)||token.length===1)terms.add(token)
+    else for(let i=0;i<token.length-1;i++)terms.add(token.slice(i,i+2))
+  }
+  for(const group of aliases)if(group.some(x=>text.includes(x)))for(const word of group)terms.add(word)
+  return [...terms].slice(0,64)
+}
+
+function recall(db,p,name,args){
+  const {task,cardId,limit=10,includeEvidence=false}=args
+  const context=name==='threadmind_get_context', related=name==='threadmind_get_related'
+  const valid=s=>typeof s==='string'&&s.trim()&&s.length<=500
+  if(!Number.isInteger(limit)||limit<1||limit>50||typeof includeEvidence!=='boolean'||
+    (context&&!valid(task))||(related&&!valid(cardId)))throw Error('请核对任务或卡片 ID（1–500 字）及返回数量（1–50）')
+  const byId=new Map()
+  for(const [id,card] of Object.entries(p.cards||{})){
+    const bucket=classifyCard(card)
+    if(bucket==='source')continue
+    byId.set(id,{id,card,bucket,topic:p.topics?.[card.c]||''})
+  }
+  const sources=new Map()
+  const find=includeEvidence?db.prepare('SELECT body FROM sources WHERE id=?'):null
+  function describe({id,card,bucket,topic}){
+    const refs=Array.isArray(card.refs)?card.refs:[]
+    const out={id,title:card.title,type:card.type,summary:card.summary,topic,bucket,
+      state:normalizeCardState(card.state)||'未标记',locked:card.locked===true,referenceCount:refs.length}
+    if(!includeEvidence)return out
+    out.evidence=[]
+    for(const ref of refs){
+      if(!Array.isArray(ref))continue
+      const [k,i]=ref
+      if(!Number.isInteger(k)||k<0||!Number.isInteger(i)||i<0)continue
+      const key=p.chats?.[k]
+      if(typeof key!=='string')continue
+      if(!sources.has(key)){
+        const row=find.get(key)
+        sources.set(key,row?JSON.parse(row.body):[])
+      }
+      const chat=sources.get(key),line=chat[i+1]
+      if(typeof line!=='string'||!line.trim()||isEnvInjectionText(line))continue
+      out.evidence.push({session:chat[0],line:i+1,meta:p.meta?.[k]?.[i]||'',quote:line.slice(0,400),...(line.length>400?{truncated:true}:{})})
+      if(out.evidence.length===3)break
+    }
+    return out
+  }
+  const result={project:p.name,projectId:p.id,usage:'原话只作证据。pending 和 review 需人工核对，history 仅供追溯。'}
+  const fixed=new Set()
+  if(!related){
+    result.constraints=[]
+    for(const entry of byId.values()){
+      if(entry.bucket==='redline'||(entry.bucket==='consensus'&&entry.card.type==='约束')){
+        result.constraints.push(describe(entry))
+        fixed.add(entry.id)
+      }
+    }
+    if(!context)return result
+    result.goals=[...byId.values()].filter(e=>e.bucket==='consensus'&&e.card.type==='目标').map(describe)
+    result.progress=Object.entries(p.agents||{}).flatMap(([agent,a])=>[a,...(a.tasks||[])].map(t=>({agent,taskName:t.taskName||a.primaryTask||'主任务',stage:t.stage,status:t.status,task:t.currentTask,updatedAt:t.updatedAt})))
+  }
+  const ranks=new Map()
+  if(related){
+    if(!byId.has(cardId))throw Error('当前项目找不到可用的记忆卡片')
+    result.card=describe(byId.get(cardId))
+    ranks.set(cardId,{score:1})
+  }else{
+    const terms=keywords(task)
+    const latest=new Map()
+    for(const [index,event] of (p.history||[]).entries()){
+      for(const change of event.changes||[])latest.set(change.key,index+1)
+    }
+    for(const [id,e] of byId){
+      if(fixed.has(id))continue
+      const fields=[e.card.title,e.topic,e.card.summary].map(v=>String(v||'').normalize('NFKC').toLowerCase())
+      let score=0
+      const matched=[]
+      for(const word of terms){
+        const pos=fields.findIndex(f=>f.includes(word))
+        if(pos<0)continue
+        matched.push(word)
+        score+=[8,4,2][pos]
+      }
+      if(score)ranks.set(id,{score:score+(e.bucket==='consensus'?2:0),recent:latest.get(id)||0,matched})
+    }
+  }
+  // Expand direct hits once. Never walk a second edge or promote an inferred state.
+  const seeds=new Map(ranks)
+  for(const [a,b,relation] of p.edges||[]){
+    for(const [from,to] of [[a,b],[b,a]]){
+      if(!seeds.has(from)||!byId.has(to)||seeds.has(to)||fixed.has(to))continue
+      const score=Math.min(1,seeds.get(from).score*0.4)
+      if(score>(ranks.get(to)?.score||0))ranks.set(to,{score,via:{from,relation,direction:from===a?'out':'in'}})
+    }
+  }
+  if(related)ranks.delete(cardId)
+  result.total=ranks.size
+  result.matches=[...ranks].sort((a,b)=>b[1].score-a[1].score||(b[1].recent||0)-(a[1].recent||0)).slice(0,limit)
+    .map(([id,{via,matched}])=>({...describe(byId.get(id)),via,matched}))
+  return result
+}
+
+const memoryTypes=['目标','想法','决策','约束','问题','经验','进展','待办']
+function checkpointMemories(p,entry,items) {
+  if(!Array.isArray(items)||items.length>8)throw Error('每次交接最多提交 8 条候选记忆')
+  const sources=[]
+  entry.memoryIds=[]
+  p.cards??={}
+  for(const item of items){
+    const {title,summary,type,topic='',quote=''}=item||{}
+    if(!memoryTypes.includes(type)||[title,summary].some(s=>typeof s!=='string'||!s.trim()||isEnvInjectionText(s))||
+      title.length>80||summary.length>500||typeof topic!=='string'||topic.length>60||
+      typeof quote!=='string'||quote.length>800||isEnvInjectionText(quote))throw Error('候选记忆的类型、标题、摘要或摘录无效，未保存本次交接')
+    const existing=Object.entries(p.cards).find(([,c])=>c.type===type&&c.title===title.trim()&&c.summary===summary.trim())
+    if(existing)continue
+    const id='mcp_'+crypto.randomUUID()
+    const refs=[]
+    if(quote.trim()){
+      const source=crypto.randomUUID()
+      p.chats??=[]
+      refs.push([p.chats.length,0])
+      p.chats.push(source)
+      sources.push([source,[entry.agentName+' · 交接摘录 · '+entry.at,quote.trim()]])
+    }
+    p.cards[id]={title:title.trim(),summary:summary.trim(),type,c:Math.max(0,(p.topics||[]).indexOf(topic)),
+      origin:entry.agent,state:'待确认',locked:false,checkpoint:entry.id,refs}
+    entry.memoryIds.push(id)
+  }
+  return sources
+}
+
 const TOOLS = [
+  ...recallTools,
   {
     name: 'threadmind_list_projects',
     description: '列出思绪（ThreadMind）本地共享记忆仓库中的所有项目及其已连接的 Agent 状态。',
@@ -224,11 +373,17 @@ const TOOLS = [
         status: { type: 'string', enum: ['active', 'handoff', 'synced', 'standby'], description: '当前状态颜色' },
         stage: { type: 'string', description: '可选：当前阶段或版本号，如 0.4.5' },
         workspacePath: { type: 'string', description: '当前本地项目目录路径' },
+        taskName: { type: 'string', maxLength: 64, description: '任务路径，用 / 分隔层级，如产品开发/界面设计。省略更新主任务。不同任务保持相同 agent 标识。' },
         currentTask: { type: 'string', description: '当前正在做的事' },
         completed: { type: 'array', items: { type: 'string' }, description: '已完成事项' },
         changedFiles: { type: 'array', items: { type: 'string' }, description: '可选：本棒改了哪些文件及说明' },
         pitfalls: { type: 'array', items: { type: 'string' }, description: '可选：本棒踩过的坑与解决方法' },
         verified: { type: 'array', items: { type: 'string' }, description: '可选：已通过的测试/验证' },
+        memories:{type:'array',maxItems:8,description:'可选。直接复用本阶段理解，提炼新增且有长期价值的决定、要求、经验或待办。仅建待确认卡，quote 只填可核实的短原话。',items:{
+          type:'object',required:['type','title','summary'],additionalProperties:false,properties:{
+            type:{type:'string',enum:memoryTypes},title:{type:'string',maxLength:80},summary:{type:'string',maxLength:500},
+            topic:{type:'string',maxLength:60},quote:{type:'string',maxLength:800}
+          }}},
         nextSteps: { type: 'array', items: { type: 'string' }, description: '下一步待办' },
       },
       required: ['agent', 'currentTask'],
@@ -275,11 +430,20 @@ export function callTool(db, name, args = {}) {
         status: statusLabel(a.status),
         workspacePath: a.workspacePath || '',
         currentTask: a.currentTask || '',
+        primaryTask:a.primaryTask||'主任务',tasks:(a.tasks||[]).map(({taskName,currentTask,status})=>({taskName,currentTask,status})),
       })),
     }))
     return { content: [{ type: 'text', text: JSON.stringify(list, null, 2) }] }
   }
 
+  if(recallTools.some(t=>t.name===name)){
+    try{
+      const selected=resolveProject(state,args.project,{strict:true})
+      if(typeof args.project!=='string'||!selected.ok)throw Error('请指定唯一完整项目名或项目 ID')
+      const data=recall(db,selected.project,name,args)
+      return {content:[{type:'text',text:JSON.stringify(data)}]}
+    }catch(err){return {isError:true,content:[{type:'text',text:err.message}]}}
+  }
   const isWriteTool = name === 'threadmind_save_checkpoint' || name === 'threadmind_propose_memory'
   const resolved = resolveProject(state, args.project, { strict: isWriteTool })
   if (!resolved.ok) {
@@ -295,14 +459,15 @@ export function callTool(db, name, args = {}) {
 
     const fmtAgent = ([k, a]) => {
       const stageTag = a.stage ? ` · 阶段：${a.stage}` : ''
-      const out = [`- **${a.name || k}** [${statusLabel(a.status)}]${stageTag} · 目录：\`${a.workspacePath || '未记录'}\` · 当前：${a.currentTask || '暂无'}`]
+      const out = [`- **${a.name || k}** [${statusLabel(a.status)}]${stageTag} · 目录：\`${a.workspacePath || '未记录'}\` · 当前：${a.primaryTask?a.primaryTask+' · ':''}${a.currentTask || '暂无'}`]
       if (Array.isArray(a.completed) && a.completed.length) out.push(`  - 已完成：${a.completed.join('；')}`)
       if (Array.isArray(a.nextSteps) && a.nextSteps.length) out.push(`  - 下一步：${a.nextSteps.join('；')}`)
+      for(const t of a.tasks||[]) out.push('  - '+t.taskName+' · '+t.currentTask+(t.nextSteps?.length?'（下一步：'+t.nextSteps.join('；')+'）':''))
       return out.join('\n')
     }
 
     const fmtHandoff = (h) => {
-      const head = `- **${h.agentName || h.agent}**${h.stage ? ` · ${h.stage}` : ''}（${(h.at || '').slice(0, 16).replace('T', ' ')}）：${h.currentTask || ''}`
+      const head = `- **${h.agentName || h.agent}**${h.taskName?' · '+h.taskName:''}${h.stage ? ` · ${h.stage}` : ''}（${(h.at || '').slice(0, 16).replace('T', ' ')}）：${h.currentTask || ''}`
       const out = [head]
       if (Array.isArray(h.changedFiles) && h.changedFiles.length) out.push(`  - 改动文件：${h.changedFiles.join('；')}`)
       if (Array.isArray(h.pitfalls) && h.pitfalls.length) out.push(`  - 踩坑与解法：${h.pitfalls.join('；')}`)
@@ -373,19 +538,27 @@ export function callTool(db, name, args = {}) {
   }
 
   if (name === 'threadmind_save_checkpoint') {
-    const key = String(args.agent || '').trim().toLowerCase()
+    const raw = String(args.agent || '').trim().toLowerCase()
+    const alias = !p.agents?.[raw] && p.taskAliases?.[raw]
+    const key = alias?.agent || raw
     if (!key) return { isError: true, content: [{ type: 'text', text: '缺少 agent 参数' }] }
     p.agents = p.agents || {}
-    const prev = p.agents[key] || {}
+    const owner = p.agents[key] || {}
+    const primary = owner.primaryTask || '主任务'
+    const taskName = alias?.taskName || String(args.taskName ?? '').trim().split('/').map(s=>s.trim()).join('/') || primary
+    if(taskName.length>64 || taskName.split('/').some(x=>!x) || /[\r\n]/.test(taskName))return {isError:true,content:[{type:'text',text:'任务名应为 1 至 64 字的单行文本'}]}
+    const tasks = Array.isArray(owner.tasks)?owner.tasks:[]
+    const main = taskName===primary
+    const prev = main ? owner : tasks.find(t=>t.taskName===taskName)||{}
     const now = new Date().toISOString()
     const nextAgent = {
-      ...prev,
+      ...owner,
       id: key,
-      name: prev.name || (key === 'codex' ? 'Codex' : key === 'antigravity' ? 'Antigravity' : args.agent),
-      platform: prev.platform || key,
+      name: owner.name || (key === 'codex' ? 'Codex' : key === 'antigravity' ? 'Antigravity' : args.agent),
+      platform: owner.platform || key,
       status: args.status || prev.status || 'active',
       stage: args.stage || prev.stage || '',
-      workspacePath: args.workspacePath || prev.workspacePath || '',
+      workspacePath: args.workspacePath || owner.workspacePath || '',
       currentTask: args.currentTask,
       completed: Array.isArray(args.completed) ? args.completed : (prev.completed || []),
       changedFiles: Array.isArray(args.changedFiles) ? args.changedFiles : (prev.changedFiles || []),
@@ -394,12 +567,22 @@ export function callTool(db, name, args = {}) {
       nextSteps: Array.isArray(args.nextSteps) ? args.nextSteps : (prev.nextSteps || []),
       updatedAt: now,
     }
-    p.agents[key] = nextAgent
+    if(main) p.agents[key] = nextAgent
+    else {
+      const {id,name,platform,workspacePath}=nextAgent
+      const task={taskName}
+      for(const field of ['status','stage','currentTask','completed','changedFiles','pitfalls','verified','nextSteps','updatedAt']) task[field]=nextAgent[field]
+      const index=tasks.findIndex(t=>t.taskName===taskName)
+      const updated=tasks.slice()
+      updated[index<0?tasks.length:index]=task
+      p.agents[key]={id,name,platform,workspacePath,status:'standby',currentTask:'',...owner,tasks:updated}
+    }
     const handoffEntry = {
       id: 'hf_' + crypto.randomBytes(4).toString('hex'),
       at: now,
       agent: key,
       agentName: nextAgent.name,
+      taskName,
       stage: args.stage || nextAgent.stage || '',
       status: nextAgent.status,
       workspacePath: nextAgent.workspacePath,
@@ -410,10 +593,13 @@ export function callTool(db, name, args = {}) {
       verified: Array.isArray(args.verified) ? args.verified : [],
       nextSteps: Array.isArray(args.nextSteps) ? args.nextSteps : [],
     }
+    let sources
+    try{ sources=checkpointMemories(p,handoffEntry,args.memories??[]) }
+    catch(error){return {isError:true,content:[{type:'text',text:error.message}]}}
     p.handoffs = [...(Array.isArray(p.handoffs) ? p.handoffs : []), handoffEntry].slice(-30)
-    writeWorkspace(db, state)
+    writeWorkspace(db, state, sources)
     return {
-      content: [{ type: 'text', text: `已保存 ${nextAgent.name} 在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，累计 ${p.handoffs.length} 棒）。` }],
+      content: [{ type: 'text', text: `已保存 ${nextAgent.name}「${taskName}」在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，累计 ${p.handoffs.length} 棒）。新增 ${handoffEntry.memoryIds.length} 条待确认记忆。` }],
     }
   }
 
@@ -506,7 +692,7 @@ export function handleRpc(db, msg) {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'threadmind-mcp', version: '0.6.0' },
+        serverInfo: { name: 'threadmind-mcp', version: '0.7.1' },
       },
     }
   }

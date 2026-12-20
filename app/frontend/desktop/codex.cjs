@@ -227,15 +227,15 @@ async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 2
   } catch (err) {
     return { ok: true, items: [], matchedCount: 0, skipped: true, reason: err.message }
   }
-  const normSet = new Set((workspacePaths || []).map((p) => normalizeCwd(p).toLowerCase()).filter(Boolean))
+  const normList = [...new Set((workspacePaths || []).map((p) => normalizeCwd(p).toLowerCase()).filter(Boolean))]
   const idSet = new Set((sessionIds || []).map((x) => String(x || '').trim()).filter(Boolean))
-  if (!normSet.size && !idSet.size) return { ok: true, items: [], matchedCount: 0 }
+  if (!normList.length && !idSet.size) return { ok: true, items: [], matchedCount: 0, boundWorkspaces: normList, matchedSessions: [] }
 
   const picked = []
   const seen = new Set()
   for (const g of groups) {
     const locKey = normalizeCwd(g.location).toLowerCase()
-    const matchDir = locKey && locKey !== '未关联目录' && normSet.has(locKey)
+    const matchDir = Boolean(locKey && locKey !== '未关联目录' && normList.some((ws) => locKey === ws || locKey.startsWith(ws + '/')))
     for (const s of g.sessions) {
       if (!matchDir && !idSet.has(s.id)) continue
       if (seen.has(s.id)) continue
@@ -249,7 +249,13 @@ async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 2
   for (const s of slice) {
     items.push(await readOne(root, s))
   }
-  return { ok: true, items, matchedCount: picked.length }
+  return {
+    ok: true,
+    items,
+    matchedCount: picked.length,
+    boundWorkspaces: normList,
+    matchedSessions: slice.map((s) => ({ id: s.id, title: s.title })),
+  }
 }
 
 module.exports = { catalog, parseRollout, readSelected, readBound, isInjectedMessage, normalizeCwd }

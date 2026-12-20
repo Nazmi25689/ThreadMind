@@ -11,7 +11,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "typecheck": "tsc -b --pretty false",
     "desktop": "npm run build:web && electron desktop/main.cjs",
-    "verify:desktop": "npm run build:web && electron desktop/main.cjs --self-test"
+    "verify:desktop": "npm run build:web && node scripts/verify-desktop.cjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

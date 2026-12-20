@@ -137,7 +137,7 @@ try {
 
   await new Promise((resolve) => proc.on('close', resolve))
   assert.equal(responses.length, 14)
-  assert.equal(responses[1].result.tools.length, 5)
+  assert.equal(responses[1].result.tools.length, 8)
   const initialHandoff = responses[3].result.content[0].text
   assert.ok(initialHandoff.includes('严禁上传原图'))
   assert.ok(initialHandoff.includes('纯 2D 画布'))

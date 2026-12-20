@@ -4,14 +4,22 @@ contextBridge.exposeInMainWorld('threadmindDesktop',{
   codex:(location,ids)=>ipcRenderer.invoke('tm:codex',location,ids),
   scanBound:payload=>ipcRenderer.invoke('tm:scanBound',payload),
   openFolder:dirPath=>ipcRenderer.invoke('tm:openPath',dirPath),
+  pickDirectory:()=>ipcRenderer.invoke('tm:pickDirectory'),
+  recall:(project,task)=>ipcRenderer.invoke('tm:recall',project,task),
   info:()=>ipcRenderer.invoke('tm:info'),
   mcp:(action,target)=>ipcRenderer.invoke('tm:mcp',action,target),
   projectRule:(action,payload)=>ipcRenderer.invoke('tm:projectRule',action,payload),
   checkSync:()=>ipcRenderer.invoke('tm:checkSync'),
+  onExternalChange:cb=>{
+    const fn=(_,data)=>cb(data)
+    ipcRenderer.on('tm:externalChange',fn)
+    return ()=>ipcRenderer.removeListener('tm:externalChange',fn)
+  },
   folder:(id,names)=>ipcRenderer.invoke('tm:folder',id,names),
   pickFiles:()=>ipcRenderer.invoke('tm:pick'),
   readFile:id=>ipcRenderer.invoke('tm:file',id),
   read:()=>ipcRenderer.sendSync('tm:read'),
   write:payload=>ipcRenderer.sendSync('tm:write',payload),
+  credential:process.platform==='win32'?(action,config)=>ipcRenderer.invoke('tm:credential',action,config):undefined,
   ai:(route,body)=>ipcRenderer.invoke('tm:ai',route,body)
 })

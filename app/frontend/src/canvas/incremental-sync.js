@@ -1,5 +1,6 @@
+import {filterRows,mapIdeas} from './local-filter.js'
 import { inspectSession, ingest, getPendingRange } from './agent-import.js'
-import { isEnvInjectionText, normalizeCardState, sensitiveLines } from './memory.js'
+import { isEnvInjectionText, sensitiveLines } from './memory.js'
 
 export function defaultSyncConfig(project) {
   const cur = project?.syncConfig && typeof project.syncConfig === 'object' ? project.syncConfig : {}
@@ -7,6 +8,10 @@ export function defaultSyncConfig(project) {
     enabled: cur.enabled === true,
     intervalSec: Math.max(30, Number(cur.intervalSec) || 60),
     autoOrganize: cur.autoOrganize !== false,
+    extraWorkspaces: Array.isArray(cur.extraWorkspaces)
+      ? [...new Set(cur.extraWorkspaces.map((s) => String(s || '').trim()).filter(Boolean))]
+      : [],
+    lastMatchedCount: Number(cur.lastMatchedCount) || 0,
     lastRunAt: typeof cur.lastRunAt === 'string' ? cur.lastRunAt : '',
     lastSummary: typeof cur.lastSummary === 'string' ? cur.lastSummary : '',
     lastError: typeof cur.lastError === 'string' ? cur.lastError : '',
@@ -27,6 +32,13 @@ export function getBoundWorkspaces(project, provider) {
     if (provider === 'antigravity' && (a.platform === 'antigravity' || a.id === 'antigravity')) ws.add(String(a.workspacePath).trim())
   }
   if (provider === 'antigravity' && project?.agWorkspace) ws.add(String(project.agWorkspace).trim())
+  const extra = project?.syncConfig?.extraWorkspaces
+  if (Array.isArray(extra)) {
+    for (const dir of extra) {
+      const cleaned = String(dir || '').trim()
+      if (cleaned) ws.add(cleaned)
+    }
+  }
   const mapKey = provider === 'codex' ? 'codex' : 'antigravity'
   const sessionIds = Object.keys(project?.[mapKey] || {})
   return { workspacePaths: [...ws].filter(Boolean), sessionIds }
@@ -56,18 +68,15 @@ const TRIVIAL_RE = /^(?:好|好的|可以|行|嗯|收到|谢谢|没问题|继续
 
 export function extractOfflineCandidates(deltaLines, topicIndex = 0) {
   const items = []
-  const seen = new Set()
   for (let i = 0; i < (deltaLines || []).length; i++) {
     const raw = String(deltaLines[i] || '').trim()
     if (!raw || isEnvInjectionText(raw)) continue
     const isUser = /^用户\s*[：:]/.test(raw)
     const body = raw.replace(/^(?:用户|AI)\s*[：:]\s*/, '').trim()
-    if (!body || body.length < 6 || TRIVIAL_RE.test(body)) continue
+    if (!body || TRIVIAL_RE.test(body)) continue
     // In offline incremental mode, prioritize user statements or explicit decisions/constraints
     if (!isUser && !/(?:决定|确定|必须|严禁|不能|不要|改为|采用|否决|暂缓)/.test(body)) continue
-    const key = body.toLowerCase().slice(0, 80)
-    if (seen.has(key)) continue
-    seen.add(key)
+    // Keep each speaker's row until card deduplication can merge the references.
 
     let type = '想法'
     if (/(?:严禁|必须|红线|不能|不要|不可|绝不)/.test(body)) type = '约束'
@@ -101,10 +110,8 @@ function findDuplicateCard(cards, title, summary) {
   for (const [id, c] of Object.entries(cards || {})) {
     const sameTitle = String(c?.title || '').trim().toLowerCase() === titleKey
     if (!sameTitle) continue
-    if (c.locked === true) return { id, card: c, locked: true }
-    const st = normalizeCardState(c.state)
-    if (st === '待确认' || String(c?.summary || '').trim() === sumKey) {
-      return { id, card: c, locked: false }
+    if (String(c?.summary || '').trim() === sumKey) {
+      return { id, card: c, locked: c.locked === true }
     }
   }
   return null
@@ -115,7 +122,7 @@ function buildChunks(rows, startIdx) {
   let size = 0
   for (let i = startIdx; i < rows.length; i++) {
     const line = String(rows[i] || '')
-    if (!chunks.length || size + line.length + 1 > 24000 || chunks.at(-1).indices.length >= 1000) {
+    if (!chunks.length || size + line.length + 1 > 24000 || chunks.at(-1).indices.length >= 24) {
       chunks.push({ indices: [], lines: [] })
       size = 0
     }
@@ -179,6 +186,7 @@ export async function runIncrementalSync(
     }
   }
 
+  let filteredMessages = 0
   let processedMessages = 0
   let createdCards = 0
   let skippedDuplicates = 0
@@ -198,12 +206,15 @@ export async function runIncrementalSync(
 
       for (const chunk of chunks) {
         try {
+          const filtered=filterRows(chunk.lines)
           const canUseAi =
             Boolean(aiEnabled && !project.localOnly && typeof organizeFn === 'function') &&
-            sensitiveLines(chunk.lines).length === 0
-          const rawIdeas = canUseAi
-            ? await organizeFn(chunk.lines, project.topics)
-            : extractOfflineCandidates(chunk.lines, 0)
+            sensitiveLines([...filtered.lines,...project.topics]).length === 0
+          const ideas = !filtered.lines.length ? [] : canUseAi
+            ? await organizeFn(filtered.lines, project.topics)
+            : extractOfflineCandidates(filtered.lines, 0)
+          const rawIdeas=mapIdeas(ideas,filtered.groups)
+          filteredMessages+=chunk.lines.length-filtered.lines.length
 
           for (const item of rawIdeas || []) {
             const itemTitle = String(item?.title || '').trim()
@@ -271,6 +282,7 @@ export async function runIncrementalSync(
     const parts = []
     if (newMessages > 0) parts.push(`新增 ${newMessages} 条`)
     if (processedMessages > 0) parts.push(`整理 ${processedMessages} 条`)
+    if (filteredMessages) parts.push(`本地过滤 ${filteredMessages} 条`)
     if (createdCards > 0) parts.push(`产出 ${createdCards} 条待确认`)
     if (skippedDuplicates > 0) parts.push(`去重 ${skippedDuplicates} 条`)
     if (failed.length > 0) parts.push(`${failed.length} 段待重试`)
@@ -282,6 +294,7 @@ export async function runIncrementalSync(
     ingestedChats,
     newMessages,
     processedMessages,
+    filteredMessages,
     createdCards,
     skippedDuplicates,
     failed,

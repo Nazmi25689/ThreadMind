@@ -44,3 +44,22 @@ assert.deepEqual(names,['界面','API'])
 assert.deepEqual(pick.map(i=>i.topic),[2,0])
 console.log('Topic normalization and commit only selected topics OK')
 assert.equal((await check({topic:'null'})).ideas[0].topic,null)
+
+async function rankTest(order){
+  const candidates=[{title:'二维',summary:'避免遮挡',evidence:'PRIVATE'},{title:'配色',summary:'两色'}]
+  globalThis.fetch=async(url,options)=>{
+    const payload=JSON.parse(options.body)
+    const input=JSON.parse(payload.messages[1].content)
+    assert.equal(input.items.length,2)
+    assert.equal(input.task,'画布')
+    assert.ok(!options.body.includes('PRIVATE'))
+    return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({order})}}]})}
+  }
+  const req=Object.assign(Readable.from([JSON.stringify({task:'画布',candidates,apiConfig:body.apiConfig})]),{method:'POST',url:'/api/ai/rank'})
+  let result
+  await handle(req,{setHeader(){},end(data){result=JSON.parse(data)}})
+  return result
+}
+assert.deepEqual(await rankTest([1,0]),{ok:true,order:[1,0]})
+for(const bad of [[0,0],[2,1],['0',1],[1],null])assert.match((await rankTest(bad)).error,/排序结果无效/)
+console.log('Mock AI task rerank: allowlisted fields, permutation and malformed output checks OK')

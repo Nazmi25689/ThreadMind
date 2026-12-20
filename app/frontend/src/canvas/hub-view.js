@@ -1,6 +1,7 @@
+import {taskTree} from './task-tree.js'
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
 import { classifyCards } from './memory.js'
-import { defaultSyncConfig } from './incremental-sync.js'
+import { defaultSyncConfig, getBoundWorkspaces } from './incremental-sync.js'
 
 const esc = (s) =>
   String(s ?? '')
@@ -8,6 +9,26 @@ const esc = (s) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
+
+function taskBranches(agent,edit=false){
+  const {root,paths}=taskTree(agent)
+  function render(node){
+    return [...node.children.values()].map(n=>{
+      const t=n.task, text=esc(t?.currentTask||'')
+      const title='<strong>'+esc(n.name)+'</strong>'
+      if(!edit)return '<div class="task-branch">'+title+'<div class="agent-task">'+text+'</div>'+render(n)+'</div>'
+      const field=n.index===-1?'id="agent-task-input"':'data-task-index="'+n.index+'"'
+      const input=t?'<textarea rows="2" aria-label="'+esc(n.path)+' 的停点" '+field+'>'+text+'</textarea>':''
+      const next=t?.nextSteps?.length?'<p class="dim">下一步 · '+esc(t.nextSteps.join('；'))+'</p>':''
+      return '<details open class="task-branch"><summary>'+title+'</summary>'+input+next+render(n)+'</details>'
+    }).join('')
+  }
+  return render(root)+(edit?'<details class="task-add"><summary>＋ 添加任务分支</summary>'+
+    '<label>上级任务<select id="branch-parent"><option value="">顶层分支</option>'+
+    paths.map(path=>'<option value="'+esc(path)+'">'+esc(path)+'</option>').join('')+'</select></label>'+
+    '<input id="branch-name" maxlength="64" aria-label="分支名称" placeholder="分支名称">'+
+    '<textarea rows="2" id="branch-progress" aria-label="新分支进度" placeholder="当前进度和下一步"></textarea></details>':'')
+}
 
 const dotOf = (status) => AGENT_STATUSES[status]?.dot || 'gray'
 const labelOf = (status) => AGENT_STATUSES[status]?.label || '较少使用 / 待命'
@@ -44,7 +65,7 @@ export function renderRail({ railAgentsEl, project, view }) {
     .join('')
 }
 
-export function renderOverviewScreen({ project, desktop, syncingIncremental = false }) {
+export function renderOverviewScreen({ project, desktop, syncingIncremental = false, reviewCount = 0 }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
   const buckets = classifyCards(project.cards || {})
@@ -52,6 +73,10 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
   const pendingCount = buckets.pending.length + buckets.review.length
   const totalChats = (project.chats || []).length
   const syncCfg = defaultSyncConfig(project)
+  const boundDirs = new Set([
+    ...getBoundWorkspaces(project, 'codex').workspacePaths,
+    ...getBoundWorkspaces(project, 'antigravity').workspacePaths,
+  ]).size
 
   const cardsHtml = agents.length
     ? agents
@@ -69,8 +94,8 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
               </div>
             </div>
             <div class="agent-task-box">
-              <span class="agent-task-label">当前停点</span>
-              <div class="agent-task">${esc(a.currentTask || '暂无当前任务记录')}</div>
+              <span class="agent-task-label">任务进度</span>
+              ${taskBranches(a)}
             </div>
             <div class="agent-card-foot">
               <div class="agent-meta-chips">
@@ -93,6 +118,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
             <span class="stat-pill">已连接 <b>${agents.length}</b> 个 Agent</span>
             <span class="stat-pill"><b>${lockedCount}</b> 条锁定红线</span>
             <span class="stat-pill"><b>${totalChats}</b> 段同步对话</span>
+            <button type="button" class="stat-pill stat-pill-btn ${reviewCount>=8?'has-pending':''}" data-a="deepReview"><b>${reviewCount}</b> 条变更 · 深度整理</button>
             <button type="button" class="stat-pill stat-pill-btn ${pendingCount ? 'has-pending' : ''}" data-a="inbox"><b>${pendingCount}</b> 条待确认</button>
           </div>
         </div>
@@ -119,13 +145,14 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
                   <b>增量采集与整理：${syncCfg.enabled ? '已开启' : '已关闭'}</b>
                 </span>
                 <span class="sync-capsule-sub">
-                  仅监听本项目绑定目录与已导入会话 · 先候选后确认${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
+                  仅本地过滤绑定来源 · 已绑 ${boundDirs} 个目录${syncCfg.lastMatchedCount ? `（最近匹配 ${syncCfg.lastMatchedCount} 段）` : ''} · 不调用模型${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
                 </span>
                 ${syncCfg.lastError ? `<span class="sync-capsule-err">失败可续：${esc(syncCfg.lastError)}</span>` : ''}
               </div>
               <div class="sync-capsule-actions">
                 <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
                 <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '同步中…' : '立即增量同步'}</button>
+                <button type="button" class="outline" data-a="manageSyncWorkspaces">监控目录 (${boundDirs})</button>
                 ${pendingCount ? `<button type="button" class="outline" data-a="inbox">核对待确认 (${pendingCount})</button>` : ''}
               </div>
             </section>`
@@ -202,9 +229,9 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
         </section>
 
         <section class="module-card">
-          <h3>当前接力停点</h3>
-          <p class="dim">记录它正在做什么，方便下一个 Agent 一秒接手：</p>
-          <textarea id="agent-task-input" rows="4" placeholder="例如：已完成登录页，下一步联调支付接口...">${esc(a.currentTask || '')}</textarea>
+          <h3>任务分支</h3>
+          <p class="dim">展开分支查看或修改进度，保存后可分别接手。</p>
+          ${taskBranches(a,true)}
           <div class="card-actions">
             <button type="button" class="solid" data-a="saveAgentDetail:${esc(agentId)}">保存修改</button>
             <button type="button" class="outline danger-btn" data-a="removeAgent:${esc(agentId)}">移除连接</button>
@@ -362,7 +389,7 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
           t.error
             ? esc(t.error)
             : t.installed && t.upToDate
-              ? '只需首次接入时重启一次该 Agent；接通后日常交接与同步全部自动实时生效，无需再点或重启。'
+              ? '首次接入或更新脚本后需刷新/重启一次该 Agent；接通后桌面端实时监听共享库写入并自动刷新画布，本机对话自动采集默认关闭、需按项目开启。'
               : t.backupPath
                 ? '点击即可自动更新，已保留原配置备份（.threadmind.bak）。'
                 : '点击后自动备份原配置并写入仓库门牌号，不改动其他设置。'
@@ -402,7 +429,7 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
       <header class="module-head module-head-card">
         <div>
           <h1>MCP 共享记忆仓库 <span class="rail-global-badge">思绪全局</span></h1>
-          <p class="module-sub">所有项目共用这一个本地仓库。仅首次接入需重启一次对应 Agent，之后日常交接与同步全部自动实时生效。</p>
+          <p class="module-sub">所有项目共用这一个本地仓库。首次接入或更新脚本后需刷新/重启一次对应 Agent；接通后 MCP 写入会触发桌面端实时刷新画布，本机对话自动增量采集默认关闭、可按项目开启。</p>
         </div>
         <div class="module-actions">
           ${desktop ? '<button type="button" class="solid" data-a="mcpInstall:all">一键全部接入</button><button type="button" class="outline" data-a="mcpTest">测试 MCP 进程</button>' : ''}
@@ -433,10 +460,13 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
         </section>
 
         <section class="module-card">
-          <h3>已提供的 5 个 MCP 工具</h3>
+          <h3>已提供的 8 个 MCP 工具</h3>
           <ul class="tool-list">
             <li><b>threadmind_list_projects</b><span>列出所有项目与 Agent 状态</span></li>
             <li><b>threadmind_get_handoff</b><span>1 秒读取红线、共识与停点</span></li>
+            <li><b>threadmind_get_context</b><span>按任务查找相关决定、待核对项和历史</span></li>
+            <li><b>threadmind_get_constraints</b><span>读取当前有效的约束与锁定项</span></li>
+            <li><b>threadmind_get_related</b><span>按卡片 ID 查找直接关联和原话</span></li>
             <li><b>threadmind_search_evidence</b><span>按关键词精准检索原话证据</span></li>
             <li><b>threadmind_save_checkpoint</b><span>更新当前 Agent 的进度与目录</span></li>
             <li><b>threadmind_propose_memory</b><span>提议待核对记忆（不覆盖锁定项）</span></li>
