@@ -23,3 +23,11 @@
 - `threadmind_search_evidence`：按关键词检索记忆卡片与原始对话原话，节省上下文。
 - `threadmind_save_checkpoint`：保存当前 Agent 的状态颜色、目录与接力停点。
 - `threadmind_propose_memory`：提议新记忆卡片（默认标为「待核对」，绝不静默覆盖已锁定红线）。
+
+### 0.9.5-preview.3 原话检索
+
+例如请 Agent “查今天 WorkBuddy 提到反重力的原话”。对应调用为 `threadmind_search_evidence`，参数为 `{"query":"反重力","agent":"WorkBuddy","range":"today"}`。agent 指提供记录的平台，query 检索正文。agent 可用名称或 ID，反重力与 Antigravity 等价。range 支持 today、yesterday、last7days，按本机自然日计算，近七天含今天。
+
+默认先列最新原话，每四条穿插一张卡片。卡片依据匹配的来源或交接时间排序。时间未知的记录排在同类末尾，有日期条件时排除。at 是 UTC 时间。相同原话按整行精确合并，copies 含当前条，角色或标点不同的记录保留。卡片按 ID 保留。使用 full:true 并从头检索可查看所有原话及重复出处，建议先缩小关键词范围。
+
+普通检索沿用 nextOffset 翻页，续读时保持其他条件不变。翻页期间若有新记录插入，可能改变页内位置。更新后需重连各 Agent 的 MCP 服务。旧版桌面程序再次启动时可能覆盖本机 MCP 脚本，建议使用新版。

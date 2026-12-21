@@ -50,6 +50,12 @@ try {
   )
 
   const p = blankProject('BoundDemo', 'p-bound')
+  const checkpoint = {
+    primaryTask: '产品开发', currentTask: '', stage: '回归',
+    tasks: [{ taskName: '产品开发/画布', currentTask: '排查布局' }],
+    changedFiles: ['board.js'], pitfalls: ['保留分支'], verified: ['通过'],
+    autoRule: false, updatedAt: '2026-12-18T09:00:00Z',
+  }
   p.agents.codex = { id: 'codex', name: 'Codex', platform: 'codex', status: 'active', workspacePath: 'D:/Projects/BoundRepo' }
   p.cards.lock1 = { c: 0, type: '约束', title: '严禁外传原话', summary: '仅本地保存', refs: [], state: '已确认', locked: true }
 
@@ -61,6 +67,10 @@ try {
   assert.ok(!JSON.stringify(scan1).includes('UNRELATED_SECRET_SHOULD_NOT_APPEAR'))
 
   // 2. Initial 4-message sync
+  Object.assign(p.agents.codex, structuredClone(checkpoint))
+  function checkCheckpoint() {
+    for (const [key, value] of Object.entries(checkpoint)) assert.deepEqual(p.agents.codex[key], value, key)
+  }
   let seenBatches = []
   const r1 = await runIncrementalSync(p, {
     codexSessions: scan1.items,
@@ -74,6 +84,7 @@ try {
     },
   })
   assert.equal(r1.ok, true)
+  checkCheckpoint()
   assert.equal(r1.newMessages, 4)
   assert.equal(r1.processedMessages, 4)
   assert.equal(seenBatches[0].length, 3) // skip a trivial acknowledgement
@@ -143,12 +154,14 @@ try {
 
   // 5. Re-run with no new messages -> zero work, zero duplicates
   const cardsBeforeNoop = Object.keys(p.cards).length
+  checkCheckpoint()
   const rNoop = await runIncrementalSync(p, {
     codexSessions: scan2.items,
     aiEnabled: true,
     organizeFn: async () => { throw Error('Should not be called') },
   })
   assert.equal(rNoop.ok, true)
+  checkCheckpoint()
   assert.equal(rNoop.newMessages, 0)
   assert.equal(rNoop.processedMessages, 0)
   assert.equal(Object.keys(p.cards).length, cardsBeforeNoop)

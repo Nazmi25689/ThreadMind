@@ -1,5 +1,6 @@
 const { DatabaseSync } = require('node:sqlite')
 const crypto = require('node:crypto')
+const fingerprintOf = body => body ? crypto.createHash('sha1').update(body).digest('hex') : ''
 
 function openStore(path) {
   const db = new DatabaseSync(path)
@@ -32,33 +33,54 @@ function openStore(path) {
     },
     lookup(id) { return db.prepare('SELECT path FROM files WHERE id=?').get(id)?.path },
     read() {
-      const row = db.prepare('SELECT body FROM workspace WHERE id=1').get()
-      if (!row) return null
-      const state = JSON.parse(row.body)
-      current = ids(state)
-      return {state, sources:[...current].map(id=>[id, JSON.parse(find.get(id).body)])}
+      // Fetch referenced rows in the same snapshot. Decode large chats after
+      // releasing the read lock so other processes can finish their writes.
+      let row, state, next, rows
+      db.exec('BEGIN')
+      try {
+        row = db.prepare('SELECT body FROM workspace WHERE id=1').get()
+        if (row) {
+          state = JSON.parse(row.body)
+          next = ids(state)
+          rows = [...next].map(id=>[id,find.get(id)?.body])
+        }
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+      if (!row) { current = new Set(); return null }
+      const sources = rows.map(([id,body])=>{
+        if (body===undefined) throw Error('缺少原始对话')
+        return [id,JSON.parse(body)]
+      })
+      current = next
+      return {state,sources,fingerprint:fingerprintOf(row.body)}
     },
-    write({state,sources}, expectedFp = '') {
+    write({state,sources}, expectedFp, replaceWorkspace=false) {
       const next = ids(state)
+      if (replaceWorkspace && expectedFp === undefined) throw Error('恢复需要核对当前版本')
       db.exec('BEGIN IMMEDIATE')
       try {
-        if (expectedFp) {
+        if (expectedFp !== undefined) {
           const curRow = db.prepare('SELECT body FROM workspace WHERE id=1').get()
-          const curFp = curRow?.body ? crypto.createHash('sha1').update(curRow.body).digest('hex') : ''
+          const curFp = fingerprintOf(curRow?.body)
           if (curFp !== expectedFp) {
             const conflict = Error('外部写入冲突')
             conflict.code = 'TM_CONFLICT'
             throw conflict
           }
         }
+        if (replaceWorkspace) db.exec('DELETE FROM sources')
         for (const [id,lines] of sources) {
           if (!next.has(id)) throw Error('来源不在项目内')
           insert.run(id, JSON.stringify(lines))
         }
         for (const id of next) {
-          if (!current.has(id) && !find.get(id)) throw Error('缺少原始对话')
+          if ((replaceWorkspace || !current.has(id)) && !find.get(id)) throw Error('缺少原始对话')
         }
-        put.run(JSON.stringify(state))
+        const body = JSON.stringify(state)
+        put.run(body)
         const remove = db.prepare('DELETE FROM sources WHERE id=?')
         for (const id of current) if (!next.has(id)) remove.run(id)
         const active = new Set()
@@ -69,6 +91,7 @@ function openStore(path) {
           if (!active.has(id)) db.prepare('DELETE FROM files WHERE id=?').run(id)
         db.exec('COMMIT')
         current = next
+        return fingerprintOf(body)
       } catch (error) {
         db.exec('ROLLBACK')
         throw error
@@ -76,8 +99,7 @@ function openStore(path) {
     },
     fingerprint() {
       const row = db.prepare('SELECT body FROM workspace WHERE id=1').get()
-      if (!row?.body) return ''
-      return crypto.createHash('sha1').update(row.body).digest('hex')
+      return fingerprintOf(row?.body)
     },
     close:()=>db.close()
   }

@@ -99,15 +99,17 @@ export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider =
   const prev = p.agents[provider] || {}
   const totalCount = Object.keys(getSessionMap(p, provider) || {}).length
   p.agents[provider] = {
+    // Session imports must preserve checkpoint metadata, including nested tasks.
+    ...prev,
     id: provider,
     name: prev.name || providerLabel(provider, displayName),
     platform: provider,
     status: prev.status || 'active',
     workspacePath: workspacePath || prev.workspacePath || p.agWorkspace || '',
-    currentTask: prev.currentTask || `已同步 ${totalCount} 个${providerLabel(provider, displayName)}会话`,
+    currentTask: prev.currentTask ?? `已同步 ${totalCount} 个${providerLabel(provider, displayName)}会话`,
     completed: prev.completed || [],
     nextSteps: prev.nextSteps || [],
-    updatedAt: new Date().toISOString(),
+    updatedAt: prev.updatedAt ?? new Date().toISOString(),
   }
   return changes
 }

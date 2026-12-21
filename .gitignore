@@ -12,6 +12,8 @@ releases/
 *.db-shm
 *.sqlite
 *.sqlite3
+recall-history.db*
+semantic-cache/
 .venv/
 __pycache__/
 *.pyc
@@ -23,6 +25,7 @@ __pycache__/
 !.env.example
 *.bak
 *.threadmind.bak
+*.tmbackup
 *.log
 
 # OS Files

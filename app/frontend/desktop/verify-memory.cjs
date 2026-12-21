@@ -119,7 +119,7 @@ module.exports=async function verifyMemory(run,read,reopen,dir){
   assert.equal(await run("click('import');return !!document.querySelector('[data-a=organize]')"),false)
   assert.equal(await run(`$('#tm-text').value='email: fake@example.invalid';$('#tm-text').oninput();return $('#tm-err').textContent.includes('敏感')`),true)
   // Verify quickState confirm/undo/reopen flow in unified inbox
-  const quickId=await run(`click('dismiss');click('menu');click('inbox');const btn=$('[data-a^="quickState:"][data-a$=":已确认"]');const id=btn.dataset.a.split(':')[1];btn.click();return id`)
+  const quickId=await run(`click('dismiss');click('menu');click('inbox');click('inbox:1');const btn=$('[data-a^="quickState:"][data-a$=":已确认"]');const id=btn.dataset.a.split(':')[1];btn.closest('details').querySelector('summary').click();btn.click();return id`)
   assert.equal(current().cards[quickId].state,'已确认')
   await run(`click('dismiss');click('undo')`)
   const undone = structuredClone(current().cards[quickId])

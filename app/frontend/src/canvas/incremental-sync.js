@@ -307,7 +307,7 @@ export async function runIncrementalSync(
     if (newMessages > 0) parts.push(`新增 ${newMessages} 条`)
     if (processedMessages > 0) parts.push(`整理 ${processedMessages} 条`)
     if (filteredMessages) parts.push(`本地过滤 ${filteredMessages} 条`)
-    if (createdCards > 0) parts.push(`产出 ${createdCards} 条待确认`)
+    if (createdCards > 0) parts.push(`已保存 ${createdCards} 条摘录`)
     if (skippedDuplicates > 0) parts.push(`去重 ${skippedDuplicates} 条`)
     if (failed.length > 0) parts.push(`${failed.length} 段待重试`)
     cfg.lastSummary = parts.join(' · ') || '已同步'

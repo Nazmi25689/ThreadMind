@@ -6,11 +6,11 @@ export function technical(text) {
 
 export function reviewGroups(cards) {
   const buckets=classifyCards(cards)
-  const locked=new Set(Object.values(cards).filter(c=>c.locked).map(c=>c.title.trim().toLowerCase()))
+  const locked=new Set(Object.values(cards).filter(c=>c?.locked).map(c=>String(c.title||'').trim().toLowerCase()))
   const groups=[[],[],[]]
   for(const entry of [...buckets.pending,...buckets.review].reverse()){
     const {id,card:c,bucket}=entry
-    const conflict=c.locked || locked.has(c.title.trim().toLowerCase())
+    const conflict=c.locked || locked.has(String(c.title||'').trim().toLowerCase())
     const automatic=id.startsWith('inc_') || technical(c.title)
     const index=conflict ? 0 : automatic ? 2 : bucket==='review' || entry.state==='探索中' ? 1 : 0
     groups[index].push({...entry,conflict})
@@ -18,6 +18,58 @@ export function reviewGroups(cards) {
   groups[0].sort((a,b)=>Number(b.conflict)-Number(a.conflict) ||
     Number(/决策|约束|决定/.test(b.card.type))-Number(/决策|约束|决定/.test(a.card.type)))
   return groups
+}
+
+// Presentation only. Never write inferred decisions back to the memory store.
+export function decisionSections(project){
+  const cards=project.cards||{}
+  const [proposals,explore,archive]=reviewGroups(cards)
+  const buckets=classifyCards(cards)
+  const active=new Map([...buckets.redlines,...buckets.consensus,...proposals,...explore,...archive].map(e=>[e.id,e]))
+  const key=s=>String(s||'').trim().normalize('NFKC').toLowerCase()
+  const locks=new Map()
+  for(const e of buckets.redlines){
+    const title=key(e.card.title)
+    if(!title)continue
+    if(!locks.has(title))locks.set(title,[])
+    locks.get(title).push(e)
+  }
+  const required=new Map(),linked=new Set()
+  function flag(e,reason,other){
+    if(required.has(e.id))return
+    required.set(e.id,{...e,reason,other,conflict:!!other||e.card.locked})
+  }
+  for(const [from,to,rel] of project.edges||[]){
+    if(from===to||!/^(冲突|矛盾|conflict)$/i.test(String(rel).trim()))continue
+    const a=active.get(from),b=active.get(to)
+    if(!a||!b)continue
+    const [target,other]=a.bucket==='pending'||a.bucket==='review'?[a,b]:[b,a]
+    flag(target,'两条记忆存在冲突',other)
+    linked.add(other.id)
+  }
+  for(const e of active.values()){
+    const c=e.card
+    const other=locks.get(key(c.title))?.find(o=>o.id!==e.id&&key(o.card.summary)!==key(c.summary))
+    if(other&&!linked.has(e.id)){
+      flag(e,'与锁定内容不一致',other)
+      linked.add(other.id)
+    }else if(c.locked&&['pending','review'].includes(e.bucket))flag(e,'锁定内容尚未生效')
+  }
+  for(const e of [...proposals,...explore]){
+    const c=e.card
+    if(linked.has(e.id)||e.state==='探索中'||technical(c.title)||e.id.startsWith('inc_'))continue
+    const title=String(c.title||'').trim(),summary=String(c.summary||'').trim()
+    const text=title+' '+summary
+    const request=/(?:需要?|等待|请|待)(?:由)?(?:用户|你|本人)(?:来)?(?:拍板|决定|选择|确认|裁决)|待拍板|等待确认方案|待决策/
+    const direct=request.test(title)||request.test(summary.slice(0,18))||
+      (/^(决策|约束|决定|问题|待办)$/.test(c.type)&&request.test(summary))
+    const resolved=/无需|不需要|已确认|已决定|已拍板|已经确认|不必|已解决|不再需要|取消请求/.test(text)
+    if(c.needsDecision===true||(direct&&!resolved))
+      flag(e,'明确请求你决定')
+  }
+  const rest=[...proposals,...explore,...archive].filter(e=>!required.has(e.id))
+  const auto=e=>e.id.startsWith('inc_')||technical(e.card.title)
+  return [[...required.values()],rest.filter(e=>!auto(e)),rest.filter(auto)]
 }
 
 const compact=s=>String(s||'').replace(/[\r\n\s]+/g,' ').trim()
@@ -28,10 +80,10 @@ export function stages(p) {
     .sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')))
   // Agent timestamps also change on sync or status updates, without a new project milestone.
   const latest=log[0] || tasks[0]
-  const cards=Object.values(p.cards).reverse().filter(c=>!technical(c.title)&&!isSourceOnlyCard(c))
+  const cards=Object.entries(p.cards||{}).reverse().filter(([id,c])=>!id.startsWith('inc_')&&!technical(c.title)&&!isSourceOnlyCard(c)).map(([,c])=>c)
   const now=latest?.currentTask || cards.find(c=>c.state==='执行中')?.title
-  const done=latest?.completed?.[0] || log.find(h=>h.completed?.length)?.completed[0] || cards.find(c=>c.state==='已完成')?.title
-  const next=latest?.nextSteps?.[0] || cards.find(c=>c.type==='待办'&&!/已完成|已否决|已替代|暂缓/.test(c.state))?.title
+  const done=latest?.completed?.[0] || (!latest&&cards.find(c=>c.state==='已完成')?.title)
+  const next=latest?.nextSteps?.[0] || (!latest&&cards.find(c=>c.type==='待办'&&/^(已确认|执行中)$/.test(c.state))?.title)
   const history=[]
   for(const h of log){
     const name=h.taskName||h.stage||'项目进展'

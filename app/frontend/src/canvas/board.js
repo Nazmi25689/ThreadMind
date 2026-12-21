@@ -1,4 +1,5 @@
-import { projectPaths,orderBranches,branchRelations,reviewGroups,technical } from './project-overview.js'
+import {renderHealth} from './memory-health.js'
+import { projectPaths,orderBranches,branchRelations,decisionSections,technical } from './project-overview.js'
 import { installQuestions } from './project-ask.js'
 import { buildTree, arrangeTree } from './tree-layout.js'
 import {materials,ensureMaterialCard} from './materials.js'
@@ -7,6 +8,7 @@ import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProje
 import {filterRows,mapIdeas} from './local-filter.js'
 import { conversations } from './conversations.js'
 import { candidates, addIdeas, states, sensitiveLines, normalizeCardState } from './memory.js'
+import { recordSync, scanWarning, syncDays, syncReport } from './sync-health.js'
 import { defaultSyncConfig, getBoundWorkspaces, runIncrementalSync } from './incremental-sync.js'
 import { discoverBranches, applyBranchProposals } from './canvas-branches.js'
 import {unassigned,cleanName,topicKey,topicIndex,prepareTopics,resolveTopics} from './topics.js'
@@ -518,7 +520,9 @@ function commit(label, change, previous = data, previousView = capture()) {
   views = []
   closeDialog()
   draw()
-  if (save() !== false) notify(label + ' · 可撤销')
+  const saved = save()
+  if (saved === undefined) notify(label + ' · 可撤销')
+  return saved
 }
 function rewind(redo = false) {
   const from = redo ? future : past,
@@ -1572,9 +1576,23 @@ const pick = (key, list, val) =>
   '</select>'
 const end = (act, text, first = '') =>
   '<div class="row end">' + first + btn(act, text, 'solid') + '</div>'
+let healthRequest=0,healthGroups=[]
+async function memoryHealth(enabled){
+  const owner=project(),seq=++healthRequest
+  modal('memoryHealth','记忆健康与用量','<p role="status">正在读取本机统计…</p>')
+  try{
+    const report=await desktop.memoryReport(owner.id||owner.name,enabled)
+    if(seq!==healthRequest||dialog!=='memoryHealth'||project()!==owner)return
+    healthGroups=report.issues
+    modal('memoryHealth','记忆健康与用量',renderHealth(report,owner,esc,btn))
+  }catch{
+    if(seq===healthRequest&&dialog==='memoryHealth')modal('memoryHealth','记忆健康与用量','<p role="alert">无法读取本机统计，请检查项目是否已保存、名称是否唯一。</p>'+btn('menu','返回设置','outline'))
+  }
+}
+
 function menu() {
   const p = project()
-  const pendingCount = reviewGroups(cards())[0].length
+  const pendingCount = decisionSections(p)[0].length
   const topicCount = Array.isArray(p.topics) ? p.topics.length : 0
   const boundCount = (Array.isArray(p.bindings) ? p.bindings.length : 0) + (Array.isArray(p.folders) ? p.folders.length : 0)
   const milestoneCount = Array.isArray(milestones) ? milestones.filter((m) => m?.data?.projects?.[m.v?.p]?.id === p.id || m?.data?.projects?.[m.v?.p]?.name === p.name).length : 0
@@ -1623,7 +1641,7 @@ function menu() {
         '<div class="menu-quick-grid">' +
           '<button type="button" class="menu-quick-tile ' + (pendingCount ? 'is-pending' : '') + '" data-a="inbox">' +
             '<span class="menu-tile-title">核对与资料</span>' +
-            '<span class="menu-tile-sub">' + (pendingCount ? '优先看重点' : '查看历史摘录') + '</span>' +
+            '<span class="menu-tile-sub">' + (pendingCount ? pendingCount+' 项需要你决定' : '查看项目记录与摘录') + '</span>' +
           '</button>' +
           '<button type="button" class="menu-quick-tile" data-a="versions">' +
             '<span class="menu-kpi">' + milestoneCount + '</span>' +
@@ -1636,6 +1654,7 @@ function menu() {
       '<section class="menu-module">' +
         '<div class="menu-mod-head"><span>当前项目管理</span><span class="menu-mod-badge">' + esc(p.name) + '</span></div>' +
         '<div class="menu-list">' +
+          (desktop?.memoryReport?'<button type="button" class="menu-row" data-a="memoryHealth"><span class="menu-row-main">记忆健康与用量</span><span class="menu-row-meta">核对建议与检索设置</span><span class="menu-row-arrow">›</span></button>':'') +
           '<button type="button" class="menu-row" data-a="topics">' +
             '<span class="menu-row-main">管理当前主题</span>' +
             '<span class="menu-row-meta">' + topicCount + ' 个板块</span>' +
@@ -1721,6 +1740,7 @@ function menu() {
       '</section>' +
 
       '<section class="menu-module menu-foot-module">' +
+        (desktop?.workspaceBackup ? btn('workspaceBackup','工作区备份与恢复','outline') : '') +
         btn('guide', '<span>从半句原话找回想法</span>' + ico('right'), 'green menu-guide-btn') +
         btn('resetDemo', '恢复默认示例', 'outline menu-reset-btn') +
       '</section>' +
@@ -1925,31 +1945,33 @@ function exportNotes(){
   downloadText(text.join('\n'),'.md','text/markdown;charset=utf-8')
 }
 let inboxGroup=0,inboxPage=0
-function reviewInbox(group=0,page=0){
-  const groups=reviewGroups(cards())
-  const labels=['重点核对','探索与旧卡','自动摘录']
+function reviewInbox(group,page=0){
+  const groups=decisionSections(project())
+  if(group==null)group=groups[0].length||!groups[1].length?0:1
+  const labels=['需要你决定','项目记录','自动摘录']
   inboxGroup=group
   const items=groups[group]
   const pages=Math.max(1,Math.ceil(items.length/5))
   inboxPage=page=Math.min(pages-1,Math.max(0,page))
   const titleKey=c=>String(c.title||'').trim().toLowerCase()
   const lockedTitles=new Set(Object.values(cards()).filter(c=>c.locked).map(titleKey))
-  const renderRow=({id,card:c,state,bucket})=>{
-    const tag=bucket==='review'?'旧卡待复核':(state||'待确认')
+  const renderRow=({id,card:c,state,bucket,reason,other})=>{
+    const tag=group===2?'自动摘录':group===1?(state==='探索中'?'探索中':'项目记录'):(state||'待核对')
     const originLabel=c.origin?` · ${esc(c.origin)}`:''
     const refText=Array.isArray(c.refs)&&c.refs.length?`${c.refs.length} 段出处`:'依据待补'
-    const needsReview=!c.locked && lockedTitles.has(titleKey(c))
-    const lockTag=c.locked?' · 已锁定冲突':needsReview?' · 与锁定卡同名，请对照内容':''
-    const quick=(!c.locked)
-      ? `<div class="inbox-row-actions">${needsReview?btn('hit:'+id+':0','查看','outline'):btn('quickState:'+id+':已确认','确认','green')}${btn('quickState:'+id+':已否决','驳回','outline')}</div>`
+    const needsReview=!!other||(!c.locked && lockedTitles.has(titleKey(c)))
+    const lockTag=reason?' · '+reason:needsReview?' · 与锁定卡同名':''
+    const counterpart=other?btn('hit:'+esc(other.id)+':0','对照 · '+esc(other.card.title)+' · '+esc((other.card.summary||'').slice(0,150)),'entry'):''
+    const quick=group===2||other||c.type==='问题'||bucket==='review'||state==='探索中'?'':(!c.locked)
+      ? `<div class="inbox-row-actions">${needsReview?btn('hit:'+esc(id)+':0','查看','outline'):btn('quickState:'+esc(id)+':已确认','确认','green')}${btn('quickState:'+esc(id)+':已否决','驳回','outline')}</div>`
       : '<div class="inbox-row-actions"><span class="dim">请先解锁</span></div>'
-    return `<div class="inbox-row">${btn('hit:'+id+':0',esc((topics[c.c]||'未分类')+' · '+c.title)+
-      `<span class="dim"> · [${esc(tag)}${lockTag}]${originLabel} · ${refText}</span>`,'entry')}${quick}</div>`
+    return `<div class="inbox-row">${btn('hit:'+esc(id)+':0',esc((topics[c.c]||'未分类')+' · '+c.title)+
+      `<span class="dim"> · [${esc(tag)}${lockTag}]${originLabel} · ${refText}</span>`,'entry')}${group===0?'<p>'+esc((c.summary||'').slice(0,180))+'</p>':''}${counterpart}${group===1&&quick?'<details><summary>调整状态</summary>'+quick+'</details>':quick}</div>`
   }
   const tabs=labels.map((name,i)=>btn('inbox:'+i,name,i===group?'solid':'outline')).join('')
-  const note=['优先看锁定冲突和待确认的决定。每次最多展示 5 条。','未标注或仍在探索的内容，按需查阅。','同步时保留的原始摘录，无需逐条确认。'][group]
-  modal('inbox','核对与资料','<div class="row">'+tabs+'</div><p class="dim">'+note+'</p>'+
-    (items.slice(page*5,page*5+5).map(renderRow).join('')||'<p>本组暂无内容。</p>')+
+  const note=[items.length?'请先核对冲突或原话，再作决定。':'目前没有需要你决定的事项。','进展、提议与探索记录均保留，按需查阅。','同步时保留的原始摘录，无需逐条确认。'][group]
+  modal('inbox','核对与资料','<div class="row" style="flex-wrap:wrap">'+tabs+'</div><p class="dim">'+note+'</p>'+
+    (items.slice(page*5,page*5+5).map(renderRow).join('')||(group?'<p>本组暂无内容。</p>':''))+
     (pages>1?'<div class="row">'+(page?btn('inbox:'+group+':'+(page-1),'上一页','green'):'')+
       '<small>'+(page+1)+' / '+pages+'</small>'+(page+1<pages?btn('inbox:'+group+':'+(page+1),'下一页','green push'):'')+'</div>':''))
 }
@@ -2603,7 +2625,16 @@ function renderHub() {
       desktop,
     })
   } else {
-    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental, reviewCount:reviewBatch(project(),topics).pending, customAgents: cachedCustomAgents })
+    const same=hub.querySelector('.hub-overview')?.dataset.project===String(project().id||project().name)
+    const open=same&&hub.querySelector('.hub-tools')?.open
+    const focus=same&&hub.contains(document.activeElement)?document.activeElement:null
+    const action=focus?.dataset.a
+    const summary=focus?.matches('.hub-tools>summary')
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental, scanError:syncProblems.get(project()), customAgents: cachedCustomAgents })
+    if(open)hub.querySelector('.hub-tools').open=true
+    const target=summary?hub.querySelector('.hub-tools>summary'):action&&
+      [...hub.querySelectorAll('button[data-a]')].find(btn=>btn.dataset.a===action&&btn.getClientRects().length)
+    if(target) (target.disabled?hub.querySelector('.hub-sync-link'):target)?.focus({preventScroll:true})
   }
 }
 
@@ -2841,7 +2872,7 @@ async function checkExternalSync({ force = false } = {}) {
         panel: keepId || keepTopic >= 0 ? prevView.panel : false,
       }
       draw()
-      notify('检测到 Agent 通过 MCP 写入新进度，已自动同步')
+      // Routine external updates are reflected in the overview without a toast.
     }
   } catch {}
   finally { checkingSync = false }
@@ -2856,6 +2887,7 @@ if (desktop?.checkSync) {
 }
 
 let syncingIncremental = false
+const syncProblems=new WeakMap()
 let lastAutoTickAt = 0
 async function runProjectIncrementalSync({ silent = false } = {}) {
   if (!desktop?.scanBound || syncingIncremental) return
@@ -2886,6 +2918,7 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
 
   syncingIncremental = true
   lastAutoTickAt = Date.now()
+  let outcome = {failed:true}
   if (!silent) draw()
   try {
     const scanRes = await desktop.scanBound({
@@ -2901,13 +2934,17 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       limit: 20,
     })
     if (!scanRes?.ok) {
+      syncProblems.set(pRef,scanRes?.error||'增量扫描失败')
       if (!silent) notify(scanRes?.error || '增量扫描失败')
       return
     }
+    outcome = null // Deferred scans do not count as completed attempts.
     // Automatic capture is always local, even when the project has a model configured.
     if(project()!==pRef || dialog || draft || (silent&&!defaultSyncConfig(pRef).enabled))return
     if((await desktop.checkSync()).changed){await checkExternalSync();return}
     if(project()!==pRef || dialog || draft)return
+    outcome = {failed:true}
+    syncProblems.delete(pRef)
     const prevErr = defaultSyncConfig(pRef).lastError
     const prevMatched = defaultSyncConfig(pRef).lastMatchedCount
     const customSessions = {}
@@ -2926,14 +2963,26 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       customSessions,
       aiEnabled: false,
     })
+    if (project() !== pRef || dialog || draft || (silent && !defaultSyncConfig(pRef).enabled)) {
+      outcome = null
+      return
+    }
+    const warning = scanWarning(scanRes)
+    if (warning) {
+      result.ok = false
+      working.syncConfig.lastError = [warning, working.syncConfig.lastError].filter(Boolean).join(' ')
+      working.syncConfig.lastSummary = result.newMessages || result.processedMessages
+        ? result.summary + ' · 部分来源未读取' : '部分来源未读取'
+    }
     working.syncConfig.lastMatchedCount = matchedTotal
-    if (matchedTotal === 0 && result.newMessages === 0) {
+    if (result.ok && matchedTotal === 0 && result.newMessages === 0) {
       working.syncConfig.lastSummary = '未匹配到绑定目录会话（请核对工作区路径）'
     }
 
     const hasDataChange = result.newMessages > 0 || result.processedMessages > 0 || result.createdCards > 0
+    let saved
     if (hasDataChange) {
-      commit('增量同步绑定来源', () => {
+      saved = commit('增量同步绑定来源', () => {
         const cur = project()
         cur.topics = working.topics
         cur.chats = working.chats
@@ -2949,16 +2998,24 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       })
     } else {
       project().syncConfig = working.syncConfig
-      const metaChanged = !silent || !result.ok || working.syncConfig.lastError !== prevErr || matchedTotal !== prevMatched
-      if (metaChanged) save()
+      const metaChanged = !silent || working.syncConfig.lastError !== prevErr || matchedTotal !== prevMatched
+      if (metaChanged) saved = save()
       draw()
     }
-    if (!silent || hasDataChange || !result.ok) {
+    if (saved !== undefined) {
+      if (saved === false) syncProblems.set(pRef,'本地保存失败，请勿关闭窗口')
+      return
+    }
+    outcome = {failed:!result.ok, matched:matchedTotal, added:result.newMessages}
+    if (!silent || (!result.ok && working.syncConfig.lastError!==prevErr)) {
       notify(`同步最近对话：${working.syncConfig.lastSummary}`)
     }
   } catch (err) {
+    outcome = {failed:true}
+    syncProblems.set(pRef,err?.message||'增量同步失败')
     if (!silent) notify(err?.message || '增量同步失败')
   } finally {
+    if (outcome) recordSync(pRef.id, {...outcome, manual:!silent})
     syncingIncremental = false
     draw()
   }
@@ -3039,6 +3096,32 @@ function act(action) {
       return grow(false)
     case 'merge':
       return grow(true)
+    case 'workspaceBackup':
+      return modal('workspaceBackup','工作区备份与恢复',
+        '<p>备份全部已保存项目、原始对话、操作历史和里程碑。文件未加密，可能包含私人信息和本机路径，请妥善保管。</p>'+
+        btn('backupWorkspace','另存备份','solid')+
+        '<p>恢复将替换整个工作区。确认前可查看备份时间和项目数量。恢复后自动同步暂停，跨电脑使用需重新绑定文件。</p>'+
+        btn('restoreWorkspace','选择备份并预览','outline')+
+        '<p role="status" id="backup-status"></p>')
+    case 'backupWorkspace':
+    case 'restoreWorkspace': {
+      if (syncingIncremental) return notify('请等当前同步完成后再试')
+      const status=$('#backup-status')
+      if (!status) return
+      status.textContent='正在检查工作区…'
+      return desktop.workspaceBackup(action==='backupWorkspace'?'save':'restore')
+        .then(message=>{status.textContent=message})
+        .catch(()=>{status.textContent='操作中断，请检查工作区和备份文件。'})
+    }
+    case 'memoryHealth':return memoryHealth()
+    case 'healthToggle':return memoryHealth(b==='on')
+    case 'healthCard':{
+      const id=healthGroups[+b]?.ids[+i]
+      if(!id||!Object.hasOwn(cards(),id))return notify('这张卡片已变更，请刷新')
+      closeDialog()
+      v.screen='canvas'
+      return focus(id,0)
+    }
     case 'menu':
       return menu()
     case 'project': {
@@ -3069,7 +3152,7 @@ function act(action) {
       )
     }
     case 'stages': return modal('stages','项目历程',stageSummary(project(),true))
-    case 'inbox': return reviewInbox(+b||0,+i||0)
+    case 'inbox': return reviewInbox(b==null?undefined:+b,+i||0)
     case 'exportNotes': return exportNotes()
     case 'exportProject': return exportProject()
     case 'importProject': return importProject()
@@ -3629,6 +3712,15 @@ function act(action) {
       navigator.clipboard?.writeText(text)
       return notify('已复制无缝接手包（可直接贴给任何 AI）')
     }
+    case 'showSyncSettings': {
+      const panel=$('#hub-sync-settings')
+      if(!panel)return
+      panel.closest('details').open=true
+      const target=panel.querySelector('[data-setup]')||panel.querySelector('[data-a="toggleAutoSync"]')
+      target.focus({preventScroll:true})
+      panel.scrollIntoView({block:'nearest'})
+      return
+    }
     case 'toggleAutoSync': {
       let enabledNow = false
       commit('切换项目增量自动同步', () => {
@@ -3640,6 +3732,8 @@ function act(action) {
       if (enabledNow) runProjectIncrementalSync({ silent: false })
       return
     }
+    case 'exportSyncReport':
+      return downloadText(syncReport(syncDays(project().id)),'.csv','text/csv;charset=utf-8','思绪-同步记录')
     case 'runIncrementalSync':
       return runProjectIncrementalSync({ silent: false })
     case 'manageSyncWorkspaces':
@@ -5042,10 +5136,15 @@ const projectAsk=installQuestions({
 })
 try {
   restore()
+  // A new desktop window starts on the overview. Reloads keep the current workspace.
+  if(desktop&&!sessionStorage.getItem('tm-window-started')){
+    sessionStorage.setItem('tm-window-started','1')
+    v.screen='hub'
+  }
   draw()
   refreshAiStatus()
 } catch (error) {
-  root.textContent='本地工作区读取异常，已停止写入。请保留数据文件并检查备份。'
+  root.textContent='本地工作区读取异常，已停止写入。请保留数据文件并检查备份。'+(desktop?'退出后可运行发行目录内的「离线恢复.cmd」。':'')
   throw error
 }
 let lastWidth = root.clientWidth,
@@ -5075,11 +5174,11 @@ function openRecall(){
   const labels={redline:'已锁定',history:'历史',pending:'待确认',review:'待复核',consensus:'有效'}
   function row(c){
     const tag=[labels[c.bucket],c.state,c.topic].filter(Boolean)
-    const why=c.via?'关联 · '+c.via.relation+' · '+(owner.cards[c.via.from]?.title||''):c.matched?.join('、')
+    const why=c.reason|| (c.via?'关联 · '+c.via.relation+' · '+(owner.cards[c.via.from]?.title||''):c.matched?.join('、'))
     return '<article class="recall-item"><div class="dim">'+esc([...new Set(tag)].join(' · '))+'</div>'+
       '<button type="button" class="green" data-recall="'+esc(c.id)+'">'+esc(c.title)+'</button>'+
       '<p>'+esc(c.summary)+'</p>'+(why?'<small>'+esc(why)+'</small>':'')+
-      (c.evidence.length?'<details><summary>查看原话摘录 · '+c.evidence.length+'</summary>'+
+      (c.reason?'<small>点击标题查看卡片与出处</small>':c.evidence?.length?'<details><summary>查看原话摘录 · '+c.evidence.length+'</summary>'+
         c.evidence.map(x=>'<small>'+esc(x.session)+' · 第 '+x.line+' 条 '+esc(x.meta)+'</small><p>'+esc(x.quote)+(x.truncated?'…':'')+'</p>').join('')+'</details>':
         '<small> · 暂无可用原话</small>')+'</article>'
   }
@@ -5099,10 +5198,19 @@ function openRecall(){
     try{
       const data=await desktop.recall(owner.id||owner.name,query)
       if(!current(n))return
+      if(data.overflow){status.textContent=data.overflow;return}
       if(data.error||data.project!==owner.name||data.projectId!==owner.id){status.textContent=data.error||'项目已变化，请刷新后重试。';return}
       const {matches,constraints,goals,progress,total}=data
       status.textContent=total?'找到 '+total+' 条，显示 '+matches.length+' 条。点标题回到画布。':'没有匹配的卡片。可换关键词，或在原文中搜索。'
-      results.innerHTML=(constraints.length?'<h4>有效约束与锁定项</h4>'+constraints.map(row).join(''):'')+
+      const warnings=[data.warning,data.limitWarning,data.coverage?.advice].filter(Boolean)
+      const extra=(data.supplements||[]).map(c=>({...c,evidence:[]}))
+      const jump=id=>Object.hasOwn(owner.cards,id)?'<button type="button" class="outline" data-recall="'+esc(id)+'">'+esc(owner.cards[id].title)+'</button>':''
+      results.innerHTML=(data.projectLimits?.length?'<h4>项目红线</h4>'+data.projectLimits.map(s=>'<p>'+esc(s)+'</p>').join(''):'')+
+        warnings.map(s=>'<p class="dim">'+esc(s)+'</p>').join('')+
+        (extra.length?'<h4>自动补读</h4>'+extra.map(row).join(''):'')+
+        (data.coverage?.remaining?.length?'<h4>仍需核对</h4>'+data.coverage.remaining.map(jump).join(''):'')+
+        (data.lexicalAlternatives?.length?'<details><summary>关键词备选</summary>'+data.lexicalAlternatives.map(c=>jump(c.id)).join('')+'</details>':'')+
+        (constraints.length?'<h4>有效约束与锁定项</h4>'+constraints.map(row).join(''):'')+
         (goals.length||progress.length?'<details><summary>项目目标与进度</summary>'+goals.map(row).join('')+
           progress.map(a=>'<p>'+esc(a.agent)+' · '+esc(a.task)+'</p>').join('')+'</details>':'')+
         (matches.length?'<h4>任务相关记忆</h4>':'')+'<div id="recall-options"></div><div id="recall-list">'+matches.map(row).join('')+'</div>'

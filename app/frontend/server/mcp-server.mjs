@@ -32,18 +32,11 @@ function readWorkspace(db) {
 }
 
 function writeWorkspace(db, state, newSources = []) {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const insert = db.prepare('INSERT INTO sources VALUES(?,?)')
-    for (const [id, lines] of newSources) {
-      insert.run(id, JSON.stringify(lines))
-    }
-    db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
-    db.exec('COMMIT')
-  } catch (err) {
-    db.exec('ROLLBACK')
-    throw err
+  const insert = db.prepare('INSERT INTO sources VALUES(?,?)')
+  for (const [id, lines] of newSources) {
+    insert.run(id, JSON.stringify(lines))
   }
+  db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
 }
 
 // Canonical classification rules (mirrored in src/canvas/memory.js; kept inline so
@@ -187,33 +180,738 @@ function statusLabel(status) {
 
 
 // Kept self-contained: the MCP installer deploys this file without a module tree.
+// Keep this module self-contained: the desktop installer copies just this file.
+const offsetSchema = {type:'integer', minimum:0, description:'下一页使用返回的 nextOffset，默认 0'}
+const fullSchema = {type:'boolean', default:false, description:'仅明确需要完整结果时使用，可能很长'}
+const reply = value => ({content:[{type:'text',text:typeof value==='string'?value:JSON.stringify(value)}]})
+function brief(value, max=160) {
+  const s=String(value??'').replace(/\s+/g,' ').trim()
+  return s.length<=max?s:s.slice(0,max-1).replace(/[\uD800-\uDBFF]$/,'')+'…'
+}
+
+// Page after JSON escaping. Never slice the serialized response or a card ID.
+function pageRows(rows, offset, budget, limit=Infinity, render=x=>x) {
+  const items=[]
+  let used=0
+  for(let i=offset;i<rows.length && items.length<limit;i++){
+    const item=render(rows[i])
+    const size=JSON.stringify(item).length+1
+    if(used+size>budget)break
+    items.push(item)
+    used+=size
+  }
+  const next=offset+items.length
+  return {items,total:rows.length,...(next<rows.length?
+    (items.length?{nextOffset:next}:{overflow:'单条超出预算，请用 full:true 或按 ID 读取'}) : {})}
+}
+
+function compactRecall(data,args) {
+  if(args.full===true){
+    if(data.coverage)explainPage(data,data)
+    return data
+  }
+  const shorten = item => {
+    const out={}
+    for(const [key,value] of Object.entries(item)){
+      if(typeof value==='string' && key!=='id')out[key]=brief(value,key==='summary'?(data.coverage?150:240):96)
+      else if(key==='evidence')out[key]=value.map(e=>({...e,session:brief(e.session,48),meta:brief(e.meta,48),quote:brief(e.quote,160),
+        ...(e.quote.length>160?{truncated:true}:{})}))
+      else if(key==='matched')out[key]=value?.slice(0,6).map(s=>brief(s,32))
+      else if(key==='via'&&value)out[key]={...value,relation:brief(value.relation,48)}
+      else out[key]=value
+    }
+    if(data.coverage&&item.matched&&item.summary?.length>150){
+      const pos=normText(item.summary).indexOf(item.matched[0])
+      if(pos>120)out.summary='…'+brief(item.summary.slice(pos-50),149)
+    }
+    return out
+  }
+  const result={...data,project:brief(data.project,80),hint:'… 为节选。按 nextOffset 续读，完整卡片用 get_related(cardId,detail:true)。'}
+  delete result.coverage
+  if(data.card)result.card=shorten(data.card)
+  const rows=[]
+  for(const group of ['constraints','matches','goals','progress']){
+    if(!data[group])continue
+    result[group]=[]
+    for(const item of data[group])rows.push([group,item])
+  }
+  const offset=args.offset||0
+  const firstMatch=rows.findIndex(([group])=>group==='matches')
+  const matchLimit=args.limit??data.coverage?.limit??10
+  const cap=firstMatch>=0 && offset<firstMatch+data.matches.length && firstMatch+data.matches.length-Math.max(firstMatch,offset)>matchLimit
+    ? Math.max(0,firstMatch-offset)+matchLimit : Infinity
+  const {items,...info}=pageRows(rows,offset,(data.coverage?5050:5600)-JSON.stringify(result).length,cap,([group,item])=>[group,shorten(typeof item==='function'?item():item)])
+  for(const [group,item] of items)result[group].push(item)
+  result.page=info
+  if(data.coverage){
+    result.page.offset=offset
+    explainPage(result,data)
+    if(JSON.stringify(result).length>5600)for(const check of result.coverage.followUp)delete check.title
+  }
+  if(data.constraints?.length){
+    result.page.constraintCount=data.constraints.length
+    if(offset+result.constraints.length<data.constraints.length || result.constraints.some(c=>c.summary?.endsWith('…')||c.title?.endsWith('…')))
+      result.warning='有效约束有节选或未读项。请先分页或按 ID 补读完整约束。'
+  }
+  if(JSON.stringify(result).length>6000)return {overflow:'单条过长，请用 full:true 或 get_related(cardId,detail:true) 读取'}
+  return result
+}
+
+// Resolve high-priority leads against the same project snapshot, never a second model call.
+// Conservative, reversible grouping. Preserve every ID, status and reference.
+function duplicateKey(c){
+  return JSON.stringify([String(c.title||'').trim(),String(c.summary||'').trim(),
+    c.type,c.c,normalizeCardState(c.state),!!c.locked,c.origin])
+}
+export function auditMemory(p){
+  const copies=new Map(),groups=new Map(),issues=[],seen=new Set()
+  const cards=p.cards||{}
+  const buckets=classifyCards(cards)
+  const total=Object.keys(cards).length-buckets.source.length
+  function add(kind,ids){
+    const key=JSON.stringify([kind,ids.slice().sort()])
+    if(!seen.has(key)){seen.add(key);issues.push({kind,ids})}
+  }
+  for(const [id,c] of Object.entries(cards)){
+    if(isSourceOnlyCard(c))continue
+    if(c.summary?.trim()){
+      const key=duplicateKey(c)
+      if(!copies.has(key))copies.set(key,[])
+      copies.get(key).push(id)
+    }
+    const title=normText(c.title).trim()
+    if(!title)continue
+    if(!groups.has(title))groups.set(title,[])
+    groups.get(title).push(id)
+  }
+  let duplicates=0
+  for(const ids of copies.values()){
+    if(ids.length>1){duplicates+=ids.length-1;add('重复',ids)}
+  }
+  for(const ids of groups.values()){
+    const active=ids.filter(id=>classifyCard(cards[id])!=='history')
+    const locked=active.filter(id=>cards[id].locked)
+    if(locked.length&&active.some(id=>cards[id].summary!==cards[locked[0]].summary))add('锁定冲突',active)
+    else if(active.length>1&&new Set(active.map(id=>cards[id].summary)).size>1)add('同名异文',active)
+  }
+  for(const [from,to,relation] of p.edges||[]){
+    if(from===to||!Object.hasOwn(cards,from)||!Object.hasOwn(cards,to)||
+       isSourceOnlyCard(cards[from])||isSourceOnlyCard(cards[to]))continue
+    if(/替代|取代/.test(relation))add('替代关系',[from,to])
+    else if(/冲突|矛盾/.test(relation))add('冲突关系',[from,to])
+  }
+  const order=['锁定冲突','冲突关系','同名异文','替代关系','重复']
+  issues.sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind))
+  return {total,duplicates,conflicts:issues.filter(i=>i.kind.includes('冲突')).length,
+    pending:buckets.pending.length+buckets.review.length,history:buckets.history.length,
+    confirmed:buckets.redlines.length+buckets.consensus.length,issues}
+}
+
+function supplementContext(result,p,args){
+  if(!result.coverage||args.full||args.autoRead===false||args.offset)return result
+  const candidates=new Map()
+  for(const c of result.constraints||[]){
+    if(c.summary?.endsWith('…')||c.title?.endsWith('…'))candidates.set(c.id,'有效约束节选')
+  }
+  for(const check of result.coverage.followUp)candidates.set(check.id,check.reason)
+  if(!candidates.size)return result
+  const loaded=[],pending=[]
+  for(const [id,reason] of candidates){
+    const c=p.cards[id]
+    if(!c||isSourceOnlyCard(c))continue
+    const shown=[...result.constraints,...result.matches].find(m=>m.id===id)
+    const title=String(c.title||''),summary=String(c.summary||'')
+    const already=shown&&shown.title===title&&(shown.summary||'')===summary
+    if(already)continue
+    const item={id,state:normalizeCardState(c.state)||'待复核',bucket:classifyCard(c),
+      locked:!!c.locked,title,summary,reason}
+    // Keep requests bounded. Long records still require explicit, lossless paging.
+    if(loaded.length>=2||JSON.stringify(item).length>810||
+      JSON.stringify({...result,supplements:[...loaded,item]}).length>5650){
+      pending.push(id)
+      continue
+    }
+    loaded.push(item)
+  }
+  if(loaded.length)result.supplements=loaded
+  result.coverage.autoRead=loaded.length
+  if(pending.length)result.coverage.remaining=pending.slice(0,3)
+  if(pending.length)result.coverage.advice='仍有长卡或超限项，用 get_related(cardId,detail:true) 分页核对。'
+  else if(loaded.length)result.coverage.advice='已附卡片全文。冲突需核对，待确认项不作决定。'
+  if(JSON.stringify(result).length>6000){
+    delete result.coverage.remaining
+    delete result.coverage.autoRead
+    delete result.supplements
+    result.coverage.advice='请按 ID 补读。'
+  }
+  return result
+}
+
+function chunkText(text,offset=0,full=false){
+  let end=full?text.length:Math.min(text.length,offset+2400)
+  if(end<text.length && text.charCodeAt(end-1)>=0xd800 && text.charCodeAt(end-1)<=0xdbff)end--
+  // Control characters expand when JSON encoded.
+  while(!full && JSON.stringify(text.slice(offset,end)).length>4950){
+    end=offset+Math.floor((end-offset)/2)
+    if(text.charCodeAt(end-1)>=0xd800 && text.charCodeAt(end-1)<=0xdbff)end--
+  }
+  return {offset,total:text.length,chunk:text.slice(offset,end),...(end<text.length?{nextOffset:end}:{})}
+}
+
+function compactHandoff(p,b,agents,fmtAgent,fmtHandoff,args) {
+  const locked=new Set(Object.values(p.cards||{}).filter(c=>c?.locked).map(c=>String(c.title).trim().toLowerCase()))
+  const conflict=({card:c})=>c.locked||locked.has(String(c.title).trim().toLowerCase())
+  const automatic=({id,card:c})=>id.startsWith('inc_')||/^(?:(?:用户|AI|assistant|user)\s*[:：]\s*)?(?:<(?:send_user_message|request_user_input|tool_|function_|environment_context|permissions |turn_aborted)|# (?:Files? mentioned|Selected text|AGENTS\.md instructions)|@\[(?:Quote|Selection))/i.test(String(c.title||'').trim())
+  const pending=[...b.pending,...b.review].reverse()
+  const visible=pending.filter(e=>conflict(e)||!automatic(e))
+  const rank=e=>conflict(e)?3:e.bucket==='review'||e.state==='探索中'?0:/决策|约束|决定/.test(e.card.type)?2:1
+  visible.sort((a,b)=>rank(b)-rank(a))
+  const focus=visible.filter(e=>rank(e)>0)
+  const limits=p.limits||[]
+  const critical=[...limits.map(s=>'- [红线] '+s),...b.redlines.map(cardLine)]
+  function cardLine({id,card:c,state}) {
+    return '- ['+state+'·'+id+'] '+c.title+'：'+c.summary+(c.refs?.length?'':' [依据待补]')
+  }
+  if(args.criticalOnly===true){
+    const text=[...critical,...b.consensus.map(cardLine)].join('\n')
+    return chunkText(text,args.offset,args.full===true)
+  }
+  const headings=['## 1. Agent 停点与最近变更','## 2. 锁定红线','## 3. 已确认决定','## 4. 待确认 / 待人工复核','## 5. 历史（已否决 / 暂缓 / 已替代）']
+  const sections=headings.map(h=>[h])
+  let remaining=2450, loaded=0
+  function add(i,line){
+    if(line.length+1>remaining)return false
+    remaining-=line.length+1
+    sections[i].push(line)
+    if(i>0)loaded++
+    return true
+  }
+  let missing=0
+  for(const line of critical)if(!add(1,line))missing++
+  for(const entry of b.consensus)if(!add(2,cardLine(entry)))missing++
+  const index=e=>'['+e.id+'] '+brief(e.card.title,44)
+  let shownConflicts=0
+  for(const e of visible.slice(0,8)){
+    if(add(3,(conflict(e)?'锁定冲突 ':'')+index(e)) && conflict(e))shownConflicts++
+  }
+  const hiddenConflicts=focus.filter(conflict).length-shownConflicts
+  for(const [key,a] of agents.slice(0,4))add(0,brief(fmtAgent([key,a]),186))
+  for(const h of (p.handoffs||[]).slice(-3).reverse())add(0,brief(fmtHandoff(h),265))
+  for(const e of b.history.slice(-4).reverse())add(4,e.state+' '+index(e))
+  const count=critical.length+b.consensus.length+pending.length+b.history.length
+  return [
+    '# 思绪 · '+brief(p.name,50),
+    '红线 '+critical.length+' / 共识 '+b.consensus.length+' / 重点待核对 '+focus.length+'（冲突 '+focus.filter(conflict).length+'） / 探索与旧卡 '+(visible.length-focus.length)+' / 自动摘录 '+(pending.length-visible.length)+' / 历史 '+b.history.length+' / 来源入口 '+b.source.length,
+    '列出 '+loaded+'/'+count+' 项（含标题索引），省略 '+(count-loaded)+' 项。Agent '+agents.length+' 个，交接共 '+(p.handoffs||[]).length+' 棒。待核对和历史不作现行决定。',
+    ...(hiddenConflicts?['⚠ 另有 '+hiddenConflicts+' 条锁定冲突，请补读核对。']:[]),
+    ...(missing?['⚠ 尚有 '+missing+' 条红线或共识未展示，执行前必须用 threadmind_get_handoff(criticalOnly:true) 按 nextOffset 补读。']:[]),
+    ...sections.flat(),
+    '… 表示节选。用 threadmind_get_related(cardId,detail:true) 取完整卡片，threadmind_search_evidence 按词查，threadmind_get_handoff(full:true) 查看全部交接。'
+  ].join('\n')
+}
+
 const recallTools = [
-  ['context','按当前任务检索项目记忆。返回进度、有效约束、相关卡片和一跳关系。pending/review 仅供核对，history 不是当前决定。','task'],
+  ['context','按任务检索，相关性不足时查看 lexicalAlternatives，先读 supplements，再按 coverage.remaining 补读。无命中时查原话。pending/review 仅供核对，history 不是当前决定。','task'],
   ['constraints','读取已生效的锁定项和已确认约束，排除待定和历史。'],
   ['related','用卡片 ID 查询相邻卡片，保留关系方向和原话位置。','cardId'],
 ].map(([suffix,description,key])=>({
   name:'threadmind_get_'+suffix,description,annotations:{readOnlyHint:true},
   inputSchema:{type:'object',additionalProperties:false,properties:{
     project:{type:'string',description:'稳定 ID 或唯一完整项目名'},
+    offset:offsetSchema,full:fullSchema,
+    ...(suffix==='context'?{
+      since:{type:'string',maxLength:64,description:'同一任务上次的 receipt。仅保留完整上文时传入'},
+      inherited:{type:'boolean',description:'已保留上次上下文才可设 true。全新对话不要启用'},
+      autoRead:{type:'boolean',default:true,description:'自动补读至多两张关键卡，超限见 coverage.remaining'},semantic:{type:'boolean',description:'本机 Ollama 混合检索，默认遵循项目开关。false 只按词查。'}}:{}),
+    ...(suffix==='related'?{detail:{type:'boolean',description:'按 ID 只读完整卡片 JSON，长卡按 nextOffset 分段'}}:{}),
     includeEvidence:{type:'boolean',description:'附每卡最多三条本地原话摘录，默认关闭'},
-    ...(key?{[key]:{type:'string',minLength:1,maxLength:500},limit:{type:'integer',minimum:1,maximum:50,default:10}}:{}),
+    ...(key?{[key]:{type:'string',minLength:1,maxLength:500},limit:{type:'integer',minimum:1,maximum:50,description:'省略时任务自动取 3/6/10 条，关联默认 10 条'}}:{}),
   },required:key?['project',key]:['project']}
 }))
 
 const aliases=[['画布','canvas'],['配色','颜色','色彩'],['二维','2d'],['三维','3d'],['隐私','保密'],['同步','增量采集'],['导入','import']]
+const genericTerms=new Set(['包含','之间','其他','结果','问题','意思'])
+const genericBoundary=new RegExp([...genericTerms].join('|'),'g')
 function keywords(task){
-  const text=task.normalize('NFKC').toLowerCase().replace(/继续|优化|帮我|请帮忙|一下|关于|如何|这个|我们的|需要|改进|调整|修改|设计一下/g,' ')
+  const text=task.normalize('NFKC').toLowerCase().replace(/重新设计|重新|继续|优化|帮我|请帮忙|一下|关于|如何|这个|我们的|需要|改进|调整|修改|设计一下|哪些|怎么|之前|判断|什么|能否|是否|可以|改得|更好|应该|对应的|还是|在哪|怎么办|的时候|内容|查看|增加|修复|一个/g,' ')
   const terms=new Set()
-  for(const token of text.match(/[a-z0-9_]+|[\p{Script=Han}]+/gu)||[]){
+  // Separate generic terms before forming bigrams, so 普查结果 cannot match 检查结果 via 查结.
+  const separated=text.replace(genericBoundary,' $& ')
+  for(const token of separated.match(/[a-z0-9_]+|[\p{Script=Han}]+/gu)||[]){
     if(/^[a-z0-9_]/.test(token)||token.length===1)terms.add(token)
     else for(let i=0;i<token.length-1;i++)terms.add(token.slice(i,i+2))
   }
+  if(!terms.size&&task.trim().length<=8)terms.add(normText(task.trim()))
   for(const group of aliases)if(group.some(x=>text.includes(x)))for(const word of group)terms.add(word)
   return [...terms].slice(0,64)
 }
 
-function recall(db,p,name,args){
-  const {task,cardId,limit=10,includeEvidence=false}=args
+// Local, one-way expansion. Do not recursively expand suggestions or treat them as decisions.
+function taskLimit(task){
+  if(/架构|迁移|重构|发布|隐私|删除|全局|同步|安全/.test(task))return 10
+  if(/错别字|拼写|改名|字号|标点/.test(task))return 3
+  return 6
+}
+const concepts=[
+  ['工作台 界面 ui 改版 视觉', '布局 配色 颜色 背景 点阵 高饱和 疲劳 状态标签 界面 ui 偏好'],
+  ['操作体验 易用 新手 上手 文案 术语','简化 复杂 专业名词 通俗 易懂'],
+  ['配色 色彩 颜色 背景色 底色 色块','颜色 色彩 配色 底色 图例 标签'],
+  ['含义 意思 含意 寓意','含义 说明 解释'],
+  ['案例 例子 实例','案例 实例 示例'],
+  ['跨平台 多平台','多平台 跨平台'],
+  ['摘要 概要 简报','摘要 概要 总结'],
+  ['交接包 接手包','交接包 接手包'],
+  ['容错 拖累 连累 一条失败 部分失败','容错 逐条 降级 隔离'],
+  ['手势 触控 滚轮 放大 缩小 缩放','缩放 双指 长按 滚轮'],
+  ['排列 方向 排版 布局','横向 纵向 上下 左右 布局'],
+  ['层次 层级 父子 从属','祖先 层级 归属 分支'],
+  ['翻页 下一页 上一页 分页','翻页 页码 分页'],
+  ['性能 提速 卡顿 延迟 加速','开销 性能 缓存 重建 耗时 优化'],
+  ['立体 三维 3d','空间 三维 3d 旋转 遮挡'],
+  ['撤销 撤回 恢复 回退 重做','撤销 撤回 重做 恢复'],
+  ['影响 波及 连带 牵连','影响 关联 连带'],
+  ['证据 来源 原话 出处 追溯 聊天记录','原话 出处 引用 溯源 对照'],
+  ['历史 最初 缘由 为何 初衷','缘起 最初 原因 来由 初始'],
+  ['交接 继承 接手 接力','交接 停点 接手 接力'],
+  ['同步 增量 自动采集','同步 增量 采集 绑定'],
+  ['分层 提炼 分级','分层 三级 提炼'],
+  ['隐私 保密 云端 上云 上传 外发 云同步','隐私 离线 本地 上传 外发 脱敏 授权'],
+  ['失败 报错 异常 错误','容错 校验 失败 降级 重试'],
+  ['比赛 参赛 答辩 路演','参赛 比赛 答辩 演示 案例'],
+  ['重连 重新连接 重启','重启 刷新 重新连接 重连'],
+  ['助手 智能体 agent','agent 助手 智能体'],
+].map(([triggers,words])=>[triggers.split(' '),words.split(' ')])
+const normText=s=>String(s??'').normalize('NFKC').toLowerCase()
+const caution=/禁止|不要|不得|必须|只能|不允许|不再|否决|拒绝|避免|不能上传/
+const identifierPattern=/^[a-z][a-z0-9_]{2,}$/
+function rankTask(p,byId,fixed,task,fixedHits){
+  const query=normText(task)
+  const terms=new Map()
+  for(const word of keywords(task)){
+    if((word.length===1&&query.length>1) || /^(怎么|什么|能否|可以|哪些|是否|一下|继续|这个|那个|之前|我们|思绪|时候|还是|是不是|为什么)$/.test(word))continue
+    if(word.startsWith('的') && word.length===2 && query.length>2)continue
+    const generic=genericTerms.has(word)
+    terms.set(word,generic && query.length>word.length ? .25 : query.includes(word) ? 1 : .65)
+  }
+  for(const [triggers,words] of concepts){
+    if(!triggers.some(w=>query.includes(w)))continue
+    for(const w of words)if(!terms.has(w))terms.set(w,.72)
+  }
+  if(/交接|接手|接力/.test(query) && /摘要|概要|简报|总结/.test(query)){
+    for(const word of ['交接包','接手包'])if(!terms.has(word))terms.set(word,.72)
+  }
+  // Keywords are normalized ASCII tokens. Avoid matching names like "git" in "digital".
+  const identifiers=new Map([...terms.keys()].filter(w=>identifierPattern.test(w)).map(w=>[w,new RegExp('\\b'+w+'\\b')]))
+  const latest=new Map()
+  for(const [index,event] of (p.history||[]).entries()){
+    for(const change of event.changes||[])latest.set(change.key,index+1)
+  }
+  const hits=new Map(),freq=new Map()
+  for(const [id,e] of byId){
+    const fields=[e.card.title,e.card.summary,e.topic].map(normText)
+    const matches=[]
+    for(const [word,weight] of terms){
+      const pattern=identifiers.get(word)
+      const pos=fields.findIndex(f=>pattern ? pattern.test(f) : f.includes(word))
+      if(pos<0)continue
+      if(fixed.has(id)){
+        if(weight===1 && pos!==2)fixedHits.add(id)
+        continue
+      }
+      freq.set(word,(freq.get(word)||0)+1)
+      matches.push({word,weight,pos})
+    }
+    if(matches.some(m=>m.weight>.25))hits.set(id,matches)
+  }
+  const ranks=new Map()
+  for(const [id,matches] of hits){
+    const {card,bucket}=byId.get(id)
+    for(const m of matches){
+      const rarity=Math.log(1+(byId.size+1)/(1+freq.get(m.word)))
+      // Explicit technical identifiers distinguish similar actions on different tools.
+      const identifier=m.weight===1 && identifiers.has(m.word)
+      m.points=m.weight*[1,.68,.32][m.pos]*rarity*(identifier ? 1.8 : 1)
+    }
+    matches.sort((a,b)=>b.points-a.points)
+    const importance=bucket==='consensus'?1.55:bucket==='history'?1.25:
+      /决策|约束|决定|经验|要求|偏好/.test(card.type)?1.28:1
+    const bonus=caution.test(card.title+' '+card.summary)?1.12:1
+    // Reward a named tool next to the requested action, even in reverse order.
+    const direct=matches.filter(m=>m.weight===1 && m.pos!==2)
+    const names=direct.filter(m=>identifiers.has(m.word))
+    let adjacent=false
+    if(names.length){
+      const fields=[card.title,card.summary].map(s=>normText(s).replace(/\s+/g,''))
+      adjacent=names.some(({word})=>direct.some(m=>m.word!==word &&
+        fields.some(s=>s.includes(word+m.word)||s.includes(m.word+word))))
+    }
+    // Auto-excerpts often have inferred types and a repeated title. Prefer curated
+    // records on close scores, without suppressing unique matches in raw notes.
+    const raw=id.startsWith('inc_')&&bucket!=='consensus'&&!card.locked
+    const lengthPenalty=Math.max(1,Math.sqrt(String(card.summary||'').length/125))*(raw?1.55:1)
+    const score=matches.slice(0,7).reduce((total,m,i)=>total+m.points/(1+i*.25),0)
+    ranks.set(id,{score:score*importance*bonus*(adjacent ? 1.35 : 1)/lengthPenalty,recent:latest.get(id)||0,
+      matched:matches.map(m=>m.word),direct:direct.length>0})
+  }
+  return ranks
+}
+
+// Group only identical pending cards after semantic boosts and graph expansion.
+// Preserve individual IDs for paging, including separate evidence references.
+function orderCandidates(ranks,byId,compare){
+  const seen=new Set()
+  const unique=[],copies=[]
+  for(const row of [...ranks].sort(compare)){
+    const [id,r]=row
+    const {card,bucket}=byId.get(id)
+    if(!card.locked && bucket==='pending' && card.summary?.trim()){
+      const key=duplicateKey(card)
+      if(seen.has(key)&&!r.reviewEdge){copies.push(row);continue}
+      seen.add(key)
+    }
+    unique.push(row)
+  }
+  return unique.concat(copies)
+}
+
+function recallReason(entry,lockedTitles){
+  if(entry.bucket==='history')return '历史，核对是否已否决或替代'
+  if(entry.bucket==='consensus')return '现行共识'
+  const c=entry.card
+  if(c.locked||lockedTitles.has(normText(c.title).trim()))return '锁定冲突，需核对'
+  if((!entry.id.startsWith('inc_')&&/约束|要求|偏好/.test(c.type))||caution.test(c.title+' '+c.summary))return '可能有约束，尚未确认'
+  return ''
+}
+
+// Coverage refers to retrieved candidates only, never to everything the user may have said.
+function addCoverage(result,ranked,byId,limit){
+  const locked=new Set([...byId.values()].filter(e=>e.card.locked).map(e=>normText(e.card.title).trim()).filter(Boolean))
+  const checks=[]
+  const minimum=(ranked[0]?.[1].score||0)*.35
+  for(const [i,[id,rank]] of ranked.entries()){
+    const entry=byId.get(id)
+    const reason=rank.reviewEdge?'冲突、否决或替代关系，需核对':recallReason(entry,locked)
+    if(!reason)continue
+    const priority=reason.startsWith('锁定')||rank.reviewEdge?3:
+      entry.bucket==='history'||entry.bucket==='consensus'?2:1
+    if(priority<3 && (i>=Math.max(8,limit)||rank.score<minimum))continue
+    if(priority===1 && id.startsWith('inc_') && (!rank.direct||i>1))continue
+    checks.push({id,reason,priority,title:brief(entry.card.title,32),index:i})
+  }
+  checks.sort((a,b)=>b.priority-a.priority)
+  result.coverage={limit,direct:ranked.filter(([,r])=>r.direct).length,checks}
+}
+
+function explainPage(result,data){
+  const visible=new Map(result.matches.map(m=>[m.id,m]))
+  const {direct,checks,limit}=data.coverage
+  const followUp=[]
+  const clipped=m=>m.summary?.endsWith('…')||m.summary?.startsWith('…')||m.title?.endsWith('…')
+  const conflicts=checks.filter(c=>c.priority===3).length
+  const start=Math.max(0,(result.page?.offset??0)-data.constraints.length)
+  for(const {id,priority,reason,title,index} of checks){
+    if(index<start&&!visible.has(id))continue
+    const m=visible.get(id)
+    if(!m||clipped(m)||priority===3)followUp.push({id,reason,...(!m?{title}:{})})
+    if(followUp.length===3)break
+  }
+  const first=result.matches[0]
+  if(!followUp.length&&first&&clipped(first)&&limit>3)
+    followUp.push({id:first.id,reason:'首条为节选，依赖该信息时补读'})
+  const advice=conflicts?'有冲突或替代关系，先按 ID 核对，必要时翻页。':!data.total?'无匹配，换项目术语或用 search_evidence 查原话，不能推断不存在。':
+    !direct?'仅间接匹配，先核对原话。':followUp.length?'有未展示或需核对的候选，用 get_related(cardId,detail:true) 补读。':'仅统计检索命中，不能证明没有遗漏。'
+  result.coverage={limit,direct,conflicts,shown:visible.size,otherCandidates:data.total-visible.size,followUp,advice}
+}
+
+// Optional local embeddings. Only loopback requests. Persist derived vectors for opted-in projects.
+const embedModel='qwen3-embedding:0.6b'
+function enabledFor(project) {
+  try {
+    const file=path.join(path.dirname(defaultDbPath()),'semantic-projects.json')
+    const config=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))
+    return Array.isArray(config.projects)&&config.projects.includes(project.id||project.name)
+  }catch{return false}
+}
+
+async function localEmbeddings(input,signal){
+  const response=await fetch('http://127.0.0.1:11434/api/embed',{
+    method:'POST',redirect:'error',signal,headers:{'content-type':'application/json'},
+    body:JSON.stringify({model:embedModel,input,truncate:false,keep_alive:'5m'})
+  })
+  if(!response.ok)throw Error('embed unavailable')
+  return (await response.json()).embeddings
+}
+
+function unitVector(values){
+  if(!Array.isArray(values)||values.length!==1024||!values.every(Number.isFinite))throw Error('invalid embedding')
+  const length=Math.sqrt(values.reduce((sum,n)=>sum+n*n,0))
+  if(!Number.isFinite(length)||!length)throw Error('invalid norm')
+  return Float32Array.from(values,v=>v/length)
+}
+
+// Cache records contain only SHA-256 hashes and 1024 float32 components.
+// A corrupt or missing file is never authoritative and can be rebuilt.
+function loadVectors(file){
+  if(!file)return new Map()
+  try{
+    const bytes=fs.readFileSync(file)
+    const index=new Map()
+    if(bytes.length%4128)return index
+    for(let i=0;i<bytes.length;i+=4128){
+      const hash=bytes.toString('hex',i,i+32)
+      const vector=new Float32Array(bytes.buffer.slice(bytes.byteOffset+i+32,bytes.byteOffset+i+4128))
+      const norm=vector.reduce((sum,n)=>sum+n*n,0)
+      if(Math.abs(norm-1)<.001)index.set(hash,vector)
+    }
+    return index
+  }catch{return new Map()}
+}
+function saveVectors(file,index){
+  if(!file)return
+  const temp=file+'.'+crypto.randomUUID()+'.tmp'
+  try{
+    fs.mkdirSync(path.dirname(file),{recursive:true})
+    const chunks=[]
+    for(const [hash,vec] of index)chunks.push(Buffer.from(hash,'hex'),Buffer.from(vec.buffer))
+    fs.writeFileSync(temp,Buffer.concat(chunks),{flag:'wx',mode:0o600})
+    fs.renameSync(temp,file)
+  }catch{
+    try{fs.unlinkSync(temp)}catch{}
+  }
+}
+
+export function createLocalIndex(embed=localEmbeddings,cacheDir){
+  // Retain one project in RAM. Check text on every request, including edited and removed cards.
+  let owner,cache=new Map()
+  return async function lookup(project,task){
+    let model=embedModel
+    if(embed===localEmbeddings){
+      const response=await fetch('http://127.0.0.1:11434/api/tags',{redirect:'error',signal:AbortSignal.timeout(1500)})
+      const local=(await response.json()).models.find(m=>m.name===embedModel&&!m.remote_model&&!m.remote_host)
+      if(!local?.digest)throw Error('missing local model')
+      model=local.digest
+    }
+    const key=crypto.createHash('sha256').update(JSON.stringify([model,project.id||project.name])).digest('hex')
+    const file=cacheDir?path.join(cacheDir,key+'.vec'):null
+    const previous=owner===key?cache:loadVectors(file)
+    const rows=new Map(),missing=new Map()
+    for(const [id,c] of Object.entries(project.cards||{})){
+      if(isSourceOnlyCard(c))continue
+      const text=brief(c.title,120)+'\n'+brief(c.summary,420)
+      const hash=crypto.createHash('sha256').update(text).digest('hex')
+      rows.set(id,hash)
+      if(!previous.has(hash))missing.set(hash,text)
+    }
+    if(!rows.size){
+      if(previous.size)saveVectors(file,new Map())
+      owner=key
+      cache=new Map()
+      return new Map()
+    }
+    const signal=AbortSignal.timeout(missing.size?22000:4500)
+    const next=new Map()
+    const todo=[...missing]
+    for(let i=0;i<todo.length;i+=24){
+      const batch=todo.slice(i,i+24)
+      const vectors=await embed(batch.map(([,text])=>text),signal)
+      if(vectors.length!==batch.length)throw Error('incomplete batch')
+      for(const [j,[hash]] of batch.entries())next.set(hash,unitVector(vectors[j]))
+    }
+    const [query]=await embed([task],signal)
+    const q=unitVector(query)
+    const scores=new Map()
+    for(const [id,hash] of rows){
+      const vector=next.get(hash)||previous.get(hash)
+      next.set(hash,vector)
+      let score=0
+      for(let i=0;i<q.length;i++)score+=q[i]*vector[i]
+      scores.set(id,score)
+    }
+    if(missing.size||previous.size!==next.size)saveVectors(file,next)
+    cache=next
+    owner=key
+    return scores
+  }
+}
+const localIndex=createLocalIndex()
+const cachedIndex=createLocalIndex(localEmbeddings,path.join(path.dirname(defaultDbPath()),'semantic-cache'))
+
+function mergeSemantic(ranks,byId,fixed,scores){
+  const candidates=[...scores].filter(([id])=>byId.has(id)&&!fixed.has(id))
+    .sort((a,b)=>b[1]-a[1])
+  const best=candidates[0]?.[1]||0
+  if(best<.5)return
+  let scale=0
+  for(const r of ranks.values())scale=Math.max(scale,r.score)
+  if(!scale)scale=1
+  const seen=new Set()
+  let n=0
+  for(const [id,similarity] of candidates){
+    if(similarity<Math.max(.5,best-.12)||n>=12)break
+    const entry=byId.get(id)
+    const key=JSON.stringify([entry.card.title,entry.card.summary,entry.card.state])
+    if(seen.has(key))continue
+    seen.add(key)
+    const rank=ranks.get(id)||{score:0}
+    // Raw excerpts are useful leads but should not dominate recorded decisions.
+    const curated=!id.startsWith('inc_')||entry.card.locked||entry.bucket==='consensus'
+    const boost=scale*(curated ? .94 : .55)/(1+n*.32)
+    rank.score+=boost
+    rank.semantic=true
+    ranks.set(id,rank)
+    n++
+  }
+}
+
+// Calls enter through the stdio dispatcher. Writes keep the original synchronous path.
+export async function callToolAsync(db,name,args={},lookup,snapshot){
+  const standard=()=>callTool(db,name,args,snapshot?{state:snapshot}:undefined)
+  if(name!=='threadmind_get_context'||args.semantic===false||typeof args.task!=='string'||
+    !args.task.trim()||args.task.length>500||typeof args.project!=='string')return standard()
+  const state=snapshot??readWorkspace(db)
+  if(!state)return standard()
+  const selected=resolveProject(state,args.project,{strict:true})
+  if(!selected.ok)return standard()
+  const enabled=enabledFor(selected.project)
+  if(!enabled&&args.semantic!==true)return standard()
+  lookup??=enabled?cachedIndex:localIndex
+  if((args.offset!==undefined&&(!Number.isSafeInteger(args.offset)||args.offset<0))||
+    (args.limit!==undefined&&(!Number.isInteger(args.limit)||args.limit<1||args.limit>50))||
+    (args.includeEvidence!==undefined&&typeof args.includeEvidence!=='boolean'))return standard()
+  let scores
+  try{scores=await lookup(selected.project,args.task)}catch{scores=null}
+  return callTool(db,name,args,{state,scores})
+}
+
+const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const receiptTTL=7*24*60*60*1000
+function openHistory(directory){
+  const db=new DatabaseSync(path.join(directory,'recall-history.db'))
+  db.exec(`PRAGMA busy_timeout=700;
+    CREATE TABLE IF NOT EXISTS receipts(token TEXT PRIMARY KEY,scope TEXT,at INTEGER,items TEXT);
+    CREATE TABLE IF NOT EXISTS reads(at INTEGER,project TEXT,kind TEXT,chars INTEGER,tokens INTEGER,
+      supplements INTEGER,remaining INTEGER,delta INTEGER,saved INTEGER,fallback INTEGER);
+    CREATE INDEX IF NOT EXISTS reads_project ON reads(project,at)`)
+  return db
+}
+
+// A receipt describes only the first page the caller actually received.
+// The client must explicitly attest that it still holds the previous context.
+function incremental(history,p,args,body,now){
+  if(args.full||args.offset||!body.coverage||!Array.isArray(body.matches))return body
+  const scope=digest([p.id||p.name,args.task,args.limit??null,!!args.includeEvidence,
+    args.autoRead!==false,args.semantic??null,body.retrieval||'lexical','0.8.0'])
+  const entries=body.matches.map(m=>[m.id,digest([p.cards[m.id],m])])
+  const receipt=crypto.randomUUID()
+  let result={...body,receipt}
+  if(args.since&&args.inherited===true){
+    const row=history.prepare('SELECT items FROM receipts WHERE token=? AND scope=? AND at>=?')
+      .get(args.since,scope,now-receiptTTL)
+    if(row){
+      const previous=new Map(JSON.parse(row.items)), current=new Map(entries)
+      const important=new Set([...(body.coverage.followUp||[]),...(body.supplements||[])].map(x=>x.id))
+      const keep=body.matches.filter(m=>m.locked||m.reviewRequired||m.bucket==='consensus'||m.bucket==='history'||
+        important.has(m.id)||/约束|要求/.test(m.type)||caution.test(m.title+' '+m.summary)||
+        previous.get(m.id)!==current.get(m.id))
+      const omitted=entries.length-keep.length
+      const leftPage=[...previous.keys()].filter(id=>!current.has(id))
+      const candidate={...result,matches:keep,delta:{omitted,leftPage,
+        note:'仅省略已继承的相同匹配。leftPage 项已退出本页，请勿沿用旧状态。'}}
+      if(omitted&&JSON.stringify(candidate).length<JSON.stringify(result).length){
+        result=candidate
+        result.coverage={...body.coverage,shown:keep.length}
+      }else result.delta={omitted:0,leftPage}
+    }else result.reset='凭据过期或不匹配，返回普通首批。'
+  }else if(args.since)result.reset='未确认继承上文，返回普通首批。'
+  if(JSON.stringify(result).length>6000)return body
+  history.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(receipt,scope,now,JSON.stringify(entries))
+  history.prepare('DELETE FROM receipts WHERE at<?').run(now-receiptTTL)
+  history.prepare('DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts ORDER BY rowid DESC LIMIT -1 OFFSET 512)').run()
+  return result
+}
+
+// Report estimates separately from the exact number of returned Unicode characters.
+function estimate(text){
+  let ascii=0,other=0
+  for(const ch of text)ch.codePointAt(0)<128?ascii++:other++
+  return {chars:ascii+other,tokens:Math.ceil(ascii/3+other*.85)}
+}
+function historyKey(p){return digest([p.id||p.name])}
+const day=86400000
+export function memoryReport(db,project,directory,enabled){
+  const selected=resolveProject(readWorkspace(db),project,{strict:true})
+  if(!selected.ok)throw Error('请先选择唯一的已保存项目')
+  const p=selected.project
+  const key=historyKey(p)
+  const configFile=path.join(directory,'semantic-projects.json')
+  const projectKey=p.id||p.name
+  let config={projects:[]}
+  if(fs.existsSync(configFile))config=JSON.parse(fs.readFileSync(configFile,'utf8').replace(/^\uFEFF/,''))
+  if(!Array.isArray(config.projects))throw Error('语义检索配置无效')
+  if(typeof enabled==='boolean'){
+    const projects=new Set(config.projects)
+    if(enabled)projects.add(projectKey)
+    else projects.delete(projectKey)
+    config.projects=[...projects]
+    const tmp=configFile+'.'+crypto.randomUUID()+'.tmp'
+    fs.writeFileSync(tmp,JSON.stringify(config),{flag:'wx'})
+    fs.renameSync(tmp,configFile)
+  }
+  const report={...auditMemory(p),semantic:config.projects.includes(projectKey),days:[],version:'0.8.0'}
+  let history
+  try{
+    history=openHistory(directory)
+    const start=new Date()
+    start.setHours(0,0,0,0)
+    start.setDate(start.getDate()-6)
+    const date=new Date(start)
+    for(let i=0;i<7;i++){
+      const from=date.getTime(),label=(date.getMonth()+1)+'/'+date.getDate()
+      date.setDate(date.getDate()+1)
+      const stats=history.prepare(`SELECT count(*) calls,coalesce(sum(chars),0) chars,
+        coalesce(sum(tokens),0) tokens,coalesce(sum(supplements),0) supplements,
+        coalesce(sum(remaining),0) remaining,coalesce(sum(delta),0) delta,
+        coalesce(sum(saved),0) saved,coalesce(sum(fallback),0) fallback
+        FROM reads WHERE project=? AND at>=? AND at<?`).get(key,from,date.getTime())
+      report.days.push({label,...stats})
+    }
+    report.latest=history.prepare('SELECT at,kind,chars,tokens,supplements,remaining,saved FROM reads WHERE project=? ORDER BY rowid DESC LIMIT 8').all(key)
+  }catch{report.unavailable=true}
+  finally{history?.close()}
+  return report
+}
+
+export async function trackedRead(db,name,args={},directory){
+  const context=name==='threadmind_get_context'
+  if(!directory||!['threadmind_get_context','threadmind_get_handoff','threadmind_get_related',
+    'threadmind_search_evidence','threadmind_get_constraints'].includes(name))return callToolAsync(db,name,args)
+  const state=readWorkspace(db)
+  const selected=state&&resolveProject(state,args.project,{strict:context})
+  if(!selected?.ok)return callToolAsync(db,name,args)
+  const response=context ? await callToolAsync(db,name,args,undefined,state) : callTool(db,name,args,{state})
+  if(response.isError)return response
+  let history
+  try{
+    const original=response.content[0].text
+    const body=context?JSON.parse(original):{}
+    history=openHistory(directory)
+    const now=Date.now()
+    const data=context?incremental(history,selected.project,args,body,now):body
+    const text=context?JSON.stringify(data):original
+    const {chars,tokens}=estimate(text)
+    const saved=data.delta?.omitted?Math.max(0,estimate(original).tokens-tokens):0
+    history.prepare('INSERT INTO reads VALUES(?,?,?,?,?,?,?,?,?,?)').run(now,historyKey(selected.project),
+      name.slice(11),chars,tokens,data.supplements?.length||0,data.coverage?.remaining?.length||0,
+      data.delta?.omitted||0,saved,Number(data.retrieval==='lexical-fallback'))
+    history.prepare('DELETE FROM reads WHERE at<?').run(now-30*day)
+    return reply(text)
+  }catch{return response}
+  finally{history?.close()}
+}
+
+function recall(db,p,name,args,semantic){
+  const {task,cardId,includeEvidence=false}=args
+  const limit=args.limit===undefined?(typeof task==='string'?taskLimit(task):10):args.limit
   const context=name==='threadmind_get_context', related=name==='threadmind_get_related'
   const valid=s=>typeof s==='string'&&s.trim()&&s.length<=500
   if(!Number.isInteger(limit)||limit<1||limit>50||typeof includeEvidence!=='boolean'||
@@ -249,58 +947,79 @@ function recall(db,p,name,args){
     }
     return out
   }
+  const deferred=e=>args.full===true?describe(e):()=>describe(e)
   const result={project:p.name,projectId:p.id,usage:'原话只作证据。pending 和 review 需人工核对，history 仅供追溯。'}
   const fixed=new Set()
   if(!related){
     result.constraints=[]
     for(const entry of byId.values()){
       if(entry.bucket==='redline'||(entry.bucket==='consensus'&&entry.card.type==='约束')){
-        result.constraints.push(describe(entry))
+        result.constraints.push(deferred(entry))
         fixed.add(entry.id)
       }
     }
+    if(Array.isArray(p.limits)&&p.limits.length){
+      result.projectLimits=args.full===true?p.limits:p.limits.slice(0,4).map(s=>brief(s,100))
+      if(!args.full&&(p.limits.length>4||result.projectLimits.some(s=>s.endsWith('…'))))
+        result.limitWarning='项目红线未完整展示，请用 get_handoff(criticalOnly:true) 分页补读。'
+    }
     if(!context)return result
-    result.goals=[...byId.values()].filter(e=>e.bucket==='consensus'&&e.card.type==='目标').map(describe)
+    result.goals=[...byId.values()].filter(e=>e.bucket==='consensus'&&e.card.type==='目标').map(deferred)
     result.progress=Object.entries(p.agents||{}).flatMap(([agent,a])=>[a,...(a.tasks||[])].map(t=>({agent,taskName:t.taskName||a.primaryTask||'主任务',stage:t.stage,status:t.status,task:t.currentTask,updatedAt:t.updatedAt})))
   }
-  const ranks=new Map()
+  const fixedHits=new Set()
+  const ranks=context?rankTask(p,byId,fixed,task,fixedHits):new Map()
   if(related){
     if(!byId.has(cardId))throw Error('当前项目找不到可用的记忆卡片')
     result.card=describe(byId.get(cardId))
     ranks.set(cardId,{score:1})
-  }else{
-    const terms=keywords(task)
-    const latest=new Map()
-    for(const [index,event] of (p.history||[]).entries()){
-      for(const change of event.changes||[])latest.set(change.key,index+1)
-    }
-    for(const [id,e] of byId){
-      if(fixed.has(id))continue
-      const fields=[e.card.title,e.topic,e.card.summary].map(v=>String(v||'').normalize('NFKC').toLowerCase())
-      let score=0
-      const matched=[]
-      for(const word of terms){
-        const pos=fields.findIndex(f=>f.includes(word))
-        if(pos<0)continue
-        matched.push(word)
-        score+=[8,4,2][pos]
-      }
-      if(score)ranks.set(id,{score:score+(e.bucket==='consensus'?2:0),recent:latest.get(id)||0,matched})
-    }
   }
   // Expand direct hits once. Never walk a second edge or promote an inferred state.
   const seeds=new Map(ranks)
+  const reviewLinks=[]
   for(const [a,b,relation] of p.edges||[]){
     for(const [from,to] of [[a,b],[b,a]]){
-      if(!seeds.has(from)||!byId.has(to)||seeds.has(to)||fixed.has(to))continue
-      const score=Math.min(1,seeds.get(from).score*0.4)
-      if(score>(ranks.get(to)?.score||0))ranks.set(to,{score,via:{from,relation,direction:from===a?'out':'in'}})
+      if(!byId.has(to)||fixed.has(to))continue
+      const reviewEdge=/冲突|矛盾|替代|取代|否决/.test(relation)
+      if(context&&reviewEdge)reviewLinks.push({from,to,relation,direction:from===a?'out':'in'})
+      // A lexical match on both ends must not hide the conflict edge.
+      if(context&&reviewEdge&&seeds.has(to)&&(seeds.has(from)||fixed.has(from)))ranks.get(to).reviewEdge=true
+      if(!seeds.has(from)||seeds.has(to))continue
+      const score=seeds.get(from).score*(reviewEdge||/约束/.test(relation) ? .85 : .4)
+      if(score>(ranks.get(to)?.score||0))ranks.set(to,{score,reviewEdge:reviewEdge||!!ranks.get(to)?.reviewEdge,via:{from,relation,direction:from===a?'out':'in'}})
+      else if(reviewEdge)ranks.get(to).reviewEdge=true
     }
+  }
+  const compare=([,a],[,b])=>b.score-a.score||(b.recent||0)-(a.recent||0)
+  const lexical=semantic?.scores?orderCandidates(ranks,byId,compare).slice(0,limit).map(([id])=>id):[]
+  if(context&&semantic&&'scores' in semantic){
+    if(semantic.scores)mergeSemantic(ranks,byId,fixed,semantic.scores)
+    result.retrieval=semantic.scores?'local-hybrid':'lexical-fallback'
+  }
+  // Fixed constraints are rendered separately. Semantic hits arrive after the
+  // lexical pass. Expose their review links without following inferred hops.
+  for(const {from,to,relation,direction} of reviewLinks){
+    const source=ranks.get(from)
+    if(!fixedHits.has(from)&&!source?.semantic&&!(fixed.has(from)&&ranks.get(to)?.semantic))continue
+    if(ranks.has(to))ranks.get(to).reviewEdge=true
+    else ranks.set(to,{score:(source?.score||1)*.85,reviewEdge:true,via:{from,relation,direction}})
   }
   if(related)ranks.delete(cardId)
   result.total=ranks.size
-  result.matches=[...ranks].sort((a,b)=>b[1].score-a[1].score||(b[1].recent||0)-(a[1].recent||0)).slice(0,limit)
-    .map(([id,{via,matched}])=>({...describe(byId.get(id)),via,matched}))
+  const ranked=context?orderCandidates(ranks,byId,compare):[...ranks].sort(compare)
+  if(lexical.length&&!args.offset){
+    const shown=new Set(ranked.slice(0,limit).map(([id])=>id))
+    const overflow=lexical.filter(id=>!shown.has(id))
+    if(overflow.length)result.lexicalAlternatives=overflow.slice(0,3).map(id=>({id,title:brief(byId.get(id).card.title,24)}))
+  }
+  if(context)addCoverage(result,ranked,byId,limit)
+  const reviewIds=new Set(result.coverage?.checks.filter(c=>c.priority===3).map(c=>c.id))
+  result.matches=ranked.slice(0,args.full===true?limit:undefined)
+    .map(([id,{via,matched,semantic}])=>{
+      const render=()=>({...describe(byId.get(id)),via,matched,...(semantic?{semantic:true}:{}),
+        ...(reviewIds.has(id)?{reviewRequired:true}:{})})
+      return args.full===true?render():render
+    })
   return result
 }
 
@@ -338,26 +1057,31 @@ const TOOLS = [
   {
     name: 'threadmind_list_projects',
     description: '列出思绪（ThreadMind）本地共享记忆仓库中的所有项目及其已连接的 Agent 状态。',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: { type: 'object', properties: {offset:offsetSchema,full:fullSchema} },
   },
   {
     name: 'threadmind_get_handoff',
-    description: '1 秒接手指定项目：获取锁定红线、已确认共识、已否决的坑、待核对项、以及各 Agent 的工作区位置与最新交接停点。',
+    description: '默认轻量接手，含红线、共识、停点与待核对索引。提示缺少关键项时须补读。',
     inputSchema: {
       type: 'object',
       properties: {
+        full:fullSchema,offset:offsetSchema,
+        criticalOnly:{type:'boolean',description:'仅分页读取红线和共识，超出默认预算时必须补读'},
         project: { type: 'string', description: '项目名称或 ID（留空则返回当前激活项目）' },
       },
     },
   },
   {
     name: 'threadmind_search_evidence',
-    description: '按关键词在项目记忆卡片与原始对话记录中检索原话证据，避免读取整份工程目录。',
+    description: '按关键词查原话与卡片，最新原话优先。可按来源和本机日期筛选。默认合并相同原话，full:true 保留所有出处。',
     inputSchema: {
       type: 'object',
       properties: {
         project: { type: 'string', description: '项目名称或 ID（留空则搜当前项目）' },
+        offset:offsetSchema,full:fullSchema,
         query: { type: 'string', description: '检索关键词' },
+        agent: {type:'string',description:'来源 Agent 名称或 ID，例如反重力、WorkBuddy、Codex'},
+        range: {type:'string',enum:['today','yesterday','last7days'],description:'今天、昨天或含今天的近七个自然日。排除无可靠日期的记录。'},
       },
       required: ['query'],
     },
@@ -410,8 +1134,129 @@ const TOOLS = [
   },
 ]
 
-export function callTool(db, name, args = {}) {
-  const state = readWorkspace(db)
+function evidenceWindow(range) {
+  if (!range) return [-Infinity,Infinity]
+  if (!['today','yesterday','last7days'].includes(range)) return null
+  const start=new Date(), end=new Date(start)
+  start.setHours(0,0,0,0)
+  end.setHours(0,0,0,0)
+  start.setDate(start.getDate()-(range==='last7days'?6:range==='yesterday'?1:0))
+  if(range!=='yesterday') end.setDate(end.getDate()+1)
+  return [start.getTime(),end.getTime()]
+}
+
+function searchEvidence(db,p,args) {
+  const q=String(args.query||'').trim().toLowerCase()
+  if(!q) return reply('请提供检索关键词。')
+  const window=evidenceWindow(args.range)
+  if(!window) return {isError:true,...reply('时间范围应为 today、yesterday 或 last7days。')}
+  const [start,end]=window
+  const normalize=value=>String(value||'').trim().toLowerCase().replace(/^反重力$/,'antigravity')
+  const wanted=normalize(args.agent)
+  const names=new Set([wanted])
+  for(const [id,a] of Object.entries(p.agents||{})){
+    const keys=[id,a.id,a.name].map(normalize).filter(Boolean)
+    if(keys.includes(wanted)) for(const key of keys) names.add(key)
+  }
+  const matches=({agent,time})=>(!wanted||names.has(normalize(agent))) && time>=start && time<end
+  // Imported message metadata is zero-based, while a quote's line includes the chat title.
+  function source(k,i){
+    const [tag,at,step]=String(p.meta?.[k]?.[i]||'').split(' · ')
+    const t=/^\d{4}-\d\d-\d\d/.test(at)?Date.parse(at):NaN
+    return {agent:step?tag:'',time:Number.isFinite(t)?t:-Infinity}
+  }
+  const full=args.full===true
+  const cards=[],quotes=[]
+  const checkpoints=new Map((p.handoffs||[]).filter(h=>h?.id).map(h=>[h.id,h.at]))
+  // MCP excerpts have a card owner but no imported message metadata.
+  const excerpts=new Map()
+  for(const [id,c] of Object.entries(p.cards||{})){
+    if(!id.startsWith('mcp_') || !c.origin || !Array.isArray(c.refs))continue
+    for(const ref of c.refs)if(Array.isArray(ref)&&ref[1]===0)excerpts.set(ref[0],c.origin)
+  }
+  for(const [id,c] of Object.entries(p.cards||{})){
+    if(![c.title,c.summary,c.type].join(' ').toLowerCase().includes(q)) continue
+    const date=Date.parse(checkpoints.get(c.checkpoint)||c.createdAt)
+    const refs=(Array.isArray(c.refs)?c.refs:[]).filter(Array.isArray).map(([k,i])=>source(k,i))
+    refs.push({agent:c.origin,time:Number.isFinite(date)?date:-Infinity})
+    const best=refs.filter(matches).sort((a,b)=>b.time-a.time)[0]
+    if(best) cards.push({...best,id,c})
+  }
+  const findSrc=db.prepare('SELECT body FROM sources WHERE id=?')
+  for(const [idx,id] of (p.chats||[]).entries()){
+    const row=typeof id==='string'?findSrc.get(id):null
+    const chat=row?JSON.parse(row.body):id
+    if(!Array.isArray(chat))continue
+    for(let i=1;i<chat.length;i++){
+      const line=String(chat[i])
+      const pos=line.toLowerCase().indexOf(q)
+      if(pos<0)continue
+      const meta=source(idx,i-1)
+      if(i===1 && !meta.agent && excerpts.has(idx)){
+        meta.agent=excerpts.get(idx)
+        const stamp=Date.parse(String(chat[0]).split(' · 交接摘录 · ')[1])
+        if(Number.isFinite(stamp))meta.time=stamp
+      }
+      if(matches(meta)) quotes.push({...meta,idx,i,line,pos,title:chat[0]||'会话 '+(idx+1)})
+    }
+  }
+  // Stable ties preserve original source order. Deduplicate only after filtering.
+  const newest=(a,b)=>b.time-a.time
+  cards.sort(newest)
+  quotes.sort(newest)
+  const seen=new Map(),rows=[]
+  let ci=0,n=0
+  for(const hit of quotes){
+    if(!full){
+      const previous=seen.get(hit.line)
+      if(previous){previous.copies=(previous.copies||1)+1;continue}
+      seen.set(hit.line,hit)
+    }
+    rows.push(hit)
+    if(++n%4===0 && ci<cards.length)rows.push(cards[ci++])
+  }
+  while(ci<cards.length)rows.push(cards[ci++])
+  function render({agent,time,c,id,idx,i,line,pos,title,copies}){
+    const meta={...(agent?{agent:brief(agent,64)}:{}),...(Number.isFinite(time)?{at:new Date(time).toISOString()}:{})}
+    if(c)return {kind:'card',id,...meta,title:full?c.title:brief(c.title,72),state:c.state||'未标记',
+      locked:!!c.locked,summary:full?c.summary:brief(c.summary,240)}
+    const from=Math.max(0,pos-80)
+    return {kind:'quote',chat:full?title:brief(title,72),chatIndex:idx,line:i,...meta,
+      ...(copies?{copies}:{}),text:full?line:(from?'…':'')+brief(line.slice(from),260)}
+  }
+  const offset=args.offset||0
+  const page=pageRows(rows,offset,full?Infinity:5600,full?Infinity:15,render)
+  if(page.nextOffset||page.overflow)return reply({...page,hint:'按 nextOffset 续读。copies 含本条，full:true 从头查全部出处。卡片详情用 get_related。'})
+  if(!page.items.length)return reply('未找到相关证据。')
+  return reply(offset?page:page.items)
+}
+
+export function callTool(db, name, args = {}, semantic) {
+  const write = name === 'threadmind_save_checkpoint' || name === 'threadmind_propose_memory'
+  if (!write) return runTool(db, name, args, semantic, false)
+  // Reserve the writer before reading the shared document. Always load a fresh
+  // snapshot under the lock, even if the caller already has a read snapshot.
+  let active = false
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    active = true
+    const result = runTool(db, name, args, undefined, true)
+    db.exec(result.isError ? 'ROLLBACK' : 'COMMIT')
+    return result
+  } catch (err) {
+    if (active && db.isTransaction) db.exec('ROLLBACK')
+    if (err.errcode===5 || err.errcode===6) {
+      return {isError:true,content:[{type:'text',text:'共享仓库正在写入，本次未保存，请稍后重试。'}]}
+    }
+    throw err
+  }
+}
+
+function runTool(db, name, args, semantic, isWriteTool) {
+  if(args.offset!==undefined && (!Number.isSafeInteger(args.offset)||args.offset<0)){
+    return {...reply('offset 必须为非负整数'),isError:true}
+  }
+  const state = semantic?.state??readWorkspace(db)
   if (!state) {
     return { isError: true, content: [{ type: 'text', text: '思绪本地仓库尚未初始化，请先打开一次 ThreadMind 桌面端。' }] }
   }
@@ -433,21 +1278,32 @@ export function callTool(db, name, args = {}) {
         primaryTask:a.primaryTask||'主任务',tasks:(a.tasks||[]).map(({taskName,currentTask,status})=>({taskName,currentTask,status})),
       })),
     }))
-    return { content: [{ type: 'text', text: JSON.stringify(list, null, 2) }] }
+    if(args.full===true)return reply(list)
+    const rows=list.map(p=>({...p,name:brief(p.name,80),workspaces:p.workspaces.slice(0,3).map(w=>brief(w,150)),
+      agentCount:p.agents.length,workspaceCount:p.workspaces.length,
+      agents:p.agents.slice(0,4).map(a=>({...a,name:brief(a.name,64),primaryTask:brief(a.primaryTask,80),currentTask:brief(a.currentTask),workspacePath:brief(a.workspacePath),taskCount:a.tasks.length,tasks:undefined}))}))
+    const page=pageRows(rows,args.offset||0,5600)
+    return reply(page.nextOffset||page.overflow||args.offset?page:page.items)
   }
 
   if(recallTools.some(t=>t.name===name)){
     try{
       const selected=resolveProject(state,args.project,{strict:true})
       if(typeof args.project!=='string'||!selected.ok)throw Error('请指定唯一完整项目名或项目 ID')
-      const data=recall(db,selected.project,name,args)
-      return {content:[{type:'text',text:JSON.stringify(data)}]}
+      if(name==='threadmind_get_related' && args.detail===true){
+        const cards=selected.project.cards||{}
+        if(typeof args.cardId!=='string'||!Object.hasOwn(cards,args.cardId)||isSourceOnlyCard(cards[args.cardId]))throw Error('当前项目找不到可用的记忆卡片')
+        const json=JSON.stringify(cards[args.cardId])
+        return reply({id:args.cardId,...chunkText(json,args.offset,args.full===true)})
+      }
+      const data=recall(db,selected.project,name,args,semantic)
+      const compact=compactRecall(data,args)
+      return reply(name==='threadmind_get_context'?supplementContext(compact,selected.project,args):compact)
     }catch(err){return {isError:true,content:[{type:'text',text:err.message}]}}
   }
-  const isWriteTool = name === 'threadmind_save_checkpoint' || name === 'threadmind_propose_memory'
   const resolved = resolveProject(state, args.project, { strict: isWriteTool })
   if (!resolved.ok) {
-    return { isError: true, content: [{ type: 'text', text: resolved.error }] }
+    return { isError: true, content: [{ type: 'text', text: isWriteTool?resolved.error:brief(resolved.error,1200) }] }
   }
   const p = resolved.project
 
@@ -455,7 +1311,7 @@ export function callTool(db, name, args = {}) {
     const topics = Array.isArray(p.topics) ? p.topics : []
     const buckets = classifyCards(p.cards || {})
     const agents = Object.entries(p.agents || {})
-    const handoffs = Array.isArray(p.handoffs) ? p.handoffs.slice(-5).reverse() : []
+    const handoffs = Array.isArray(p.handoffs) ? p.handoffs.slice().reverse() : []
 
     const fmtAgent = ([k, a]) => {
       const stageTag = a.stage ? ` · 阶段：${a.stage}` : ''
@@ -476,8 +1332,10 @@ export function callTool(db, name, args = {}) {
       return out.join('\n')
     }
 
+    if(args.full!==true||args.criticalOnly===true)return reply(compactHandoff(p,buckets,agents,fmtAgent,fmtHandoff,args))
     const topicOf = (c) => (topics[c.c] ? `${topics[c.c]}·` : '')
-    const evidenceTag = (c) => (!Array.isArray(c.refs) || !c.refs.length ? ' [依据待补]' : '')
+    const ids=new Map(Object.entries(p.cards||{}).map(([id,c])=>[c,id]))
+    const evidenceTag = (c) => ' ['+ids.get(c)+']'+(!Array.isArray(c.refs) || !c.refs.length ? ' [依据待补]' : '')
 
     const lines = [
       `# 思绪（ThreadMind）无缝接手包 · ${p.name}`,
@@ -503,7 +1361,7 @@ export function callTool(db, name, args = {}) {
       '',
       '## 5. 历史（已否决 / 暂缓 / 已替代）',
       ...(buckets.history.length
-        ? buckets.history.map(({ card: c, state: st }) => `- [${c.locked ? '锁定·' : ''}${st}] **${c.title}**：${c.summary}`)
+        ? buckets.history.map(({ card: c, state: st }) => `- [${c.locked ? '锁定·' : ''}${st}] **${c.title}**：${c.summary}${evidenceTag(c)}`)
         : ['- 暂无']),
       '',
       '> 原话证据按需通过 `threadmind_search_evidence` 检索；会话入口与工具环境注入已从默认交接中隐藏。',
@@ -511,31 +1369,7 @@ export function callTool(db, name, args = {}) {
     return { content: [{ type: 'text', text: lines.join('\n') }] }
   }
 
-  if (name === 'threadmind_search_evidence') {
-    const q = String(args.query || '').trim().toLowerCase()
-    if (!q) return { content: [{ type: 'text', text: '请提供检索关键词。' }] }
-    const hits = []
-    for (const [id, c] of Object.entries(p.cards || {})) {
-      if (`${c.title} ${c.summary} ${c.type}`.toLowerCase().includes(q)) {
-        hits.push({ kind: 'card', id, title: c.title, state: c.state || '未标记', locked: !!c.locked, summary: c.summary })
-      }
-    }
-    const findSrc = db.prepare('SELECT body FROM sources WHERE id=?')
-    for (const [idx, sourceId] of (p.chats || []).entries()) {
-      const row = typeof sourceId === 'string' ? findSrc.get(sourceId) : null
-      const chat = row ? JSON.parse(row.body) : Array.isArray(sourceId) ? sourceId : null
-      if (!chat) continue
-      const chatTitle = chat[0] || `会话 ${idx + 1}`
-      for (let i = 1; i < chat.length; i++) {
-        if (String(chat[i]).toLowerCase().includes(q)) {
-          hits.push({ kind: 'quote', chat: chatTitle, line: i, text: String(chat[i]).slice(0, 260) })
-          if (hits.length >= 15) break
-        }
-      }
-      if (hits.length >= 15) break
-    }
-    return { content: [{ type: 'text', text: hits.length ? JSON.stringify(hits, null, 2) : `未找到与「${args.query}」相关的证据。` }] }
-  }
+  if (name === 'threadmind_search_evidence') return searchEvidence(db,p,args)
 
   if (name === 'threadmind_save_checkpoint') {
     const raw = String(args.agent || '').trim().toLowerCase()
@@ -692,7 +1526,7 @@ export function handleRpc(db, msg) {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'threadmind-mcp', version: '0.7.1' },
+        serverInfo: { name: 'threadmind-mcp', version: '0.8.0' },
       },
     }
   }
@@ -709,20 +1543,22 @@ export function handleRpc(db, msg) {
   return null
 }
 
-function startStdio() {
+async function startStdio() {
   const db = openWarehouse()
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-  rl.on('line', (line) => {
-    if (!line.trim()) return
+  for await(const line of rl){
+    if (!line.trim()) continue
     try {
       const msg = JSON.parse(line)
-      const resp = handleRpc(db, msg)
+      const resp = msg?.method==='tools/call'
+        ? {jsonrpc:'2.0',id:msg.id,result:await trackedRead(db,msg.params?.name,msg.params?.arguments||{},defaultDbPath()===':memory:'?null:path.dirname(defaultDbPath()))}
+        : handleRpc(db, msg)
       if (resp) process.stdout.write(JSON.stringify(resp) + '\n')
     } catch (err) {
       process.stderr.write(`threadmind-mcp error: ${err.message}\n`)
     }
-  })
-  rl.on('close', () => db.close())
+  }
+  db.close()
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

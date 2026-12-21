@@ -15,6 +15,15 @@ module.exports=async function verify(wc,reopen,file) {
   await run(`
     if ($('#tm-hub').hidden !== false) throw Error('Expected default hub view')
     if (!$('.agent-card.st-green') || !$('.agent-card.st-gray')) throw Error('Expected green and gray agent cards')
+    if($('.hub-tools').open||$('.agent-card').getClientRects().length)throw Error('Routine controls should start folded')
+    const syncLink=$('.hub-sync-link')
+    if(!syncLink?.offsetWidth||syncLink.scrollWidth>syncLink.clientWidth+1)throw Error('Sync status missing or clipped')
+    click('showSyncSettings')
+    if(!$('.hub-tools').open||!$('#hub-sync-settings').contains(document.activeElement))throw Error('Sync settings keyboard focus')
+    $('.hub-tools summary').click()
+    if($('.hub-tools').open)throw Error('Cannot collapse sync settings')
+    $('.hub-tools summary').click()
+    if(!$('.agent-card').getClientRects().length)throw Error('Cannot expand project tools')
     click('deepReview')
     if(!$('#deep-apply')||$('#deep-ai'))throw Error('Expected offline review')
     $('#deep-apply').click()
@@ -241,6 +250,23 @@ module.exports=async function verify(wc,reopen,file) {
   const projAfterAdd = read().data.projects[read().v.p]
   assert.ok(projAfterAdd.syncConfig?.extraWorkspaces?.includes('D:/Demo/ExtraWorkspace'))
   const wsDel = await run(`
+    click('dismiss')
+    click('showSyncSettings')
+    const history=()=> $('[data-sync-history]')?.textContent
+    const before=history()
+    $('#hub-sync-settings [data-a="runIncrementalSync"]').click()
+    for(let i=0;i<100 && history()===before;i++) await new Promise(r=>setTimeout(r,25))
+    if(!history()?.includes('手动') || history()===before) throw Error('Missing local sync counts')
+    const originalClick=HTMLAnchorElement.prototype.click
+    let report
+    try {
+      HTMLAnchorElement.prototype.click=function(){report=this}
+      click('exportSyncReport')
+    } finally {HTMLAnchorElement.prototype.click=originalClick}
+    if(report?.download!=='思绪-同步记录.csv') throw Error('Missing sync export')
+    const csv=await (await fetch(report.href)).text()
+    if(csv.trim().split(String.fromCharCode(10)).length!==8 || csv.includes('ExtraWorkspace') || !csv.includes('自动完成且有匹配')) throw Error('Invalid sync report')
+    click('manageSyncWorkspaces')
     $('.sync-ws-del').click()
     for (let i = 0; i < 40 && $('#sync-ws-extra')?.textContent.includes('D:/Demo/ExtraWorkspace'); i++) {
       await new Promise(r => setTimeout(r, 25))
@@ -262,7 +288,27 @@ module.exports=async function verify(wc,reopen,file) {
   `)
   assert.equal(menuLayout.modules, 6)
   assert.equal(menuLayout.overflowX, false)
+  await run(`
+    click('menu')
+    click('workspaceBackup')
+    if(!$('#backup-status')||!$('[data-a="backupWorkspace"]')||!$('[data-a="restoreWorkspace"]'))
+      throw Error('Workspace backup controls missing')
+    click('dismiss')
+  `)
   console.log('Modular history & settings drawer: 6 modules, no horizontal overflow OK')
+  await run(`
+    click('menu');click('memoryHealth')
+    const ready=async()=>{
+      for(let i=0;i<100&&!$('[data-health-ready]');i++)await new Promise(r=>setTimeout(r,20))
+      if(!$('[data-health-ready]'))throw Error('Missing health panel '+$('#tm-dialog').innerText.slice(0,120))
+      if($('#tm-dialog').scrollWidth>$('#tm-dialog').clientWidth+2)throw Error('Health overflow')
+    }
+    await ready()
+    click('healthToggle:on');await ready()
+    click('healthToggle:off');await ready()
+    click('dismiss')
+  `)
+  console.log('Desktop health panel, project toggle and layout OK')
   const railLayout = await run(`
     const buttons = [...document.querySelectorAll('.rail-foot button, .rail-quick-history button')]
     const anyOverflow = buttons.some(el => el.scrollWidth > el.clientWidth + 2)
@@ -317,6 +363,7 @@ module.exports=async function verify(wc,reopen,file) {
     checkDark('rail foot btn', '.rail-foot button')
     // Collaboration overview
     click('viewHub')
+    if(!$('.hub-tools').open)$('.hub-tools summary').click()
     checkDark('hub hero', '.hub-hero')
     checkDark('hub agent card', '.agent-card')
     if ($('.sync-capsule')) checkDark('sync capsule', '.sync-capsule')
@@ -515,6 +562,26 @@ module.exports=async function verify(wc,reopen,file) {
   console.log('200 fine wheel events, no node replacement, delayed save and back OK, dispatch ms:',zoomMs)
   console.log('Five-level tree, fold, paging, focus, orientation and viewport OK')
   db.close()
+  if(process.platform==='win32'){
+    const fs=require('node:fs'),path=require('node:path')
+    const {openStore}=require('./store.cjs')
+    const {saveBackup}=require('./backup.cjs')
+    const {offlineDialog}=require('./recovery.cjs')
+    const dir=fs.mkdtempSync(path.join(path.dirname(file),'restore-test-'))
+    const broken=path.join(dir,'memory.db'), backup=path.join(dir,'copy.tmbackup')
+    const source=openStore(file)
+    let snapshot
+    try{snapshot=source.read()}finally{source.close()}
+    saveBackup(backup,snapshot)
+    fs.writeFileSync(broken,'damaged')
+    await offlineDialog(dir,{
+      showOpenDialog:async()=>({filePaths:[backup]}),
+      showMessageBox:async()=>({response:1}),
+    })
+    const restored=openStore(broken)
+    try{assert.deepEqual(restored.read().sources,snapshot.sources)}finally{restored.close()}
+    console.log('Offline recovery from damaged SQLite workspace OK')
+  }
   console.log('Desktop SQLite reopen, source identity, undo/redo, trace and local API status OK')
 }
 

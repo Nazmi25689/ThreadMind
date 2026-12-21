@@ -1,4 +1,5 @@
-import {stages,reviewGroups} from './project-overview.js'
+import {syncDays, syncSummary} from './sync-health.js'
+import {stages,decisionSections} from './project-overview.js'
 import {taskTree} from './task-tree.js'
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
 import { classifyCards } from './memory.js'
@@ -68,30 +69,45 @@ export function renderRail({ railAgentsEl, project, view }) {
 
 export function stageSummary(project,expanded=false){
   const {now,done,next,history}=stages(project)
-  const tile=(label,text)=>`<div><b>${label}</b><p>${esc(text||'暂无记录')}</p></div>`
-  const recent=expanded?history:history.slice(0,4)
+  const tile=(label,text)=>text?`<div><b>${label}</b><p>${esc(text)}</p></div>`:''
+  const recent=history
+  if(!expanded&&!now&&!next&&!done&&!history.length)return ''
   return `<section class="stage-summary">
-    <div class="row"><strong>项目阶段</strong>${!expanded&&history.length?'<button class="green push" data-a="stages">查看历程 →</button>':''}</div>
-    <div class="stage-grid">${tile('当前',now)}${tile('最近完成',done)}${tile('下一步',next)}</div>
+    <div class="row"><strong>项目进展</strong>${!expanded?'<button class="green push" data-a="stages">'+(history.length?'查看历程':'查看全文')+' →</button>':''}</div>
+    <div class="stage-grid">${tile('当前',now)}${tile('最近完成',expanded||done!==now?done:'')}${tile('下一步',next)}</div>
     ${expanded ? '<ol>'+recent.map(h=>'<li><small>'+esc(h.when)+'</small> <b>'+esc(h.name)+'</b><p>'+esc(h.text)+'</p></li>').join('')+'</ol>' :
-      '<div class="stage-route">'+recent.reverse().map(h=>esc(h.name.split('/').at(-1))).join('　→　')+'</div>'}
+      ''}
   </section>`
 }
 
-export function renderOverviewScreen({ project, desktop, syncingIncremental = false, reviewCount = 0, customAgents = [] }) {
+function syncIndicator(cfg, bound, busy, error) {
+  const date=new Date(cfg.lastRunAt)
+  const stamp=Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN',{
+    month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,
+  }) : ''
+  const mode=cfg.enabled?'自动同步已开启':'自动同步已关闭'
+  const status=busy?'正在同步对话…':error?'同步未完成':!bound?'尚未绑定同步来源':mode
+  const detail=busy?'':error?mode:!bound?'':stamp?'上次检查 '+stamp:'尚未检查'
+  const tone=busy?'blue':error?'amber':bound&&cfg.enabled?'green':'gray'
+  return `<button type="button" class="hub-sync-link" data-a="showSyncSettings" aria-controls="hub-sync-settings">
+    <i class="hub-dot dot-${tone}" aria-hidden="true"></i><span>${status}</span>
+    ${detail?'<span class="hub-sync-detail">'+esc(detail)+'</span>':''}
+    <span class="hub-sync-action">${bound||busy||error?'同步设置':'设置来源'} ›</span>
+  </button>`
+}
+
+export function renderOverviewScreen({ project, desktop, syncingIncremental = false, scanError = '', customAgents = [] }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
   const buckets = classifyCards(project.cards || {})
   const lockedCount = buckets.redlines.length + (project.limits || []).length
-  const pendingCount = reviewGroups(project.cards)[0].length
+  const [decisions] = decisionSections(project)
   const totalChats = (project.chats || []).length
   const syncCfg = defaultSyncConfig(project)
-  const boundDirs = new Set([
-    ...getBoundWorkspaces(project, 'codex').workspacePaths,
-    ...getBoundWorkspaces(project, 'antigravity').workspacePaths,
-    ...getBoundWorkspaces(project, 'workbuddy').workspacePaths,
-    ...(customAgents || []).flatMap((a) => getBoundWorkspaces(project, a.id).workspacePaths),
-  ]).size
+  const sources=['codex','antigravity','workbuddy',...customAgents.filter(a=>a.sessionsDir).map(a=>a.id)]
+    .map(provider=>getBoundWorkspaces(project,provider))
+  const boundDirs=new Set(sources.flatMap(source=>source.workspacePaths)).size
+  const bound=boundDirs>0||sources.some(source=>source.sessionIds.length>0)
 
   const cardsHtml = agents.length
     ? agents
@@ -125,50 +141,59 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
     : '<div class="empty-module"><p>当前项目还没有连接任何 Agent。</p><button type="button" class="solid" data-a="addAgentForm">＋ 连接第一个 Agent</button></div>'
 
   return `
-    <div class="hub-overview">
+    <div class="hub-overview" data-project="${esc(project.id||project.name)}">
       <header class="module-head hub-hero">
         <div class="hub-hero-main">
           <h1>${esc(project.name)}</h1>
-          <div class="hub-stat-pills">
-            <span class="stat-pill">已连接 <b>${agents.length}</b> 个 Agent</span>
-            <span class="stat-pill"><b>${lockedCount}</b> 条锁定红线</span>
-            <span class="stat-pill"><b>${totalChats}</b> 段同步对话</span>
-            <button type="button" class="stat-pill stat-pill-btn" data-a="deepReview">深度整理</button>
-            <button type="button" class="stat-pill stat-pill-btn" data-a="inbox">${pendingCount?'重点核对':'资料归档'}</button>
-          </div>
+          ${desktop?.scanBound?syncIndicator(syncCfg,bound,syncingIncremental,scanError||syncCfg.lastError):''}
         </div>
         <div class="module-actions">
-          <button type="button" class="solid" data-a="copyHandoff">复制接手包</button>
-          ${desktop ? '<button type="button" class="outline" data-a="reloadWarehouse">刷新同步</button>' : ''}
-          <button type="button" class="outline" data-a="addAgentForm">＋ 连接 Agent</button>
+          <button type="button" class="solid" data-a="viewCanvas">进入画布</button>
+          <button type="button" class="outline" data-a="copyHandoff">复制接手包</button>
         </div>
       </header>
 
+      ${decisions.length?`<section class="hub-decisions" aria-label="需要你决定">
+        <div class="row"><strong>需要你决定 · ${decisions.length} 项</strong>
+          <button type="button" class="green push" data-a="inbox:0">查看并处理 →</button></div>
+        ${decisions.slice(0,3).map(d=>`<p><b>${esc(d.reason)}</b> ${esc(String(d.card.title||d.card.summary||'查看详情').slice(0,84))}</p>`).join('')}
+      </section>`:''}
+      ${desktop?.scanBound&&(scanError||syncCfg.lastError)?`<section class="hub-decisions" role="alert">
+        <strong>同步未完成</strong><p>${esc(String(scanError||syncCfg.lastError).slice(0,160))}</p>
+        <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental?'disabled':''}>重新同步</button>
+      </section>`:''}
       ${stageSummary(project)}
-      <div class="hub-legend" aria-label="Agent 状态颜色说明">
-        <span class="legend-pill"><i class="hub-dot dot-green"></i>主力使用中</span>
-        <span class="legend-pill"><i class="hub-dot dot-amber"></i>交接中 / 待核对</span>
-        <span class="legend-pill"><i class="hub-dot dot-blue"></i>已同步 · 可接手</span>
-        <span class="legend-pill"><i class="hub-dot dot-gray"></i>较少使用 / 待命</span>
-      </div>
-
+      ${!agents.length?cardsHtml:''}
+      <details class="hub-tools">
+        <summary>协作详情、同步与资料</summary>
+        <div class="hub-stat-pills">
+          <span class="stat-pill">已连接 ${agents.length} 个 Agent</span>
+          <span class="stat-pill">${lockedCount} 条锁定红线</span>
+          <span class="stat-pill">${totalChats} 段同步对话</span>
+          <button type="button" class="stat-pill stat-pill-btn" data-a="inbox">核对与资料</button>
+          <button type="button" class="stat-pill stat-pill-btn" data-a="deepReview">深度整理</button>
+          ${desktop ? '<button type="button" class="outline" data-a="reloadWarehouse">刷新同步</button>' : ''}
+          ${agents.length?'<button type="button" class="outline" data-a="addAgentForm">＋ 连接 Agent</button>':''}
+        </div>
       ${
         desktop?.scanBound
-          ? `<section class="sync-capsule ${syncCfg.lastError ? 'is-warn' : syncCfg.enabled ? 'is-on' : ''}" aria-label="本项目增量采集与整理">
+          ? `<section id="hub-sync-settings" class="sync-capsule ${scanError||syncCfg.lastError ? 'is-warn' : syncCfg.enabled&&bound ? 'is-on' : ''}" aria-label="本项目增量采集与整理">
               <div class="sync-capsule-main">
                 <span class="sync-capsule-title">
-                  <i class="hub-dot dot-${syncCfg.lastError ? 'amber' : syncCfg.enabled ? 'green' : 'gray'}"></i>
-                  <b>增量采集与整理：${syncCfg.enabled ? '已开启' : '已关闭'}</b>
+                  <i class="hub-dot dot-${scanError||syncCfg.lastError ? 'amber' : syncCfg.enabled&&bound ? 'green' : 'gray'}"></i>
+                  <b>${!bound?'请先选择同步目录或导入会话':syncCfg.enabled ? '自动同步已开启 · 每 '+syncCfg.intervalSec+' 秒检查' : '自动同步已关闭'}</b>
                 </span>
                 <span class="sync-capsule-sub">
                   仅本地过滤绑定来源 · 已绑 ${boundDirs} 个目录${syncCfg.lastMatchedCount ? `（最近匹配 ${syncCfg.lastMatchedCount} 段）` : ''} · 不调用模型${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
                 </span>
+                <span class="sync-capsule-sub" data-sync-history>${esc(syncSummary(syncDays(project.id)))}</span>
                 ${syncCfg.lastError ? `<span class="sync-capsule-err">失败可续：${esc(syncCfg.lastError)}</span>` : ''}
               </div>
               <div class="sync-capsule-actions">
                 <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
                 <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '正在同步对话…' : '同步最近对话'}</button>
-                <button type="button" class="outline" data-a="manageSyncWorkspaces">监控目录 (${boundDirs})</button>
+                <button type="button" class="outline" data-a="exportSyncReport" title="仅导出本项目近 7 天的本机计数和时间，不含对话与目录">导出同步记录</button>
+                <button type="button" class="outline" data-a="manageSyncWorkspaces" ${bound?'':'data-setup'}>${bound?'监控目录 ('+boundDirs+')':'设置同步来源'}</button>
 
               </div>
             </section>`
@@ -176,8 +201,9 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
       }
 
       <section class="hub-grid" aria-label="已连接 Agent 列表">
-        ${cardsHtml}
+        ${agents.length?cardsHtml:''}
       </section>
+      </details>
     </div>
   `
 }

@@ -4,13 +4,26 @@ const fs = require('node:fs')
 const { Readable } = require('node:stream')
 const { openStore } = require('./store.cjs')
 const testing = process.argv.includes('--self-test')
+const recovery = process.argv.includes('--recover') && !testing
 app.setName('ThreadMind')
 if (testing) app.setPath('userData',fs.mkdtempSync(path.join(process.env.THREADMIND_TEST_TEMP||app.getPath('temp'),'tm-test-')))
 else app.setPath('userData',path.join(app.getPath('appData'),'ThreadMind'))
-if (!app.requestSingleInstanceLock()) app.quit()
+if (!app.requestSingleInstanceLock()) {
+  if(recovery)dialog.showErrorBox('离线恢复','请完全退出正在运行的思绪，再启动离线恢复。')
+  app.quit()
+}
+else if(recovery) app.whenReady().then(async()=>{
+  try {
+    await require('./recovery.cjs').offlineDialog(app.getPath('userData'),dialog)
+    app.quit()
+  } catch(err) {
+    dialog.showErrorBox('离线恢复未完成',err instanceof SyntaxError?'备份格式错误，请选择其他备份。':err.message)
+    app.exit(1)
+  }
+})
 else app.whenReady().then(start).catch(error=>{
   if (testing) console.error(error)
-  else dialog.showErrorBox('无法打开思绪',error.message)
+  else dialog.showErrorBox('无法打开思绪',error.message+'\n如果工作区损坏，请退出后运行发行目录内的「离线恢复.cmd」。')
   app.exit(1)
 })
 async function start(){
@@ -27,8 +40,9 @@ async function start(){
     } catch {}
     throw Error('无法读取保存的密钥，请重新输入或检查 Windows 凭据管理器')
   })
-  const { callTool } = await import('../server/mcp-server.mjs')
   const file = path.join(app.getPath('userData'),'memory.db')
+  process.env.THREADMIND_DB=file
+  const { trackedRead,memoryReport } = await import('../server/mcp-server.mjs')
   let store = openStore(file)
   const win = new BrowserWindow({
     show:false,width:1320,height:860,autoHideMenuBar:true,
@@ -92,7 +106,7 @@ async function start(){
     if(!trusted(e)) throw Error('非法来源')
     const provider=payload?.provider||'all'
     const limit=Math.max(1,Math.min(50,Number(payload?.limit)||20))
-    const out={ok:true,codex:[],antigravity:[],workbuddy:[],custom:{}}
+    const out={ok:true,codex:[],antigravity:[],workbuddy:[],custom:{},customErrors:[],unavailable:[]}
     try {
       if(provider==='all'||provider==='codex'){
         const res=await codexAdapter.readBound(codexRoot,{
@@ -100,6 +114,7 @@ async function start(){
           sessionIds:payload?.codexSessionIds||[],
           limit,
         })
+        if(res.skipped && payload?.codexSessionIds?.length) out.unavailable.push('Codex')
         out.codex=(res.items||[]).filter(x=>!x.error)
         out.codexErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
       }
@@ -109,6 +124,7 @@ async function start(){
           sessionIds:payload?.agSessionIds||[],
           limit,
         })
+        if(res.skipped && payload?.agSessionIds?.length) out.unavailable.push('Antigravity')
         out.antigravity=(res.items||[]).filter(x=>!x.error)
         out.agErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
       }
@@ -118,6 +134,7 @@ async function start(){
           sessionIds:payload?.wbSessionIds||[],
           limit,
         })
+        if(res.skipped && payload?.wbSessionIds?.length) out.unavailable.push('WorkBuddy')
         out.workbuddy=(res.items||[]).filter(x=>!x.error)
         out.wbErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
       }
@@ -132,6 +149,8 @@ async function start(){
           limit,
           format:a.sessionFormat,
         })
+        if(res.skipped && payload?.customSessionIds?.[a.id]?.length) out.unavailable.push(a.name||a.id)
+        out.customErrors.push(...(res.items||[]).filter(x=>x.error).map(x=>({id:x.id})))
         out.custom[a.id]=(res.items||[]).filter(x=>!x.error)
       }
       return out
@@ -267,6 +286,26 @@ async function start(){
     return {changed:Boolean(fp && fp!==lastFp)}
   })
   let failed = false
+  let managingBackup=false, reloadingWorkspace=false
+  ipcMain.handle('tm:workspaceBackup',async(e,mode)=>{
+    if(!trusted(e)||!['save','restore'].includes(mode))throw Error('非法请求')
+    if(managingBackup||reloadingWorkspace||failed)return '工作区忙或读取异常，暂时无法操作'
+    managingBackup=true
+    try {
+      return await require('./backup.cjs').manageBackup({
+        dialog,win,store,mode,expected:lastFp,folder:path.join(app.getPath('userData'),'backups'),
+        onRestore:fp=>{
+          reloadingWorkspace=true
+          lastFp=fp
+          wc.reload()
+        }
+      })
+    } catch(err) {
+      if(err.code==='EEXIST')return '该文件已存在，请使用新文件名'
+      if(err.code==='TM_CONFLICT')return '其他 Agent 已写入新进度，恢复已取消，请刷新后重试'
+      return '操作失败：'+(err instanceof SyntaxError?'备份格式错误':err.message)
+    } finally { managingBackup=false }
+  })
   ipcMain.on('tm:theme',(e,theme)=>{
     if (!trusted(e)) return
     if (['light','dark','system'].includes(theme)) nativeTheme.themeSource = theme
@@ -275,27 +314,34 @@ async function start(){
     try {
       if (!trusted(e)) throw Error()
       const value=store.read()
-      lastFp=store.fingerprint()
+      reloadingWorkspace=false
+      lastFp=value?.fingerprint ?? ''
       e.returnValue = {value}
     } catch { failed=true; e.returnValue={error:true} }
   })
   ipcMain.on('tm:write',(e,payload)=>{
     try {
-      if (failed || !trusted(e)) throw Error()
-      store.write(payload, lastFp)
-      lastFp=store.fingerprint()
+      if (failed || reloadingWorkspace || !trusted(e)) throw Error()
+      lastFp=store.write(payload, lastFp)
       e.returnValue=true
     } catch (err) {
       if (err && err.code === 'TM_CONFLICT') e.returnValue='conflict'
       else e.returnValue=false
     }
   })
-  ipcMain.handle('tm:recall',(e,project,task)=>{
+  ipcMain.handle('tm:memoryReport',(e,project,enabled)=>{
+    if(!trusted(e)||typeof project!=='string')throw Error('非法来源')
+    const {DatabaseSync}=require('node:sqlite')
+    const db=new DatabaseSync(file,{readOnly:true})
+    try{return memoryReport(db,project,path.dirname(file),enabled)}
+    finally{db.close()}
+  })
+  ipcMain.handle('tm:recall',async(e,project,task)=>{
     if(!trusted(e)) throw Error('非法来源')
     const { DatabaseSync }=require('node:sqlite')
     const db=new DatabaseSync(file,{readOnly:true})
     try{
-      const r=callTool(db,'threadmind_get_context',{project,task,includeEvidence:true,limit:12})
+      const r=await trackedRead(db,'threadmind_get_context',{project,task,includeEvidence:true,limit:12},path.dirname(file))
       return r.isError?{error:r.content[0].text}:JSON.parse(r.content[0].text)
     }finally{db.close()}
   })
