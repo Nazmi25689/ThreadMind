@@ -1,5 +1,5 @@
 import {syncDays, syncSummary} from './sync-health.js'
-import {stages,decisionSections} from './project-overview.js'
+import {stages,decisionSections,decisionTimeline} from './project-overview.js'
 import {taskTree} from './task-tree.js'
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
 import { classifyCards } from './memory.js'
@@ -72,10 +72,23 @@ export function stageSummary(project,expanded=false){
   const tile=(label,text)=>text?`<div><b>${label}</b><p>${esc(text)}</p></div>`:''
   const recent=history
   if(!expanded&&!now&&!next&&!done&&!history.length)return ''
+  let timelineHtml=''
+  if(expanded){
+    const tl=decisionTimeline(project)
+    const linkBtn=(id,label,meta)=>`<button type="button" class="tl-item-btn" data-a="hit:${esc(id)}:0"><strong>${esc(label)}</strong><span>${esc(meta)}</span></button>`
+    if(tl.redlines.length||tl.confirmed.length||tl.evolutions.length){
+      timelineHtml=`<section class="decision-timeline" aria-label="决策与红线演变">
+        <h4>决策与红线演变</h4>
+        ${tl.redlines.length?`<div class="tl-group"><small>锁定红线（${tl.redlines.length}）</small>${tl.redlines.slice(0,12).map(x=>linkBtn(x.id,x.title,x.summary.slice(0,60))).join('')}</div>`:''}
+        ${tl.confirmed.length?`<div class="tl-group"><small>已确认共识（${tl.confirmed.length}）</small>${tl.confirmed.slice(0,12).map(x=>linkBtn(x.id,x.title,x.summary.slice(0,60))).join('')}</div>`:''}
+        ${tl.evolutions.length?`<div class="tl-group"><small>演变与历史记录（${tl.evolutions.length}）</small>${tl.evolutions.slice(0,16).map(x=>linkBtn(x.id,`${x.kind} · ${x.title}`,x.peerTitle?`↔ ${x.peerTitle}${x.reason?' · '+x.reason:''}`:x.reason)).join('')}</div>`:''}
+      </section>`
+    }
+  }
   return `<section class="stage-summary">
     <div class="row"><strong>项目进展</strong>${!expanded?'<button class="green push" data-a="stages">'+(history.length?'查看历程':'查看全文')+' →</button>':''}</div>
     <div class="stage-grid">${tile('当前',now)}${tile('最近完成',expanded||done!==now?done:'')}${tile('下一步',next)}</div>
-    ${expanded ? '<ol>'+recent.map(h=>'<li><small>'+esc(h.when)+'</small> <b>'+esc(h.name)+'</b><p>'+esc(h.text)+'</p></li>').join('')+'</ol>' :
+    ${expanded ? '<ol>'+recent.map(h=>'<li><small>'+esc(h.when)+'</small> <b>'+esc(h.name)+'</b><p>'+esc(h.text)+'</p></li>').join('')+'</ol>'+timelineHtml :
       ''}
   </section>`
 }
@@ -157,6 +170,14 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
         <div class="row"><strong>需要你决定 · ${decisions.length} 项</strong>
           <button type="button" class="green push" data-a="inbox:0">查看并处理 →</button></div>
         ${decisions.slice(0,3).map(d=>`<p><b>${esc(d.reason)}</b> ${esc(String(d.card.title||d.card.summary||'查看详情').slice(0,84))}</p>`).join('')}
+      </section>`:''}
+      ${!allCards.length&&!totalChats&&!(project.handoffs?.length)?`<section class="hub-onboarding" aria-label="开始使用思绪">
+        <div class="row"><strong>3 步开始使用思绪</strong><button type="button" class="green push" data-a="onboarding">查看新手指引 →</button></div>
+        <div class="onboard-grid">
+          <button type="button" class="onboard-step" data-a="import"><b>1. 导入对话</b><span>粘贴文字或导入本地对话，自动提取要点与原话依据。</span></button>
+          <button type="button" class="onboard-step" data-a="mcpGuide"><b>2. 连接本机 AI</b><span>一键接入 Codex、Antigravity 或 WorkBuddy，换窗口不丢记忆。</span></button>
+          <button type="button" class="onboard-step" data-a="viewCanvas"><b>3. 打开记忆画布</b><span>查看主题分支、锁定重要红线，随时回溯半句原话。</span></button>
+        </div>
       </section>`:''}
       ${desktop?.scanBound&&(scanError||syncCfg.lastError)?`<section class="hub-decisions" role="alert">
         <strong>同步未完成</strong><p>${esc(String(scanError||syncCfg.lastError).slice(0,160))}</p>
@@ -443,7 +464,9 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
               ? '首次接入或更新脚本后需刷新/重启一次该 Agent；接通后桌面端实时监听共享库写入并自动刷新画布，本机对话自动采集默认关闭、需按项目开启。'
               : t.backupPath
                 ? '点击即可自动更新，已保留原配置备份（.threadmind.bak）。'
-                : '点击后自动备份原配置并写入仓库门牌号，不改动其他设置。'
+                : t.dirExists
+                  ? '已检测到本机目录 · 点击一键备份原配置并写入仓库门牌号，不改动其他设置。'
+                  : '未检测到本机安装目录（安装该工具后可随时回来一键接入）。'
         }${t.custom && t.sessionsDir ? '<br><span class="custom-agent-note">已配置聊天记录文件夹，支持导入历史对话与增量同步。</span>' : ''}</p>
         ${
           desktop

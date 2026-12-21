@@ -1318,6 +1318,7 @@ function applySpotlight(activeHoverId = '', found) {
     })
   }
 
+  const byId = new Map(layout.map((n) => [n.id, n]))
   const trunkByChild = new Map()
   shown.forEach(([,child,,kind],i) => {
     if (kind === 'trunk') trunkByChild.set(child,i)
@@ -1341,6 +1342,7 @@ function applySpotlight(activeHoverId = '', found) {
     )
     n.el.classList.toggle('is-hover-dim', mode === 'hover' && !isCrisp && !isNbr)
   }
+  void byId
 
   for (const zEl of zones.children) {
     zEl.classList.toggle('is-zone-dimmed', mode === 'search')
@@ -1372,19 +1374,27 @@ function applySpotlight(activeHoverId = '', found) {
   })
 }
 function renderPositions() {
+  const byId = new Map()
+  const membersByTopic = new Map()
   for (const n of layout) {
+    byId.set(n.id, n)
     n.el.style.left = n.x + 'px'
     n.el.style.top = n.y + 'px'
     if(n.control){
       n.control.style.left=(n.x+n.w/2+17)+'px'
       n.control.style.top=n.y+'px'
     }
+    if (n.el.isConnected && n.item && n.item.kind !== 'topic' && n.item.topic >= 0) {
+      let arr = membersByTopic.get(n.item.topic)
+      if (!arr) { arr = []; membersByTopic.set(n.item.topic, arr) }
+      arr.push(n)
+    }
   }
   zones.replaceChildren()
   topics.forEach((_,i)=>{
-    const members=layout.filter(n=>n.el.isConnected&&n.item.topic===i && n.item.kind!=='topic')
+    const members=membersByTopic.get(i)||[]
     const color=branchColor(i)
-    const topic=at('t'+i)
+    const topic=byId.get('t'+i)
     topic?.el.style.setProperty('--branch',color)
     if(!members.length)return
     const x=Math.min(...members.map(n=>n.x-n.w/2))-11
@@ -1401,8 +1411,8 @@ function renderPositions() {
     chips = ''
   const used = []
   shown.forEach(([a, b, label, kind, colorIdx], edgeIdx) => {
-    const m = at(a),
-      n = at(b)
+    const m = byId.get(a),
+      n = byId.get(b)
     if (!m || !n) return
     const isTrunk = kind === 'trunk'
     if (isTrunk) {
@@ -1741,6 +1751,7 @@ function menu() {
 
       '<section class="menu-module menu-foot-module">' +
         (desktop?.workspaceBackup ? btn('workspaceBackup','工作区备份与恢复','outline') : '') +
+        btn('onboarding', '<span>新手指引（3 分钟上手）</span>' + ico('right'), 'outline menu-guide-btn') +
         btn('guide', '<span>从半句原话找回想法</span>' + ico('right'), 'green menu-guide-btn') +
         btn('resetDemo', '恢复默认示例', 'outline menu-reset-btn') +
       '</section>' +
@@ -1944,17 +1955,22 @@ function exportNotes(){
   }
   downloadText(text.join('\n'),'.md','text/markdown;charset=utf-8')
 }
-let inboxGroup=0,inboxPage=0
+let inboxGroup=0,inboxPage=0,inboxFilter=''
 function reviewInbox(group,page=0){
   const groups=decisionSections(project())
   if(group==null)group=groups[0].length||!groups[1].length?0:1
   const labels=['需要你决定','项目记录','自动摘录']
   inboxGroup=group
-  const items=groups[group]
+  const qText=inboxFilter.trim().toLowerCase()
+  const rawItems=groups[group]
+  const items=qText?rawItems.filter(({card:c})=>`${c.title||''} ${c.summary||''} ${topics[c.c]||''} ${c.origin||''}`.toLowerCase().includes(qText)):rawItems
   const pages=Math.max(1,Math.ceil(items.length/5))
   inboxPage=page=Math.min(pages-1,Math.max(0,page))
+  const pageItems=items.slice(page*5,page*5+5)
   const titleKey=c=>String(c.title||'').trim().toLowerCase()
   const lockedTitles=new Set(Object.values(cards()).filter(c=>c.locked).map(titleKey))
+  const canBatch=e=>group!==2&&!e.other&&!e.card.locked&&!lockedTitles.has(titleKey(e.card))&&e.card.type!=='问题'&&e.bucket!=='review'&&e.state!=='探索中'
+  const batchIds=group!==2?pageItems.filter(canBatch).map(e=>e.id):[]
   const renderRow=({id,card:c,state,bucket,reason,other})=>{
     const tag=group===2?'自动摘录':group===1?(state==='探索中'?'探索中':'项目记录'):(state||'待核对')
     const originLabel=c.origin?` · ${esc(c.origin)}`:''
@@ -1970,10 +1986,24 @@ function reviewInbox(group,page=0){
   }
   const tabs=labels.map((name,i)=>btn('inbox:'+i,name,i===group?'solid':'outline')).join('')
   const note=[items.length?'请先核对冲突或原话，再作决定。':'目前没有需要你决定的事项。','进展、提议与探索记录均保留，按需查阅。','同步时保留的原始摘录，无需逐条确认。'][group]
-  modal('inbox','核对与资料','<div class="row" style="flex-wrap:wrap">'+tabs+'</div><p class="dim">'+note+'</p>'+
-    (items.slice(page*5,page*5+5).map(renderRow).join('')||(group?'<p>本组暂无内容。</p>':''))+
+  const filterBar=`<div class="inbox-filter"><input id="inbox-filter-input" type="search" value="${esc(inboxFilter)}" placeholder="按关键词筛选本组记录" aria-label="按关键词筛选本组记录" autocomplete="off">${inboxFilter?btn('inboxClearFilter','清空','outline'):''}</div>`
+  const batchBar=batchIds.length>1
+    ? `<div class="inbox-batch" data-batch-ids="${esc(batchIds.join(','))}"><span class="dim">本页可批量处理 ${batchIds.length} 项：</span>${btn('inboxBatchConfirm','全部确认','green')}${btn('inboxBatchReject','全部驳回','outline')}</div>`
+    : ''
+  modal('inbox','核对与资料','<div class="row" style="flex-wrap:wrap">'+tabs+'</div>'+filterBar+batchBar+'<p class="dim">'+note+'</p>'+
+    (pageItems.map(renderRow).join('')||(qText?'<p>没有匹配的记录。</p>':group?'<p>本组暂无内容。</p>':''))+
     (pages>1?'<div class="row">'+(page?btn('inbox:'+group+':'+(page-1),'上一页','green'):'')+
       '<small>'+(page+1)+' / '+pages+'</small>'+(page+1<pages?btn('inbox:'+group+':'+(page+1),'下一页','green push'):'')+'</div>':''))
+  const filterEl=$('#inbox-filter-input')
+  if(filterEl){
+    filterEl.oninput=()=>{
+      const pos=filterEl.selectionStart
+      inboxFilter=filterEl.value
+      reviewInbox(group,0)
+      const next=$('#inbox-filter-input')
+      if(next){next.focus();try{next.setSelectionRange(pos,pos)}catch{}}
+    }
+  }
 }
 function checkProject(raw){
   const {format,project:p} = JSON.parse(raw)
@@ -2878,7 +2908,13 @@ async function checkExternalSync({ force = false } = {}) {
   finally { checkingSync = false }
 }
 if (desktop?.checkSync) {
-  desktop.onExternalChange?.(() => checkExternalSync())
+  desktop.onExternalChange?.((payload) => {
+    Promise.resolve(checkExternalSync()).then(() => {
+      if (payload?.resumed && defaultSyncConfig(project()).enabled && !syncingIncremental && !dialog && !draft) {
+        runProjectIncrementalSync({ silent: true })
+      }
+    })
+  })
   window.addEventListener('focus', () => checkExternalSync())
   document.addEventListener('focusout', () => {
     if (pendingExternalSync) setTimeout(() => checkExternalSync(), 50)
@@ -3115,6 +3151,71 @@ function act(action) {
     }
     case 'memoryHealth':return memoryHealth()
     case 'healthToggle':return memoryHealth(b==='on')
+    case 'clearSemanticCache':{
+      if(!desktop?.clearSemanticCache)return notify('桌面版才支持清理向量缓存')
+      return desktop.clearSemanticCache().then(res=>{
+        const kb=((Number(res?.freedBytes)||0)/1024).toFixed(1)
+        notify(`已清理 ${res?.removedCount||0} 个向量缓存文件（释放 ${kb} KB），项目记忆完好`)
+        return memoryHealth()
+      }).catch(()=>notify('清理缓存失败，请稍后重试'))
+    }
+    case 'healthMergeDup':{
+      const group=healthGroups[+b]
+      if(!group||group.kind!=='重复'||group.ids.length<2)return notify('该分组已变化，请刷新')
+      const liveIds=group.ids.filter(id=>Object.hasOwn(cards(),id))
+      if(liveIds.length<2)return notify('重复副本已处理，请刷新')
+      const rank=id=>{
+        const c=cards()[id]
+        if(c.locked)return 3
+        if(/^(已确认|执行中|已完成)$/.test(c.state||''))return 2
+        return 1
+      }
+      const sorted=[...liveIds].sort((x,y)=>rank(y)-rank(x))
+      const keepId=sorted[0]
+      const dropIds=sorted.slice(1).filter(id=>!cards()[id].locked)
+      if(!dropIds.length)return notify('其余副本已锁定，请先回画布解锁')
+      commit('合并重复副本',()=>{
+        const keep=cards()[keepId]
+        const refs=[...(keep.refs||[])]
+        for(const did of dropIds){
+          const d=cards()[did]
+          for(const r of d.refs||[])if(!refs.some(x=>x[0]===r[0]&&x[1]===r[1]))refs.push(r)
+          d.state='已替代'
+          d.reviewReason='已在记忆健康面板合并至「'+(keep.title||keepId)+'」，保留全部原话出处。'
+        }
+        keep.refs=refs
+      })
+      notify(`已合并 ${dropIds.length} 张重复副本并保留全部出处（可撤销）`)
+      return memoryHealth()
+    }
+    case 'onboarding':
+      return modal('onboarding','新手指引 · 3 分钟上手思绪',
+        '<div class="onboard-modal">'+
+          '<p class="dim">不需要任何技术背景。按这 4 步，你可以快速看清任意项目的脉络、红线和最新进度。</p>'+
+          '<div class="onboard-modal-list">'+
+            '<div class="onboard-modal-card"><b>① 先看项目进展与红线</b><p>打开首页即可看到当前停点、下一步和「需要你决定」的事项；点「项目历程」可查看锁定红线与决策演变。</p>'+btn('stages','查看项目历程','outline')+'</div>'+
+            '<div class="onboard-modal-card"><b>② 用半句原话定位依据</b><p>记不清某个决定是怎么定下来的？在画布顶部搜索框输入半句原话，就能直接跳到对应的想法和聊天记录。</p>'+btn('guide','试一试原话找回','outline')+'</div>'+
+            '<div class="onboard-modal-card"><b>③ 认识画布与颜色</b><p>画布左侧是项目主题，向右逐层展开分支；右下角图例标明了 5 组状态色（已确认 / 待确认 / 已锁定 / 已否决 / 未标记）。常用快捷键：<code>Ctrl+F</code> 搜索、<code>0</code> 居中、<code>+ / -</code> 缩放。</p>'+btn('viewCanvas','打开记忆画布','outline')+'</div>'+
+            '<div class="onboard-modal-card"><b>④ 一键接入本机 AI</b><p>在「MCP 仓库」把本机 Codex、Antigravity 或 WorkBuddy 接上后，新对话会自动读取同一份红线与进度，换窗口不丢记忆。</p>'+btn('mcpGuide','前往 MCP 仓库','outline')+'</div>'+
+          '</div>'+
+          '<div class="row end">'+btn('dismiss','开始使用','solid')+'</div>'+
+        '</div>')
+    case 'inboxClearFilter':{
+      inboxFilter=''
+      return reviewInbox(inboxGroup,0)
+    }
+    case 'inboxBatchConfirm':
+    case 'inboxBatchReject':{
+      const box=dlg.querySelector('[data-batch-ids]')
+      const ids=(box?.dataset.batchIds||'').split(',').filter(id=>Object.hasOwn(cards(),id)&&!cards()[id].locked)
+      if(!ids.length)return notify('本页没有可批量处理的记录')
+      const nextState=a==='inboxBatchConfirm'?'已确认':'已否决'
+      commit(`批量标记为${nextState}（${ids.length} 项）`,()=>{
+        for(const id of ids)cards()[id].state=nextState
+      })
+      notify(`已批量标记 ${ids.length} 项为${nextState}（可撤销）`)
+      return reviewInbox(inboxGroup,inboxPage)
+    }
     case 'healthCard':{
       const id=healthGroups[+b]?.ids[+i]
       if(!id||!Object.hasOwn(cards(),id))return notify('这张卡片已变更，请刷新')
@@ -3824,14 +3925,36 @@ root.addEventListener('keydown', (e) => {
     else back()
     q.blur()
   }
+  const typing = e.target?.matches?.('input,textarea,select,[contenteditable="true"]')
   if (
     (e.ctrlKey || e.metaKey) &&
     e.key.toLowerCase() === 'z' &&
     !dialog &&
-    !e.target.matches('input,textarea')
+    !typing
   ) {
     e.preventDefault()
     rewind(e.shiftKey)
+  } else if (
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === 'y' &&
+    !dialog &&
+    !typing
+  ) {
+    e.preventDefault()
+    rewind(true)
+  } else if (
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === 'f' &&
+    !dialog &&
+    v.screen === 'canvas'
+  ) {
+    e.preventDefault()
+    q.focus()
+    q.select?.()
+  } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !dialog && !typing && v.screen === 'canvas') {
+    if (e.key === '0') { e.preventDefault(); home() }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); act('plus') }
+    else if (e.key === '-') { e.preventDefault(); act('minus') }
   }
 })
 let suppress = 0, lastTopicTap = null

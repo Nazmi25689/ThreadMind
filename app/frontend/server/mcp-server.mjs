@@ -836,6 +836,39 @@ function estimate(text){
   for(const ch of text)ch.codePointAt(0)<128?ascii++:other++
   return {chars:ascii+other,tokens:Math.ceil(ascii/3+other*.85)}
 }
+export function semanticCacheStats(directory){
+  if(!directory)return {fileCount:0,totalBytes:0}
+  const cacheDir=path.join(directory,'semantic-cache')
+  if(!fs.existsSync(cacheDir))return {fileCount:0,totalBytes:0}
+  let fileCount=0,totalBytes=0
+  try{
+    for(const entry of fs.readdirSync(cacheDir,{withFileTypes:true})){
+      if(!entry.isFile()||!/\.(vec|tmp)$/i.test(entry.name))continue
+      try{
+        totalBytes+=fs.statSync(path.join(cacheDir,entry.name)).size
+        fileCount++
+      }catch{}
+    }
+  }catch{}
+  return {fileCount,totalBytes}
+}
+export function clearSemanticCache(directory){
+  if(!directory)return {ok:true,removedCount:0,freedBytes:0}
+  const cacheDir=path.join(directory,'semantic-cache')
+  if(!fs.existsSync(cacheDir))return {ok:true,removedCount:0,freedBytes:0}
+  let removedCount=0,freedBytes=0
+  for(const entry of fs.readdirSync(cacheDir,{withFileTypes:true})){
+    if(!entry.isFile()||!/\.(vec|tmp)$/i.test(entry.name))continue
+    const full=path.join(cacheDir,entry.name)
+    try{
+      const size=fs.statSync(full).size
+      fs.unlinkSync(full)
+      removedCount++
+      freedBytes+=size
+    }catch{}
+  }
+  return {ok:true,removedCount,freedBytes}
+}
 function historyKey(p){return digest([p.id||p.name])}
 const day=86400000
 export function memoryReport(db,project,directory,enabled){
@@ -857,7 +890,7 @@ export function memoryReport(db,project,directory,enabled){
     fs.writeFileSync(tmp,JSON.stringify(config),{flag:'wx'})
     fs.renameSync(tmp,configFile)
   }
-  const report={...auditMemory(p),semantic:config.projects.includes(projectKey),days:[],version:'0.8.0'}
+  const report={...auditMemory(p),semantic:config.projects.includes(projectKey),cache:semanticCacheStats(directory),days:[],version:'1.0.0-rc.1'}
   let history
   try{
     history=openHistory(directory)
@@ -1526,7 +1559,7 @@ export function handleRpc(db, msg) {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'threadmind-mcp', version: '0.8.0' },
+        serverInfo: { name: 'threadmind-mcp', version: '1.0.0-rc.1' },
       },
     }
   }

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('threadmindDesktop',{
   pickConfigFile:()=>ipcRenderer.invoke('tm:pickConfigFile'),
   customAgents:(action,payload)=>ipcRenderer.invoke('tm:customAgents',action,payload),
   customSessions:(agentId,location,ids)=>ipcRenderer.invoke('tm:customSessions',agentId,location,ids),
+  clearSemanticCache:()=>ipcRenderer.invoke('tm:clearSemanticCache'),
   memoryReport:(project,enabled)=>ipcRenderer.invoke('tm:memoryReport',project,enabled),
   recall:(project,task)=>ipcRenderer.invoke('tm:recall',project,task),
   info:()=>ipcRenderer.invoke('tm:info'),

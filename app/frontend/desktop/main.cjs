@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, powerMonitor } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const { Readable } = require('node:stream')
@@ -42,7 +42,7 @@ async function start(){
   })
   const file = path.join(app.getPath('userData'),'memory.db')
   process.env.THREADMIND_DB=file
-  const { trackedRead,memoryReport } = await import('../server/mcp-server.mjs')
+  const { trackedRead,memoryReport,clearSemanticCache } = await import('../server/mcp-server.mjs')
   let store = openStore(file)
   const win = new BrowserWindow({
     show:false,width:1320,height:860,autoHideMenuBar:true,
@@ -329,6 +329,10 @@ async function start(){
       else e.returnValue=false
     }
   })
+  ipcMain.handle('tm:clearSemanticCache',e=>{
+    if(!trusted(e))throw Error('非法来源')
+    return clearSemanticCache(path.dirname(file))
+  })
   ipcMain.handle('tm:memoryReport',(e,project,enabled)=>{
     if(!trusted(e)||typeof project!=='string')throw Error('非法来源')
     const {DatabaseSync}=require('node:sqlite')
@@ -358,6 +362,19 @@ async function start(){
     await ai(req,{setHeader(){},end(data){result=JSON.parse(data)}})
     return result
   })
+  if(!testing && powerMonitor?.on){
+    powerMonitor.on('resume',()=>{
+      if(win.isDestroyed())return
+      stopDbWatch()
+      startDbWatch()
+      let changed=false
+      try{
+        const fp=store.fingerprint()
+        changed=Boolean(fp && fp!==lastFp)
+      }catch{}
+      wc.send('tm:externalChange',{changed,resumed:true})
+    })
+  }
   app.on('second-instance',()=>{win.restore();win.focus()})
   app.on('will-quit',()=>{stopDbWatch();store.close()})
   win.on('closed',()=>app.quit())

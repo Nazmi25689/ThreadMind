@@ -304,3 +304,23 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 ## 2026-12-21 · Windows 0.9.6-preview.3
 
 同步设置新增近七天自动完成且匹配来源的天数和本机 CSV 导出。按日保留自动尝试首末时间、最长间隔及自动匹配完成数量，兼容旧统计。35 项检查全部通过，发行包 20261221-103446 桌面自测及 ZIP 检查通过。桌面测试拦截下载读取 CSV，未操作系统保存窗口。旧版 095004 仍在运行，真实七天观察和异机验证未完成。
+
+## 2026-12-21 · Windows 1.0.0-rc.1 全链路代码打磨
+
+- **基线存档**：加固 `.gitignore`（补入 `recall-history.db*`、`semantic-cache/`、`*.tmbackup`），将 `0.9.6-preview.3` 归档为 commit `cc8cb5b`。
+- **0.9.7 稳定性、性能与缓存管理**：
+  - `server/mcp-server.mjs` 新增 `semanticCacheStats` 与 `clearSemanticCache`，桌面端新增 `tm:clearSemanticCache` IPC；「记忆健康与用量」面板展示衍生向量缓存统计并支持一键清理（仅删 `.vec`/`.tmp`，不动项目记忆与统计库）。
+  - `desktop/main.cjs` 接入 `powerMonitor.on('resume')`，Windows 休眠唤醒后自动重建 `fs.watch` 监听并通知前端刷新/静默补同步。
+  - 优化 `board.js` 中 `renderPositions()` 的节点查找与主题分区聚合（单次 `Map` 分组，消除大规模画布重复线性扫描）。
+- **0.9.8 记忆质量、降噪去重与决策演变**：
+  - `local-filter.js` 新增常见 Agent 包装噪音过滤（保留 `project.chats` 原文）；`incremental-sync.js` 扩充短口水指令过滤、清理标题 Markdown 噪音、细化 `约束/决策/问题/待办/想法` 分类，并升级规范化 + 高相似去重（绝不吞掉与锁定卡的冲突）。
+  - `review-cards.js` 增强离线 `localReview`：检出规范化重复、同名异文冲突与未确认重复草稿关联。
+  - `project-overview.js` 新增只读 `decisionTimeline(project)`，在「项目历程」弹窗展示锁定红线、已确认共识与替代/冲突/试改演变链。
+  - 核对收件箱新增关键词筛选与本页批量确认/驳回（单次撤销，自动摘录保持零打扰）；健康面板支持一键合并完全重复副本并保留全部出处。
+- **0.9.9 新手上手与体验打磨**：
+  - 空白项目首页自动展示 3 步开始卡；「历史记录与设置 → 新手指引（3 分钟上手）」提供零术语 4 步交互指引；MCP 仓库按 `dirExists` 自动提示本机 Agent 目录检测结果。
+  - 新增画布快捷键（`Ctrl/Cmd+F` 搜索、`Ctrl/Cmd+Y` 重做、`0` 居中、`+`/`=` 放大、`-` 缩小）；全量补齐长文本换行与语义颜色令牌，打包隐私检查新增 `semantic-cache` 拦截。
+- **验证与发行**：
+  - `npm.cmd run typecheck` 通过；`scripts/verify-release.ps1 -AntigravityProject opc -OllamaPort 11434 -Package` **38/38 项全部通过（0 跳过）**（新增 `verify-stability-097.mjs`、`verify-quality-098.mjs`、`verify-ux-099.mjs` 及桌面端新增自测）。
+  - 发行包：`releases/ThreadMind-win-x64-20261221-111805.zip`（161,239,528 字节），内置 `mcp-server.mjs` 与 `%APPDATA%\ThreadMind\mcp-server.mjs` 哈希核对一致（旧脚本已备份为 `mcp-server.mjs.pre-1.0.0-rc1.bak`）。
+  - 未强制关闭运行中的旧版桌面程序；真实七天同步观察、异机恢复演练、陌生用户 10 分钟接手实测与 `对照记录.csv` 的 12 条双场景 A/B 实验仍待用户开展。

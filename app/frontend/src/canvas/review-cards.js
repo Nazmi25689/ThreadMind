@@ -36,13 +36,44 @@ export function reviewBatch(p,topics){
   return {pending:fresh.length,ids:batch.map(x=>x.id),cards:batch.map(x=>x.card)}
 }
 
+function normKey(s) {
+  return String(s || '')
+    .normalize('NFKC')
+    .replace(/[\r\n\s]+/g, ' ')
+    .replace(/[。.!！?？；;，,、：:\s]+$/g, '')
+    .trim()
+    .toLowerCase()
+}
+
 export function localReview(batch) {
   const out=[]
+  const seen=new Set()
+  const push=(item)=>{
+    const k=[item.action,item.from,item.to].join(':')
+    if(!seen.has(k)){seen.add(k);out.push(item)}
+  }
   for(const [from,a] of batch.cards.entries()){
-    if(!a.changed||a.locked||!a.summary)continue
-    const to=batch.cards.findIndex((b,j)=>j!==from&&b.confirmed&&!b.locked&&b.type===a.type&&b.topic===a.topic&&
-      b.title===a.title&&b.summary===a.summary&&a.summary.length<320&&a.title.length<80&&(!a.confirmed||!b.changed||j<from))
-    if(to>=0)out.push({from,to,action:'重复',reason:'标题、摘要、类型与主题相同。保留两张卡的原话依据。'})
+    if(!a.changed||!a.summary)continue
+    const at=normKey(a.title),as=normKey(a.summary)
+    if(!a.locked){
+      const to=batch.cards.findIndex((b,j)=>j!==from&&b.confirmed&&!b.locked&&b.type===a.type&&b.topic===a.topic&&
+        normKey(b.title)===at&&normKey(b.summary)===as&&a.summary.length<320&&a.title.length<80&&(!a.confirmed||!b.changed||j<from))
+      if(to>=0){
+        push({from,to,action:'重复',reason:'标题、摘要、类型与主题相同。保留两张卡的原话依据。'})
+        continue
+      }
+    }
+    const conflictIdx=batch.cards.findIndex((b,j)=>j!==from&&(b.locked||b.confirmed)&&at&&normKey(b.title)===at&&normKey(b.summary)!==as)
+    if(conflictIdx>=0){
+      push({from,to:conflictIdx,action:'冲突',reason:'同名但摘要不同，与已锁定/已确认卡片存在潜在冲突，请核对原话。'})
+      continue
+    }
+    if(!a.confirmed&&!a.locked&&a.summary.length<320&&a.title.length<80){
+      const dupDraft=batch.cards.findIndex((b,j)=>j!==from&&!b.confirmed&&normKey(b.title)===at&&normKey(b.summary)===as&&(!b.changed||j<from))
+      if(dupDraft>=0){
+        push({from,to:dupDraft,action:'补充',reason:'疑似重复草稿（双方尚未确认，先建立关联以便核对）'})
+      }
+    }
   }
   return out
 }

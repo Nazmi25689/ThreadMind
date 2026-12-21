@@ -1,6 +1,7 @@
 import { isEnvInjectionText } from './memory.js'
 
 // Keep the stored text untouched. Groups map 1-based model lines back to all original rows.
+const WRAPPER_NOISE_RE=/^(?:#\s*(?:Files? mentioned by the user|Response annotations|Selected text)\b|<(?:send_user_message_question_reply|request_user_input)\b|@\[(?:Quote|Selection)\b)/i
 export function filterRows(rows) {
   const lines=[], groups=[], seen=new Map()
   let fence=''
@@ -8,7 +9,8 @@ export function filterRows(rows) {
     let s=String(raw||'').trim()
     const role=s.match(/^(用户|AI|user|assistant)\s*[：:]\s*/i)?.[0]||''
     if(role)fence=''
-    if(isEnvInjectionText(s)||/^(?:tool|system|developer|工具调用|系统消息)\s*[：:]/i.test(s))continue
+    const afterRole=s.slice(role.length).trimStart()
+    if(isEnvInjectionText(s)||/^(?:tool|system|developer|工具调用|系统消息)\s*[：:]/i.test(s)||WRAPPER_NOISE_RE.test(afterRole))continue
     const clean=[]
     for(const line of s.slice(role.length).split(/\r?\n/)){
       const marker=line.trimStart().match(/^(`{3}|~{3})/)?.[1]

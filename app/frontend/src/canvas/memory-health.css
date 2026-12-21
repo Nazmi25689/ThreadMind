@@ -14,5 +14,6 @@
 #tm-shop .mh ul{list-style:none;padding:0}
 #tm-shop .mh li{padding:6px 0}
 #tm-shop .mh .mh-card{display:grid;text-align:left;width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;background:var(--ghost);padding:12px;gap:6px;margin:8px 0}
+#tm-shop .mh .mh-merge-btn{margin:6px 0;width:100%;white-space:normal}
 #tm-shop .mh :focus-visible{outline:2px solid var(--sage);outline-offset:2px}
 @media(max-width:520px){#tm-shop .mh-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

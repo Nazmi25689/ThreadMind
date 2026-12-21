@@ -157,6 +157,69 @@ export function orderBranches(tree) {
   }
 }
 
+// Presentation only. Read-only timeline summarizing active redlines, consensus and decision evolutions.
+export function decisionTimeline(project) {
+  const cards = project?.cards || {}
+  const buckets = classifyCards(cards)
+  const redlines = buckets.redlines.map(({ id, card }) => ({
+    id,
+    title: compact(card.title),
+    summary: compact(card.summary),
+    state: card.state || '已确认',
+    type: card.type || '约束',
+  }))
+  const confirmed = buckets.consensus.map(({ id, card }) => ({
+    id,
+    title: compact(card.title),
+    summary: compact(card.summary),
+    state: card.state || '已确认',
+    type: card.type || '决策',
+  }))
+  const evolutions = []
+  const seen = new Set()
+  for (const [from, to, rel] of project?.edges || []) {
+    const label = String(rel || '').trim()
+    if (!/^(替代|取代|冲突|矛盾|有冲突)$/i.test(label)) continue
+    const a = cards[from], b = cards[to]
+    if (!a || !b || isSourceOnlyCard(a) || isSourceOnlyCard(b)) continue
+    const key = [from, to, label].join(':')
+    if (seen.has(key)) continue
+    seen.add(key)
+    evolutions.push({
+      id: from,
+      peerId: to,
+      kind: label,
+      title: compact(a.title),
+      peerTitle: compact(b.title),
+      state: a.state || '未标记',
+      reason: compact(a.reviewReason || b.reviewReason || ''),
+    })
+  }
+  for (const [id, c] of Object.entries(cards)) {
+    if (isSourceOnlyCard(c)) continue
+    if (Array.isArray(c.trail) && c.trail.length) {
+      evolutions.push({
+        id,
+        kind: '试改',
+        title: compact(c.title),
+        state: c.state || '未标记',
+        reason: c.trail.slice(-2).map((t) => compact(t.title || t)).filter(Boolean).join(' → '),
+      })
+    }
+  }
+  for (const { id, card, state } of buckets.history) {
+    if (evolutions.some((e) => e.id === id && /^(替代|取代|冲突|矛盾|有冲突)$/.test(e.kind))) continue
+    evolutions.push({
+      id,
+      kind: state || '历史',
+      title: compact(card.title),
+      state: state || '历史',
+      reason: compact(card.reviewReason || card.summary || '').slice(0, 120),
+    })
+  }
+  return { redlines, confirmed, evolutions }
+}
+
 export function branchRelations(node,tree,p) {
   if(!node?.parent)return []
   const groupOf=new Map(), sessions=new Map()

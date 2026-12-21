@@ -503,6 +503,8 @@
   font-weight: 620;
   letter-spacing: 0.015em;
   max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #tm-shop .summary {
   font-size: 0.88em;

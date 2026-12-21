@@ -65,7 +65,39 @@ export function planIncrementalSessions(project, sessions, provider) {
   return plans
 }
 
-const TRIVIAL_RE = /^(?:好|好的|可以|行|嗯|收到|谢谢|没问题|继续|开始|ok|okay|yes|no|sure|done|thanks|继续吧|开始吧)[。.!！?？\s]*$/i
+const TRIVIAL_RE = /^(?:好|好的|可以|行|嗯|收到|谢谢|没问题|继续|开始|改吧|现在就改|下一步|就这么设计|记录进思绪|存进思绪|读取思绪|我要桌面版|实现这个功能(?:[，,\s]*开始)?|ok|okay|yes|no|sure|done|thanks|继续吧|开始吧)[。.!！?？\s]*$/i
+
+function cleanTitleText(text) {
+  const stripped = String(text || '')
+    .replace(/^(?:\s*[#>*\-`~]+\s*)+/g, '')
+    .replace(/\*{2,}|__|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const firstClause = stripped.split(/[\r\n]/)[0]?.trim() || stripped
+  return (firstClause || stripped).slice(0, 28)
+}
+
+function normDedupeText(text) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/\*{2,}|__|`/g, '')
+    .replace(/[\r\n\s]+/g, ' ')
+    .replace(/[。.!！?？；;，,、：:\s]+$/g, '')
+    .trim()
+    .toLowerCase()
+}
+
+function bigramSet(text) {
+  const s = text.replace(/\s/g, '').slice(0, 240)
+  return new Set(Array.from({ length: Math.max(0, s.length - 1) }, (_, i) => s.slice(i, i + 2)))
+}
+
+function diceScore(a, b) {
+  if (!a.size || !b.size) return 0
+  let n = 0
+  for (const g of a) if (b.has(g)) n++
+  return n < 3 ? 0 : (2 * n) / (a.size + b.size)
+}
 
 export function extractOfflineCandidates(deltaLines, topicIndex = 0) {
   const items = []
@@ -82,11 +114,15 @@ export function extractOfflineCandidates(deltaLines, topicIndex = 0) {
     let type = '想法'
     if (/(?:严禁|必须|红线|不能|不要|不可|绝不)/.test(body)) type = '约束'
     else if (/(?:决定|确定|确认|改为|采用|定为|拍板|否决|暂缓)/.test(body)) type = '决策'
+    else if (/[?？]/.test(body)) type = '问题'
+    else if (/(?:待办|下一步|还需要|待验证|待确认)/.test(body)) type = '待办'
 
+    const title = cleanTitleText(body)
+    if (!title) continue
     items.push({
       topic: topicIndex,
       type,
-      title: body.slice(0, 28),
+      title,
       summary: body.slice(0, 220),
       lines: [i + 1],
     })
@@ -113,14 +149,28 @@ function findSessionOrigin(project, k) {
   return { provider: 'import', sessionId: '' }
 }
 
-function findDuplicateCard(cards, title, summary) {
-  const titleKey = String(title || '').trim().toLowerCase()
-  const sumKey = String(summary || '').trim()
+function findDuplicateCard(cards, title, summary, type = '') {
+  const titleKey = normDedupeText(title)
+  const sumKey = normDedupeText(summary)
+  const sumGrams = sumKey.length >= 12 ? bigramSet(sumKey) : null
   for (const [id, c] of Object.entries(cards || {})) {
-    const sameTitle = String(c?.title || '').trim().toLowerCase() === titleKey
-    if (!sameTitle) continue
-    if (String(c?.summary || '').trim() === sumKey) {
+    const cTitle = normDedupeText(c?.title)
+    const cSum = normDedupeText(c?.summary)
+    if (cTitle === titleKey && cSum === sumKey) {
       return { id, card: c, locked: c.locked === true }
+    }
+    // High-similarity dedup only for unlocked non-history cards; never swallow conflicts with locked cards.
+    if (
+      sumGrams &&
+      c?.locked !== true &&
+      !/已否决|已替代|暂缓/.test(c?.state || '') &&
+      cSum.length >= 12 &&
+      (c?.type === type || id.startsWith('inc_'))
+    ) {
+      const sim = diceScore(sumGrams, bigramSet(cSum))
+      if (sim >= 0.88) {
+        return { id, card: c, locked: false }
+      }
     }
   }
   return null
@@ -244,7 +294,7 @@ export async function runIncrementalSync(
             const itemTitle = String(item?.title || '').trim()
             const itemSummary = String(item?.summary || '').trim()
             if (!itemTitle || !itemSummary) continue
-            const dup = findDuplicateCard(project.cards, itemTitle, itemSummary)
+            const dup = findDuplicateCard(project.cards, itemTitle, itemSummary, item.type || '想法')
             const refs = (Array.isArray(item.lines) ? item.lines : [1])
               .map((n) => chunk.indices[n - 1])
               .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < total)
