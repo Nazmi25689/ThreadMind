@@ -1,0 +1,33 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+dist-web/
+releases/
+*.zip
+*.tsbuildinfo
+
+# Local Databases & Runtime Caches
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+recall-history.db*
+semantic-cache/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets, Backups & Logs
+.env
+.env.*
+!.env.example
+*.bak
+*.threadmind.bak
+*.tmbackup
+*.log
+
+# OS Files
+.DS_Store
+Thumbs.db

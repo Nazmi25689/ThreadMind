@@ -1,0 +1,560 @@
+import {sessionPages} from './project-sync.js'
+import {syncDays, syncSummary} from './sync-health.js'
+import {stages,decisionSections,decisionTimeline} from './project-overview.js'
+import {taskTree} from './task-tree.js'
+import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
+import { classifyCards } from './memory.js'
+import { defaultSyncConfig, getBoundWorkspaces } from './incremental-sync.js'
+
+const esc = (s) =>
+  String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+
+function taskBranches(agent,edit=false){
+  const {root,paths}=taskTree(agent)
+  function render(node){
+    return [...node.children.values()].map(n=>{
+      const t=n.task, text=esc(t?.currentTask||'')
+      const title='<strong>'+esc(n.name)+'</strong>'
+      if(!edit)return '<div class="task-branch">'+title+'<div class="agent-task">'+text+'</div>'+render(n)+'</div>'
+      const field=n.index===-1?'id="agent-task-input"':'data-task-index="'+n.index+'"'
+      const input=t?'<textarea rows="2" aria-label="'+esc(n.path)+' 的停点" '+field+'>'+text+'</textarea>':''
+      const next=t?.nextSteps?.length?'<p class="dim">下一步 · '+esc(t.nextSteps.join('；'))+'</p>':''
+      return '<details open class="task-branch"><summary>'+title+'</summary>'+input+next+render(n)+'</details>'
+    }).join('')
+  }
+  return render(root)+(edit?'<details class="task-add"><summary>＋ 添加任务分支</summary>'+
+    '<label>上级任务<select id="branch-parent"><option value="">顶层分支</option>'+
+    paths.map(path=>'<option value="'+esc(path)+'">'+esc(path)+'</option>').join('')+'</select></label>'+
+    '<input id="branch-name" maxlength="64" aria-label="分支名称" placeholder="分支名称">'+
+    '<textarea rows="2" id="branch-progress" aria-label="新分支进度" placeholder="当前进度和下一步"></textarea></details>':'')
+}
+
+const dotOf = (status) => AGENT_STATUSES[status]?.dot || 'gray'
+const labelOf = (status) => AGENT_STATUSES[status]?.label || '较少使用 / 待命'
+const shortPath = (p) => {
+  if (!p) return '未填写项目路径'
+  const parts = String(p).replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts.length <= 2 ? p : '…/' + parts.slice(-2).join('/')
+}
+
+const getMappedChatCount = (project, agent) => {
+  const p = agent.platform || agent.id
+  if (['codex', 'antigravity', 'workbuddy'].includes(p)) return Object.keys(project[p] || {}).length
+  return Object.keys(project.customSessions?.[p] || {}).length
+}
+
+export function renderRail({ railAgentsEl, project, view }) {
+  if (!railAgentsEl) return
+  const agents = Object.entries(ensureProjectAgents(project))
+  if (!agents.length) {
+    railAgentsEl.innerHTML = '<div class="rail-empty">暂未连接 Agent</div>'
+    return
+  }
+  railAgentsEl.innerHTML = agents
+    .map(([id, a]) => {
+      const dot = dotOf(a.status)
+      const isOn = view.screen === 'agent' && view.agentId === id
+      const tag = a.status === 'active' ? '主力' : a.status === 'handoff' ? '交接' : a.status === 'synced' ? '已同步' : '待命'
+      return `<button type="button" class="rail-item rail-agent st-${dot} ${isOn ? 'is-on' : ''}" data-a="pickAgent:${esc(id)}">
+        <i class="hub-dot dot-${dot}"></i>
+        <span class="rail-label">${esc(a.name || id)}</span>
+        <span class="rail-status-tag tag-${dot}">${tag}</span>
+      </button>`
+    })
+    .join('')
+}
+
+export function stageSummary(project,expanded=false){
+  const {now,done,next,history}=stages(project)
+  const tile=(label,text)=>text?`<div><b>${label}</b><p>${esc(text)}</p></div>`:''
+  const recent=history
+  if(!expanded&&!now&&!next&&!done&&!history.length)return ''
+  let timelineHtml=''
+  if(expanded){
+    const tl=decisionTimeline(project)
+    const linkBtn=(id,label,meta)=>`<button type="button" class="tl-item-btn" data-a="hit:${esc(id)}:0"><strong>${esc(label)}</strong><span>${esc(meta)}</span></button>`
+    if(tl.redlines.length||tl.confirmed.length||tl.evolutions.length){
+      timelineHtml=`<section class="decision-timeline" aria-label="决策与红线演变">
+        <h4>决策与红线演变</h4>
+        ${tl.redlines.length?`<div class="tl-group"><small>锁定红线（${tl.redlines.length}）</small>${tl.redlines.slice(0,12).map(x=>linkBtn(x.id,x.title,x.summary.slice(0,60))).join('')}</div>`:''}
+        ${tl.confirmed.length?`<div class="tl-group"><small>已确认共识（${tl.confirmed.length}）</small>${tl.confirmed.slice(0,12).map(x=>linkBtn(x.id,x.title,x.summary.slice(0,60))).join('')}</div>`:''}
+        ${tl.evolutions.length?`<div class="tl-group"><small>演变与历史记录（${tl.evolutions.length}）</small>${tl.evolutions.slice(0,16).map(x=>linkBtn(x.id,`${x.kind} · ${x.title}`,x.peerTitle?`↔ ${x.peerTitle}${x.reason?' · '+x.reason:''}`:x.reason)).join('')}</div>`:''}
+      </section>`
+    }
+  }
+  return `<section class="stage-summary">
+    <div class="row"><strong>项目进展</strong>${!expanded?'<button class="green push" data-a="stages">'+(history.length?'查看历程':'查看全文')+' →</button>':''}</div>
+    <div class="stage-grid">${tile('当前',now)}${tile('最近完成',expanded||done!==now?done:'')}${tile('下一步',next)}</div>
+    ${expanded ? '<ol>'+recent.map(h=>'<li><small>'+esc(h.when)+'</small> <b>'+esc(h.name)+'</b><p>'+esc(h.text)+'</p></li>').join('')+'</ol>'+timelineHtml :
+      ''}
+  </section>`
+}
+
+function syncIndicator(cfg, bound, busy, error) {
+  const date=new Date(cfg.lastRunAt)
+  const stamp=Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN',{
+    month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,
+  }) : ''
+  const mode=cfg.enabled?'自动同步已开启':'自动同步已关闭'
+  const status=busy?'正在同步对话…':error?'同步未完成':!bound?'尚未绑定同步来源':mode
+  const detail=busy?'':error?mode:!bound?'':stamp?'上次检查 '+stamp:'尚未检查'
+  const tone=busy?'blue':error?'amber':bound&&cfg.enabled?'green':'gray'
+  return `<button type="button" class="hub-sync-link" data-a="showSyncSettings" aria-controls="hub-sync-settings">
+    <i class="hub-dot dot-${tone}" aria-hidden="true"></i><span>${status}</span>
+    ${detail?'<span class="hub-sync-detail">'+esc(detail)+'</span>':''}
+    <span class="hub-sync-action">${bound||busy||error?'同步设置':'设置来源'} ›</span>
+  </button>`
+}
+
+export function renderOverviewScreen({ project, desktop, syncingIncremental = false, scanError = '', customAgents = [] }) {
+  const agents = Object.entries(ensureProjectAgents(project))
+  const allCards = Object.values(project.cards || {})
+  const buckets = classifyCards(project.cards || {})
+  const lockedCount = buckets.redlines.length + (project.limits || []).length
+  const [decisions] = decisionSections(project)
+  const totalChats = (project.chats || []).length
+  const syncCfg = defaultSyncConfig(project)
+  const rotating = Object.values(sessionPages(project.id)).filter(p=>p?.rotating).length
+  const sources=['codex','antigravity','workbuddy',...customAgents.filter(a=>a.sessionsDir).map(a=>a.id)]
+    .map(provider=>getBoundWorkspaces(project,provider))
+  const boundDirs=new Set(sources.flatMap(source=>source.workspacePaths)).size
+  const bound=boundDirs>0||sources.some(source=>source.sessionIds.length>0)
+
+  const cardsHtml = agents.length
+    ? agents
+        .map(([id, a]) => {
+          const dot = dotOf(a.status)
+          const initial = (a.name || id).slice(0, 1).toUpperCase()
+          const relCount = allCards.filter((c) => c.origin === id || c.origin === a.platform).length
+          const chatCount = getMappedChatCount(project, a)
+          return `<button type="button" class="agent-card st-${dot}" data-a="pickAgent:${esc(id)}">
+            <div class="agent-card-top">
+              <div class="agent-avatar st-bg-${dot}">${esc(initial)}</div>
+              <div class="agent-title-wrap">
+                <div class="agent-name">${esc(a.name || id)}</div>
+                <span class="agent-badge badge-${dot}"><i class="hub-dot dot-${dot}"></i>${esc(labelOf(a.status))}</span>
+              </div>
+            </div>
+            <div class="agent-task-box">
+              <span class="agent-task-label">任务进度</span>
+              ${taskBranches(a)}
+            </div>
+            <div class="agent-card-foot">
+              <div class="agent-meta-chips">
+                <span class="agent-path-chip" title="${esc(a.workspacePath || '')}">${esc(shortPath(a.workspacePath))}</span>
+                <span class="agent-count-chip">${chatCount} 段对话 · ${relCount} 条记忆</span>
+              </div>
+              <span class="agent-more">查看详情 →</span>
+            </div>
+          </button>`
+        })
+        .join('')
+    : '<div class="empty-module"><p>当前项目还没有连接任何 Agent。</p><button type="button" class="solid" data-a="addAgentForm">＋ 连接第一个 Agent</button></div>'
+
+  return `
+    <div class="hub-overview" data-project="${esc(project.id||project.name)}">
+      <header class="module-head hub-hero">
+        <div class="hub-hero-main">
+          <h1>${esc(project.name)}</h1>
+          ${desktop?.scanBound?syncIndicator(syncCfg,bound,syncingIncremental,scanError||syncCfg.lastError):''}
+        </div>
+        <div class="module-actions">
+          <button type="button" class="solid" data-a="viewCanvas">进入画布</button>
+          <button type="button" class="outline" data-a="copyHandoff">复制接手包</button>
+        </div>
+      </header>
+
+      ${decisions.length?`<section class="hub-decisions" aria-label="需要你决定">
+        <div class="row"><strong>需要你决定 · ${decisions.length} 项</strong>
+          <button type="button" class="green push" data-a="inbox:0">查看并处理 →</button></div>
+        ${decisions.slice(0,3).map(d=>`<p><b>${esc(d.reason)}</b> ${esc(String(d.card.title||d.card.summary||'查看详情').slice(0,84))}</p>`).join('')}
+      </section>`:''}
+      ${!allCards.length&&!totalChats&&!(project.handoffs?.length)?`<section class="hub-onboarding" aria-label="开始使用思绪">
+        <div class="row"><strong>3 步开始使用思绪</strong><button type="button" class="green push" data-a="onboarding">查看新手指引 →</button></div>
+        <div class="onboard-grid">
+          <button type="button" class="onboard-step" data-a="import"><b>1. 导入对话</b><span>粘贴文字或导入本地对话，自动提取要点与原话依据。</span></button>
+          <button type="button" class="onboard-step" data-a="mcpGuide"><b>2. 连接本机 AI</b><span>一键接入 Codex、Antigravity 或 WorkBuddy，换窗口不丢记忆。</span></button>
+          <button type="button" class="onboard-step" data-a="viewCanvas"><b>3. 打开记忆画布</b><span>查看主题分支、锁定重要红线，随时回溯半句原话。</span></button>
+        </div>
+      </section>`:''}
+      ${desktop?.scanBound&&(scanError||syncCfg.lastError)?`<section class="hub-decisions" role="alert">
+        <strong>同步未完成</strong><p>${esc(String(scanError||syncCfg.lastError).slice(0,160))}</p>
+        <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental?'disabled':''}>重新同步</button>
+      </section>`:''}
+      ${stageSummary(project)}
+      ${!agents.length?cardsHtml:''}
+      <details class="hub-tools">
+        <summary>协作详情、同步与资料</summary>
+        <div class="hub-stat-pills">
+          <span class="stat-pill">已连接 ${agents.length} 个 Agent</span>
+          <span class="stat-pill">${lockedCount} 条锁定红线</span>
+          <span class="stat-pill">${totalChats} 段同步对话</span>
+          <button type="button" class="stat-pill stat-pill-btn" data-a="inbox">核对与资料</button>
+          <button type="button" class="stat-pill stat-pill-btn" data-a="deepReview">深度整理</button>
+          ${desktop ? '<button type="button" class="outline" data-a="reloadWarehouse">刷新同步</button>' : ''}
+          ${agents.length?'<button type="button" class="outline" data-a="addAgentForm">＋ 连接 Agent</button>':''}
+        </div>
+      ${
+        desktop?.scanBound
+          ? `<section id="hub-sync-settings" class="sync-capsule ${scanError||syncCfg.lastError ? 'is-warn' : syncCfg.enabled&&bound ? 'is-on' : ''}" aria-label="本项目增量采集与整理">
+              <div class="sync-capsule-main">
+                <span class="sync-capsule-title">
+                  <i class="hub-dot dot-${scanError||syncCfg.lastError ? 'amber' : syncCfg.enabled&&bound ? 'green' : 'gray'}"></i>
+                  <b>${!bound?'请先选择同步目录或导入会话':syncCfg.enabled ? '自动同步已开启 · 每 '+syncCfg.intervalSec+' 秒检查' : '自动同步已关闭'}</b>
+                </span>
+                <span class="sync-capsule-sub">
+                  仅本机检查 · 编辑时暂停 · 每个来源每轮最多 20 段${rotating ? ` · ${rotating} 个来源分批检查历史（最新 10 段及历史最多 10 段）` : ""} · 已绑 ${boundDirs} 个目录${syncCfg.lastMatchedCount ? `（最近匹配 ${syncCfg.lastMatchedCount} 段）` : ''} · 不调用模型${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
+                </span>
+                <span class="sync-capsule-sub" data-sync-history>${esc(syncSummary(syncDays(project.id)))}</span>
+                ${syncCfg.lastError ? `<span class="sync-capsule-err">失败可续：${esc(syncCfg.lastError)}</span>` : ''}
+              </div>
+              <div class="sync-capsule-actions">
+                <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
+                <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '正在同步对话…' : '同步最近对话'}</button>
+                <button type="button" class="outline" data-a="exportSyncReport" title="仅导出本项目近 7 天的本机计数和时间，不含对话与目录">导出同步记录</button>
+                <button type="button" class="outline" data-a="manageSyncWorkspaces" ${bound?'':'data-setup'}>${bound?'监控目录 ('+boundDirs+')':'设置同步来源'}</button>
+
+              </div>
+            </section>`
+          : ''
+      }
+
+      <section class="hub-grid" aria-label="已连接 Agent 列表">
+        ${agents.length?cardsHtml:''}
+      </section>
+      </details>
+    </div>
+  `
+}
+
+export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop, projectRuleStatus, customAgents = [] }) {
+  const agents = ensureProjectAgents(project)
+  const a = agents[agentId]
+  if (!a) {
+    return `<div class="empty-module"><p>未找到该 Agent 连接。</p><button type="button" class="outline" data-a="viewHub">← 返回协作总览</button></div>`
+  }
+
+  const dot = dotOf(a.status)
+  const plat = a.platform || agentId
+  const sessionMap = ['codex', 'antigravity', 'workbuddy'].includes(plat)
+    ? project[plat]
+    : project.customSessions?.[plat]
+  const mappedChats = sessionMap ? Object.values(sessionMap).map((x) => x.chat) : []
+  const canImport = Boolean(
+    desktop &&
+      (['codex', 'antigravity', 'workbuddy'].includes(plat) ||
+        (customAgents || []).some((ca) => ca.id === plat && ca.sessionsDir))
+  )
+  const relCards = Object.entries(project.cards || {}).filter(
+    ([, c]) => c.origin === agentId || c.origin === a.platform
+  )
+
+  let tabBody = ''
+  if (agentTab === 'overview') {
+    const hasDelta =
+      (Array.isArray(a.completed) && a.completed.length) ||
+      (Array.isArray(a.changedFiles) && a.changedFiles.length) ||
+      (Array.isArray(a.pitfalls) && a.pitfalls.length) ||
+      (Array.isArray(a.nextSteps) && a.nextSteps.length)
+    const renderList = (label, arr) =>
+      Array.isArray(arr) && arr.length
+        ? `<div><div class="delta-label">${label}</div><ul class="delta-list">${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`
+        : ''
+    tabBody = `
+      <div class="detail-grid">
+        <section class="module-card">
+          <h3>具体项目位置</h3>
+          <p class="dim">这个 Agent 当前对应的本机工作区目录：</p>
+          <input id="agent-path-input" type="text" value="${esc(a.workspacePath || '')}" placeholder="输入本地项目路径，如 D:/Projects/my-app">
+          <div class="card-actions">
+            <button type="button" class="outline" data-a="copyAgentPath:${esc(agentId)}">复制路径</button>
+            ${desktop?.openFolder ? `<button type="button" class="outline" data-a="openAgentFolder:${esc(agentId)}">打开目录</button>` : ''}
+          </div>
+          ${
+            desktop && a.workspacePath
+              ? `<div class="project-rule-strip ${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'is-ok' : projectRuleStatus?.installed ? 'is-warn' : ''}">
+                  <span class="project-rule-label">
+                    <i class="hub-dot dot-${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'green' : projectRuleStatus?.installed ? 'amber' : 'gray'}"></i>
+                    ${
+                      projectRuleStatus?.installed && projectRuleStatus?.upToDate
+                        ? '已自动配置项目级规则（AGENTS.md）· 换对话自动读思绪'
+                        : projectRuleStatus?.installed
+                          ? '项目规则待更新（AGENTS.md）'
+                          : '未写入项目级规则（AGENTS.md）'
+                    }
+                  </span>
+                  <div class="project-rule-actions">
+                    ${
+                      projectRuleStatus?.installed && projectRuleStatus?.upToDate
+                        ? `<button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
+                        : projectRuleStatus?.installed
+                          ? `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">更新规则</button><button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
+                          : `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">写入项目规则</button>`
+                    }
+                  </div>
+                </div>`
+              : ''
+          }
+        </section>
+
+        <section class="module-card">
+          <h3>任务分支</h3>
+          <p class="dim">展开分支查看或修改进度，保存后可分别接手。</p>
+          ${taskBranches(a,true)}
+          <div class="card-actions">
+            <button type="button" class="solid" data-a="saveAgentDetail:${esc(agentId)}">保存修改</button>
+            <button type="button" class="outline danger-btn" data-a="removeAgent:${esc(agentId)}">移除连接</button>
+          </div>
+        </section>
+      </div>
+
+      ${
+        hasDelta
+          ? `<section class="module-card agent-delta-card">
+              <h3>最近一次接力变更详情${a.stage ? `（${esc(a.stage)}）` : ''}</h3>
+              ${renderList('已完成事项', a.completed)}
+              ${renderList('改动文件', a.changedFiles)}
+              ${renderList('踩坑与解法', a.pitfalls)}
+              ${renderList('下一步待办', a.nextSteps)}
+            </section>`
+          : ''
+      }
+
+      <section class="agent-connect-hint">
+        <p><b>如何让这个 Agent 与思绪联动？</b>支持 MCP 可前往全局仓库配一次钥匙；网页版 AI 可直接复制接手包粘贴。</p>
+        <div class="module-actions">
+          <button type="button" class="outline" data-a="mcpGuide">前往全局 MCP 仓库</button>
+          <button type="button" class="outline" data-a="copyHandoff">复制接手包给它</button>
+        </div>
+      </section>
+    `
+  } else if (agentTab === 'sessions') {
+    tabBody = `
+      <section class="module-card">
+        <div class="module-card-head">
+          <h3>同步的对话记录（${mappedChats.length}）</h3>
+          ${canImport ? `<button type="button" class="outline" data-a="agents:${esc(plat)}">＋ 导入历史对话</button>` : ''}
+        </div>
+        ${
+          mappedChats.length
+            ? mappedChats
+                .map((k) => {
+                  const chat = project.chats?.[k]
+                  if (!chat) return ''
+                  const { total, pending } = getPendingRange(project, k)
+                  return `<div class="list-row">
+                    <div>
+                      <div class="list-title">${esc(chat[0])}</div>
+                      <div class="dim">共 ${total} 条消息${pending > 0 ? ` · ${pending} 条待整理` : ' · 已整理'}</div>
+                    </div>
+                    <button type="button" class="green" data-a="organizeSaved:${k}">${pending > 0 ? `只整理新增 (${pending})` : '重新整理'}</button>
+                  </div>`
+                })
+                .join('')
+            : '<p class="dim">暂未导入该 Agent 的历史对话记录。点击上方「＋ 导入历史对话」即可从本机读取原话。</p>'
+        }
+      </section>
+    `
+  } else {
+    tabBody = `
+      <section class="module-card">
+        <h3>该 Agent 沉淀的记忆卡片（${relCards.length}）</h3>
+        ${
+          relCards.length
+            ? relCards
+                .map(
+                  ([cid, c]) => `<button type="button" class="list-row list-row-btn" data-a="jumpCard:${esc(cid)}">
+                    <div>
+                      <div class="list-title">${esc(c.title)}</div>
+                      <div class="dim">${esc(c.type)}${c.locked ? ' · 已锁定' : c.state ? ' · ' + esc(c.state) : ''}</div>
+                    </div>
+                    <span class="agent-more">在画布中定位 →</span>
+                  </button>`
+                )
+                .join('')
+            : '<p class="dim">暂无专属卡片。可在「记忆画布」查看全部项目记忆。</p>'
+        }
+      </section>
+    `
+  }
+
+  return `
+    <div class="agent-page">
+      <header class="module-head module-head-card">
+        <div>
+          <button type="button" class="back-link" data-a="viewHub">← 返回协作总览</button>
+          <h1><i class="hub-dot dot-${dot}"></i>${esc(a.name || agentId)}</h1>
+        </div>
+        <div class="status-row" role="group" aria-label="切换 Agent 状态颜色">
+          ${Object.entries(AGENT_STATUSES)
+            .map(
+              ([k, info]) => `<button type="button" class="${a.status === k ? 'is-on' : ''}" data-a="setAgentStatus:${esc(agentId)}:${k}">
+                <i class="hub-dot dot-${info.dot}"></i>${esc(info.label)}
+              </button>`
+            )
+            .join('')}
+        </div>
+      </header>
+
+      <nav class="sub-tabs" role="tablist" aria-label="Agent 详情模块">
+        <button type="button" role="tab" aria-selected="${agentTab === 'overview'}" class="${agentTab === 'overview' ? 'is-on' : ''}" data-a="agentTab:overview">概览与位置</button>
+        <button type="button" role="tab" aria-selected="${agentTab === 'sessions'}" class="${agentTab === 'sessions' ? 'is-on' : ''}" data-a="agentTab:sessions">同步对话 (${mappedChats.length})</button>
+        <button type="button" role="tab" aria-selected="${agentTab === 'memory'}" class="${agentTab === 'memory' ? 'is-on' : ''}" data-a="agentTab:memory">沉淀记忆 (${relCards.length})</button>
+      </nav>
+
+      ${tabBody}
+    </div>
+  `
+}
+
+export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, desktop }) {
+  const info = mcpInfo || {
+    dbPath: '%APPDATA%\\ThreadMind\\memory.db',
+    mcpScript: 'ThreadMind/app/frontend/server/mcp-server.mjs',
+    nodePath: 'node',
+  }
+  const mcpConfig = JSON.stringify(
+    {
+      mcpServers: {
+        threadmind: {
+          command: info.nodePath || 'node',
+          args: [info.mcpScript],
+          env: { THREADMIND_DB: info.dbPath },
+        },
+      },
+    },
+    null,
+    2
+  )
+  const promptText = `请调用 threadmind_get_handoff 读取「${project.name}」的最新进度、锁定红线与已否决的坑，并接着往下做。`
+
+  const targets = Array.isArray(mcpStatus) && mcpStatus.length
+    ? mcpStatus
+    : [
+        { id: 'antigravity', name: 'Antigravity', configPath: '~/.gemini/config/mcp_config.json', installed: false, upToDate: false },
+        { id: 'codex', name: 'Codex', configPath: '~/.codex/config.toml', installed: false, upToDate: false },
+        { id: 'workbuddy', name: 'WorkBuddy', configPath: '~/.workbuddy/mcp.json', installed: false, upToDate: false },
+      ]
+
+  const targetsHtml = targets
+    .map((t) => {
+      const dot = t.error ? 'amber' : t.installed && t.upToDate ? 'green' : t.installed ? 'amber' : 'gray'
+      const badge = t.error
+        ? '配置待修复'
+        : t.installed && t.upToDate
+          ? '已接入 · 就绪'
+          : t.installed
+            ? '路径待更新'
+            : '未接入'
+      const btnLabel = t.installed && t.upToDate ? '✓ 已永久接通' : t.installed ? '更新路径' : '一键接入'
+      return `<article class="mcp-target-card st-${dot}">
+        <div class="mcp-target-top">
+          <div>
+            <div class="mcp-target-name">${esc(t.name)}${t.custom ? ' <span class="custom-agent-badge">自定义</span>' : ''}</div>
+            <div class="mcp-target-path" title="${esc(t.configPath)}">${esc(t.configPath)}</div>
+          </div>
+          <span class="agent-badge badge-${dot}"><i class="hub-dot dot-${dot}"></i>${badge}</span>
+        </div>
+        <p class="dim">${
+          t.error
+            ? esc(t.error)
+            : t.installed && t.upToDate
+              ? '首次接入或更新脚本后需刷新/重启一次该 Agent；接通后桌面端实时监听共享库写入并自动刷新画布，本机对话自动采集默认关闭、需按项目开启。'
+              : t.backupPath
+                ? '点击即可自动更新，已保留原配置备份（.threadmind.bak）。'
+                : t.dirExists
+                  ? '已检测到本机目录 · 点击一键备份原配置并写入仓库门牌号，不改动其他设置。'
+                  : '未检测到本机安装目录（安装该工具后可随时回来一键接入）。'
+        }${t.custom && t.sessionsDir ? '<br><span class="custom-agent-note">已配置聊天记录文件夹，支持导入历史对话与增量同步。</span>' : ''}</p>
+        ${
+          desktop
+            ? `<div class="card-actions">
+                <button type="button" class="${t.installed && t.upToDate ? 'outline' : 'solid'}" data-a="mcpInstall:${esc(t.id)}">${btnLabel}</button>
+                ${t.installed ? `<button type="button" class="outline danger-btn" data-a="mcpUninstall:${esc(t.id)}">移除接入</button>` : ''}
+                ${t.custom ? `<button type="button" class="outline" data-a="editCustomAgent:${esc(t.id)}">编辑</button><button type="button" class="outline danger-btn" data-a="deleteCustomAgent:${esc(t.id)}">删除</button>` : ''}
+              </div>`
+            : ''
+        }
+      </article>`
+    })
+    .join('')
+
+  const testBanner = mcpTestResult
+    ? `<section class="mcp-test-banner ${mcpTestResult.ok ? 'is-ok' : 'is-err'}">
+        <div class="mcp-test-title">
+          <i class="hub-dot dot-${mcpTestResult.ok ? 'green' : 'amber'}"></i>
+          ${
+            mcpTestResult.ok
+              ? `MCP 进程自检通过 · 耗时 ${mcpTestResult.latencyMs}ms · 检测到 ${mcpTestResult.toolCount} 个工具`
+              : `MCP 进程自检未通过`
+          }
+        </div>
+        <p>${esc(
+          mcpTestResult.ok
+            ? `已连通工具：${(mcpTestResult.tools || []).join('、')}${mcpTestResult.projectSummary ? `\n返回摘要：${mcpTestResult.projectSummary}` : ''}`
+            : mcpTestResult.error || '未知错误'
+        )}</p>
+      </section>`
+    : ''
+
+  return `
+    <div class="mcp-page">
+      <header class="module-head module-head-card">
+        <div>
+          <h1>MCP 共享记忆仓库 <span class="rail-global-badge">思绪全局</span></h1>
+          <p class="module-sub">所有项目共用这一个本地仓库。首次接入或更新脚本后需刷新/重启一次对应 Agent；接通后 MCP 写入会触发桌面端实时刷新画布，本机对话自动增量采集默认关闭、可按项目开启。</p>
+        </div>
+        <div class="module-actions">
+          ${desktop ? '<button type="button" class="solid" data-a="openAddCustomAgent">＋ 添加其他 Agent</button><button type="button" class="outline" data-a="mcpInstall:all">一键全部接入</button><button type="button" class="outline" data-a="mcpTest">测试 MCP 进程</button>' : ''}
+          <button type="button" class="outline" data-a="copyMcpJson">复制 MCP 配置</button>
+          <button type="button" class="outline" data-a="copyMcpPrompt">复制接手口令</button>
+        </div>
+      </header>
+
+      ${
+        !desktop
+          ? '<section class="mcp-test-banner is-info"><div class="mcp-test-title">当前为网页预览模式</div><p>打开 Windows 桌面版即可一键自动写入本机配置，下方也可直接复制 JSON 手动接入。</p></section>'
+          : ''
+      }
+
+      ${testBanner}
+
+      <section class="mcp-targets-grid" aria-label="一键自动接入本机 Agent">
+        ${targetsHtml}
+      </section>
+
+      <div class="detail-grid">
+        <section class="module-card">
+          <h3>本机共享仓库位置</h3>
+          <input readonly value="${esc(info.dbPath)}">
+          <p class="dim">数据仅保存在本机 SQLite，无需注册或上传云端。</p>
+          <h4>接手口令（在新 Agent 里直接说）</h4>
+          <textarea readonly rows="2">${esc(promptText)}</textarea>
+        </section>
+
+        <section class="module-card">
+          <h3>已提供的 8 个 MCP 工具</h3>
+          <ul class="tool-list">
+            <li><b>threadmind_list_projects</b><span>列出所有项目与 Agent 状态</span></li>
+            <li><b>threadmind_get_handoff</b><span>1 秒读取红线、共识与停点</span></li>
+            <li><b>threadmind_get_context</b><span>按任务查找相关决定、待核对项和历史</span></li>
+            <li><b>threadmind_get_constraints</b><span>读取当前有效的约束与锁定项</span></li>
+            <li><b>threadmind_get_related</b><span>按卡片 ID 查找直接关联和原话</span></li>
+            <li><b>threadmind_search_evidence</b><span>按关键词精准检索原话证据</span></li>
+            <li><b>threadmind_save_checkpoint</b><span>更新当前 Agent 的进度与目录</span></li>
+            <li><b>threadmind_propose_memory</b><span>提议待核对记忆（不覆盖锁定项）</span></li>
+          </ul>
+        </section>
+      </div>
+
+      <section class="module-card">
+        <h3>手动配置 JSON（供其他支持 MCP 的 Agent 使用）</h3>
+        <textarea readonly id="mcp-json-box" rows="9">${esc(mcpConfig)}</textarea>
+      </section>
+    </div>
+  `
+}
