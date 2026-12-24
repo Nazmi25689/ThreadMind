@@ -12,16 +12,254 @@ export function defaultDbPath() {
   return path.join(appData, 'ThreadMind', 'memory.db')
 }
 
+function estimateTokens(s) {
+  const str = String(s || '')
+  let ascii = 0
+  for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) < 128) ascii++
+  return Math.max(0, Math.ceil(ascii / 3 + (str.length - ascii) * 0.85))
+}
+
+function initV11Schema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS projects(
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      workspaces_json TEXT NOT NULL DEFAULT '[]',
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS memory_cards(
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      topic_idx INTEGER NOT NULL DEFAULT 0,
+      origin TEXT NOT NULL DEFAULT '',
+      state TEXT NOT NULL DEFAULT '试用中',
+      locked INTEGER NOT NULL DEFAULT 0,
+      checkpoint_id TEXT NOT NULL DEFAULT '',
+      trust_tier TEXT NOT NULL DEFAULT 'agent_inferred',
+      branch_id TEXT NOT NULL DEFAULT 'main',
+      valid_from TEXT NOT NULL DEFAULT '',
+      valid_to TEXT DEFAULT NULL,
+      superseded_by TEXT DEFAULT NULL,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT DEFAULT NULL,
+      confirmed_at TEXT DEFAULT NULL,
+      token_count INTEGER NOT NULL DEFAULT 0,
+      stale INTEGER NOT NULL DEFAULT 0,
+      conflict_with TEXT DEFAULT NULL,
+      archived_at TEXT DEFAULT NULL,
+      raw_json TEXT NOT NULL DEFAULT '{}',
+      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_cards_proj_state ON memory_cards(project_id, state);
+    CREATE INDEX IF NOT EXISTS idx_memory_cards_proj_branch ON memory_cards(project_id, branch_id);
+    CREATE INDEX IF NOT EXISTS idx_memory_cards_proj_tier ON memory_cards(project_id, trust_tier);
+    CREATE TABLE IF NOT EXISTS handoff_runs(
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      agent_name TEXT NOT NULL DEFAULT '',
+      task_name TEXT NOT NULL DEFAULT '主任务',
+      branch_id TEXT NOT NULL DEFAULT 'main',
+      stage TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      workspace_path TEXT NOT NULL DEFAULT '',
+      current_task TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS memory_anchors(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      git_commit TEXT NOT NULL DEFAULT '',
+      anchored_at TEXT NOT NULL,
+      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY(card_id) REFERENCES memory_cards(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_anchors_proj_file ON memory_anchors(project_id, file_path);
+    CREATE INDEX IF NOT EXISTS idx_memory_anchors_card ON memory_anchors(card_id);
+    CREATE TABLE IF NOT EXISTS evidence_links(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      line_index INTEGER NOT NULL DEFAULT 0,
+      quote_excerpt TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY(card_id) REFERENCES memory_cards(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS recall_traces(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      query_text TEXT NOT NULL DEFAULT '',
+      branch_id TEXT NOT NULL DEFAULT 'main',
+      injected_tokens INTEGER NOT NULL DEFAULT 0,
+      filtered_count INTEGER NOT NULL DEFAULT 0,
+      saved_tokens INTEGER NOT NULL DEFAULT 0,
+      card_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+  `)
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS memory_cards_fts USING fts5(card_id UNINDEXED, project_id UNINDEXED, title, summary, type, tokenize='unicode61');
+      CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(source_id UNINDEXED, project_id UNINDEXED, line_index UNINDEXED, content, tokenize='unicode61');
+    `)
+  } catch {}
+}
+
+function upsertProjectRow(db, p, now = new Date().toISOString()) {
+  const pid = String(p?.id || p?.name || '').trim()
+  if (!pid) return ''
+  db.prepare(`INSERT INTO projects(id,name,workspaces_json,meta_json,updated_at)
+    VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, workspaces_json=excluded.workspaces_json, meta_json=excluded.meta_json, updated_at=excluded.updated_at`)
+    .run(pid, String(p.name || pid), JSON.stringify(projectWorkspacePaths(p)), JSON.stringify({ topics: p.topics || [], limits: p.limits || [] }), now)
+  return pid
+}
+
+function upsertCardRow(db, pid, cid, c) {
+  if (!pid || !cid || !c || typeof c !== 'object') return
+  const title = String(c.title || '')
+  const summary = String(c.summary || '')
+  const type = String(c.type || '想法')
+  const stateStr = String(c.state || '')
+  const tier = c.trust_tier || (c.locked ? 'user_explicit' : (stateStr === '已确认' || stateStr === '执行中' || stateStr === '已完成' ? 'verified' : 'agent_inferred'))
+  db.prepare(`INSERT INTO memory_cards(
+    id,project_id,type,title,summary,topic_idx,origin,state,locked,checkpoint_id,
+    trust_tier,branch_id,valid_from,valid_to,superseded_by,hit_count,last_used_at,
+    confirmed_at,token_count,stale,conflict_with,archived_at,raw_json
+  ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  ON CONFLICT(id) DO UPDATE SET
+    project_id=excluded.project_id,type=excluded.type,title=excluded.title,summary=excluded.summary,
+    topic_idx=excluded.topic_idx,origin=excluded.origin,state=excluded.state,locked=excluded.locked,
+    checkpoint_id=excluded.checkpoint_id,trust_tier=excluded.trust_tier,branch_id=excluded.branch_id,
+    valid_from=excluded.valid_from,valid_to=excluded.valid_to,superseded_by=excluded.superseded_by,
+    hit_count=excluded.hit_count,last_used_at=excluded.last_used_at,confirmed_at=excluded.confirmed_at,
+    token_count=excluded.token_count,stale=excluded.stale,conflict_with=excluded.conflict_with,
+    archived_at=excluded.archived_at,raw_json=excluded.raw_json`).run(
+    cid, pid, type, title, summary,
+    Number.isInteger(c.c) ? c.c : 0,
+    String(c.origin || ''),
+    stateStr || '待确认',
+    c.locked ? 1 : 0,
+    String(c.checkpoint || ''),
+    String(tier),
+    String(c.branch_id || c.branch || 'main'),
+    String(c.valid_from || c.createdAt || ''),
+    c.valid_to || null,
+    c.superseded_by || null,
+    Number.isInteger(c.hit_count) ? c.hit_count : 0,
+    c.last_used_at || null,
+    c.confirmed_at || null,
+    Number.isInteger(c.token_count) ? c.token_count : estimateTokens(title + ' ' + summary),
+    c.stale ? 1 : 0,
+    c.conflict_with || null,
+    c.archived_at || null,
+    JSON.stringify(c)
+  )
+  try {
+    db.prepare('DELETE FROM memory_cards_fts WHERE card_id=?').run(cid)
+    db.prepare('INSERT INTO memory_cards_fts(card_id,project_id,title,summary,type) VALUES(?,?,?,?,?)').run(cid, pid, title, summary, type)
+  } catch {}
+}
+
+function insertHandoffRow(db, pid, h, now = new Date().toISOString()) {
+  if (!pid || !h || !h.id) return
+  db.prepare(`INSERT OR REPLACE INTO handoff_runs(
+    id,project_id,agent,agent_name,task_name,branch_id,stage,status,workspace_path,current_task,payload_json,created_at
+  ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    String(h.id), pid, String(h.agent || ''), String(h.agentName || h.agent || ''),
+    String(h.taskName || '主任务'), String(h.branchId || h.branch_id || 'main'),
+    String(h.stage || ''), String(h.status || 'active'),
+    String(h.workspacePath || ''), String(h.currentTask || ''),
+    JSON.stringify(h), String(h.at || now)
+  )
+}
+
+function syncEvidenceLinks(db, pid, cid, card, project, newSourcesMap) {
+  if (!pid || !cid || !Array.isArray(card?.refs) || !card.refs.length) return
+  db.prepare('DELETE FROM evidence_links WHERE card_id=?').run(cid)
+  const ins = db.prepare('INSERT INTO evidence_links(project_id,card_id,source_id,line_index,quote_excerpt) VALUES(?,?,?,?,?)')
+  const findSrc = db.prepare('SELECT body FROM sources WHERE id=?')
+  for (const ref of card.refs) {
+    if (!Array.isArray(ref)) continue
+    const [k, i] = ref
+    if (!Number.isInteger(k) || !Number.isInteger(i)) continue
+    const sid = project.chats?.[k]
+    if (typeof sid !== 'string') continue
+    let lines = newSourcesMap?.get(sid)
+    if (!lines) {
+      const row = findSrc.get(sid)
+      if (row) try { lines = JSON.parse(row.body) } catch {}
+    }
+    const excerpt = Array.isArray(lines) && typeof lines[i + 1] === 'string' ? lines[i + 1].slice(0, 300) : ''
+    ins.run(pid, cid, sid, i, excerpt)
+  }
+}
+
+function syncRelationalState(db, state) {
+  const projects = Array.isArray(state?.data?.projects) ? state.data.projects : []
+  const now = new Date().toISOString()
+  for (const p of projects) {
+    const pid = upsertProjectRow(db, p, now)
+    if (!pid) continue
+    for (const [cid, c] of Object.entries(p.cards || {})) {
+      upsertCardRow(db, pid, cid, c)
+    }
+    for (const h of Array.isArray(p.handoffs) ? p.handoffs : []) {
+      insertHandoffRow(db, pid, h, now)
+    }
+  }
+}
+
+function migrateV11IfNeeded(db, dbPath) {
+  const row = db.prepare('PRAGMA user_version').get()
+  const ver = row ? Number(row.user_version || 0) : 0
+  if (ver >= 1) return
+  const ws = db.prepare('SELECT body FROM workspace WHERE id=1').get()
+  if (ws && dbPath && dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+    const bak = dbPath + '.pre-v1.1.bak'
+    if (!fs.existsSync(bak)) {
+      try { fs.copyFileSync(dbPath, bak) } catch {}
+    }
+  }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    initV11Schema(db)
+    if (ws?.body) {
+      const state = JSON.parse(ws.body)
+      syncRelationalState(db, state)
+    }
+    db.exec('PRAGMA user_version = 1')
+    db.exec('COMMIT')
+  } catch (err) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw err
+  }
+}
+
 export function openWarehouse(dbPath = defaultDbPath()) {
   const dir = path.dirname(dbPath)
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   const db = new DatabaseSync(dbPath)
   db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
   `)
+  initV11Schema(db)
+  migrateV11IfNeeded(db, dbPath)
   return db
 }
 
@@ -41,7 +279,7 @@ function writeWorkspace(db, state, newSources = []) {
 
 // Canonical classification rules (mirrored in src/canvas/memory.js; kept inline so
 // standalone %APPDATA%/ThreadMind/mcp-server.mjs has zero relative imports).
-export const VALID_STATES = ['待确认', '探索中', '已确认', '执行中', '已完成', '暂缓', '已否决', '已替代']
+export const VALID_STATES = ['待确认', '探索中', '试用中', '待复核', '已确认', '执行中', '已完成', '暂缓', '已否决', '已替代', '已归档']
 
 export function normalizeCardState(state) {
   const s = typeof state === 'string' ? state.trim() : ''
@@ -72,8 +310,8 @@ export function isSourceOnlyCard(card) {
 export function classifyCard(card) {
   if (isSourceOnlyCard(card)) return 'source'
   const norm = normalizeCardState(card?.state)
-  if (norm === '已否决' || norm === '暂缓' || norm === '已替代') return 'history'
-  if (norm === '待确认' || norm === '探索中') return 'pending'
+  if (norm === '已否决' || norm === '暂缓' || norm === '已替代' || norm === '已归档') return 'history'
+  if (norm === '待确认' || norm === '探索中' || norm === '试用中' || norm === '待复核') return 'pending'
   if (norm === '已确认' || norm === '执行中' || norm === '已完成') {
     return card?.locked === true ? 'redline' : 'consensus'
   }
@@ -580,7 +818,8 @@ function rankTask(p,byId,fixed,task,fixedHits){
       m.points=m.weight*[1,.68,.32][m.pos]*rarity*(identifier ? 1.8 : 1)
     }
     matches.sort((a,b)=>b.points-a.points)
-    const importance=bucket==='consensus'?1.55:bucket==='history'?1.25:
+    const isTrial = normalizeCardState(card?.state) === '试用中'
+    const importance=bucket==='consensus'?1.55:isTrial?0.82:bucket==='history'?1.25:
       /决策|约束|决定|经验|要求|偏好/.test(card.type)?1.28:1
     const bonus=caution.test(card.title+' '+card.summary)?1.12:1
     // Reward a named tool next to the requested action, even in reverse order.
@@ -1029,6 +1268,8 @@ function recall(db,p,name,args,semantic){
   for(const [id,card] of Object.entries(p.cards||{})){
     const bucket=classifyCard(card)
     if(bucket==='source')continue
+    const normState=normalizeCardState(card?.state)
+    if(args.full!==true && normState==='已归档')continue
     byId.set(id,{id,card,bucket,topic:p.topics?.[card.c]||''})
   }
   const sources=new Map()
@@ -1126,18 +1367,130 @@ function recall(db,p,name,args,semantic){
 }
 
 const memoryTypes=['目标','想法','决策','约束','问题','经验','进展','待办']
+const TRUST_TIERS=['user_explicit','verified','agent_inferred']
+const normGov=s=>String(s||'').normalize('NFKC').replace(/[\r\n\s]+/g,' ').replace(/[。.!！?？；;，,、：:\s]+$/g,'').trim().toLowerCase()
+function bigramSim(a,b){
+  const sa=normGov(a).replace(/\s/g,''), sb=normGov(b).replace(/\s/g,'')
+  if(sa.length<2||sb.length<2)return sa===sb&&sa.length>0?1:0
+  const ga=new Set(), gb=new Set()
+  for(let i=0;i<sa.length-1;i++)ga.add(sa.slice(i,i+2))
+  for(let i=0;i<sb.length-1;i++)gb.add(sb.slice(i,i+2))
+  let n=0
+  for(const g of ga)if(gb.has(g))n++
+  return n<2?0:(2*n)/(ga.size+gb.size)
+}
+
+function detectGovernanceConflict(p, item) {
+  const nt = normGov(item.title), ns = normGov(item.summary)
+  const hasOverrideVerb = /改为|弃用|替换|不再|取消|禁止|推翻|改用/.test(item.summary)
+  for (const [id, c] of Object.entries(p.cards || {})) {
+    if (!c || typeof c !== 'object') continue
+    const bucket = classifyCard(c)
+    if (bucket === 'source' || bucket === 'history') continue
+    const ct = normGov(c.title), cs = normGov(c.summary)
+    if (ct === nt && cs === ns) continue
+    const sameTitle = nt && ct === nt
+    if (bucket === 'redline' || c.locked === true) {
+      if ((sameTitle && cs !== ns) || (bigramSim(nt + ' ' + ns, ct + ' ' + cs) >= 0.55 && cs !== ns)) {
+        return { kind: 'redline', targetId: id, targetTitle: c.title }
+      }
+    }
+    if (bucket === 'consensus') {
+      if ((sameTitle && cs !== ns) || (hasOverrideVerb && ct.length >= 3 && (ns.includes(ct) || nt.includes(ct)) && cs !== ns)) {
+        return { kind: 'confirmed', targetId: id, targetTitle: c.title }
+      }
+    }
+  }
+  return null
+}
+
+export function runMemoryGC(p, nowMs = Date.now()) {
+  const archivedIds = []
+  const nowIso = new Date(nowMs).toISOString()
+  const dayMs = 86400 * 1000
+  for (const [id, c] of Object.entries(p?.cards || {})) {
+    if (!c || typeof c !== 'object' || c.locked === true) continue
+    const st = normalizeCardState(c.state)
+    if (st === '已归档' || st === '已否决' || st === '已替代') continue
+    const hits = Number(c.hit_count || 0)
+    if (hits > 0) continue
+    const ts = Date.parse(c.valid_from || c.createdAt || '')
+    if (!Number.isFinite(ts)) continue
+    const ageMs = nowMs - ts
+    if (st === '试用中' && ageMs > 7 * dayMs) {
+      c.state = '已归档'
+      c.archived_at = nowIso
+      c.valid_to = nowIso
+      archivedIds.push(id)
+    } else if ((st === '待确认' || st === '探索中') && c.trust_tier !== 'user_explicit' && ageMs > 30 * dayMs) {
+      c.state = '已归档'
+      c.archived_at = nowIso
+      c.valid_to = nowIso
+      archivedIds.push(id)
+    }
+  }
+  return archivedIds
+}
+
 function checkpointMemories(p,entry,items) {
   if(!Array.isArray(items)||items.length>8)throw Error('每次交接最多提交 8 条候选记忆')
   const sources=[]
+  const touchedCardIds=[]
   entry.memoryIds=[]
+  entry.confirmedIds=[]
+  entry.trialIds=[]
+  entry.promotedIds=[]
+  entry.conflictIds=[]
   p.cards??={}
+  p.edges??=[]
+  const branchId=entry.branchId||entry.branch_id||'main'
   for(const item of items){
-    const {title,summary,type,topic='',quote=''}=item||{}
+    const {title,summary,type,topic='',quote='',trustTier='',evidenceVerified=false,locked=false}=item||{}
     if(!memoryTypes.includes(type)||[title,summary].some(s=>typeof s!=='string'||!s.trim()||isEnvInjectionText(s))||
       title.length>80||summary.length>500||typeof topic!=='string'||topic.length>60||
       typeof quote!=='string'||quote.length>800||isEnvInjectionText(quote))throw Error('候选记忆的类型、标题、摘要或摘录无效，未保存本次交接')
-    const existing=Object.entries(p.cards).find(([,c])=>c.type===type&&c.title===title.trim()&&c.summary===summary.trim())
-    if(existing)continue
+    if(trustTier && !TRUST_TIERS.includes(trustTier))throw Error('候选记忆的 trustTier 无效')
+    const tTrim=title.trim(), sTrim=summary.trim()
+    const nt=normGov(tTrim), ns=normGov(sTrim)
+    const exact=Object.entries(p.cards).find(([,c])=>c.type===type&&normGov(c.title)===nt&&normGov(c.summary)===ns)
+    if(exact){
+      const [eid, ec]=exact
+      if(normalizeCardState(ec.state)==='试用中' && (ec.checkpoint!==entry.id || ec.origin!==entry.agent)){
+        ec.state='已确认'
+        ec.trust_tier='verified'
+        ec.confirmed_at=entry.at
+        ec.hit_count=(Number(ec.hit_count)||0)+1
+        ec.corroborations=(Number(ec.corroborations)||1)+1
+        entry.promotedIds.push(eid)
+        touchedCardIds.push(eid)
+      }
+      continue
+    }
+    const trialMatch=Object.entries(p.cards).find(([,c])=>{
+      if(normalizeCardState(c.state)!=='试用中')return false
+      if(c.checkpoint===entry.id && c.origin===entry.agent)return false
+      return (c.type===type && normGov(c.title)===nt) || (normGov(c.summary)===ns && ns.length>=8)
+    })
+    if(trialMatch){
+      const [tid, tc]=trialMatch
+      tc.state='已确认'
+      tc.trust_tier='verified'
+      tc.confirmed_at=entry.at
+      tc.hit_count=(Number(tc.hit_count)||0)+1
+      tc.corroborations=(Number(tc.corroborations)||1)+1
+      if(quote.trim()){
+        const source=crypto.randomUUID()
+        p.chats??=[]
+        tc.refs??=[]
+        tc.refs.push([p.chats.length,0])
+        p.chats.push(source)
+        sources.push([source,[entry.agentName+' · 印证摘录 · '+entry.at,quote.trim()]])
+      }
+      entry.promotedIds.push(tid)
+      touchedCardIds.push(tid)
+      continue
+    }
+    const conflict=detectGovernanceConflict(p,{title:tTrim,summary:sTrim,type})
     const id='mcp_'+crypto.randomUUID()
     const refs=[]
     if(quote.trim()){
@@ -1147,11 +1500,37 @@ function checkpointMemories(p,entry,items) {
       p.chats.push(source)
       sources.push([source,[entry.agentName+' · 交接摘录 · '+entry.at,quote.trim()]])
     }
-    p.cards[id]={title:title.trim(),summary:summary.trim(),type,c:Math.max(0,(p.topics||[]).indexOf(topic)),
-      origin:entry.agent,state:'待确认',locked:false,checkpoint:entry.id,refs}
+    if(conflict){
+      p.cards[id]={
+        title:tTrim,summary:sTrim,type,c:Math.max(0,(p.topics||[]).indexOf(topic)),
+        origin:entry.agent,state:'待确认',locked:false,checkpoint:entry.id,refs,
+        trust_tier:'agent_inferred',branch_id:branchId,valid_from:entry.at,valid_to:null,
+        superseded_by:null,hit_count:0,last_used_at:null,confirmed_at:null,
+        token_count:estimateTokens(tTrim+' '+sTrim),needsReview:true,
+        conflict_with:conflict.targetId,conflict_kind:conflict.kind
+      }
+      p.edges.push([id,conflict.targetId,'冲突'])
+      entry.conflictIds.push(id)
+    } else {
+      const hasObjEvidence=evidenceVerified===true||(Array.isArray(entry.verified)&&entry.verified.length>0&&Array.isArray(entry.changedFiles)&&entry.changedFiles.length>0)
+      const tier=trustTier==='user_explicit'?'user_explicit':(trustTier==='verified'||hasObjEvidence)?'verified':'agent_inferred'
+      const autoConfirm=tier==='user_explicit'||tier==='verified'
+      p.cards[id]={
+        title:tTrim,summary:sTrim,type,c:Math.max(0,(p.topics||[]).indexOf(topic)),
+        origin:entry.agent,state:autoConfirm?'已确认':'试用中',
+        locked:tier==='user_explicit'&&locked===true,
+        checkpoint:entry.id,refs,trust_tier:tier,branch_id:branchId,
+        valid_from:entry.at,valid_to:null,superseded_by:null,
+        hit_count:0,last_used_at:null,confirmed_at:autoConfirm?entry.at:null,
+        token_count:estimateTokens(tTrim+' '+sTrim)
+      }
+      if(autoConfirm)entry.confirmedIds.push(id)
+      else entry.trialIds.push(id)
+    }
     entry.memoryIds.push(id)
+    touchedCardIds.push(id)
   }
-  return sources
+  return {sources,touchedCardIds}
 }
 
 const TOOLS = [
@@ -1205,10 +1584,11 @@ const TOOLS = [
         changedFiles: { type: 'array', items: { type: 'string' }, description: '可选：本棒改了哪些文件及说明' },
         pitfalls: { type: 'array', items: { type: 'string' }, description: '可选：本棒踩过的坑与解决方法' },
         verified: { type: 'array', items: { type: 'string' }, description: '可选：已通过的测试/验证' },
-        memories:{type:'array',maxItems:8,description:'可选。直接复用本阶段理解，提炼新增且有长期价值的决定、要求、经验或待办。仅建待确认卡，quote 只填可核实的短原话。',items:{
+        memories:{type:'array',maxItems:8,description:'可选。直接复用本阶段理解，提炼新增且有长期价值的决定、要求、经验或待办。分级自动入库：用户显式/有客观证据自动确认，纯推理标为试用中，仅冲突时拦截待人工拍板。',items:{
           type:'object',required:['type','title','summary'],additionalProperties:false,properties:{
             type:{type:'string',enum:memoryTypes},title:{type:'string',maxLength:80},summary:{type:'string',maxLength:500},
-            topic:{type:'string',maxLength:60},quote:{type:'string',maxLength:800}
+            topic:{type:'string',maxLength:60},quote:{type:'string',maxLength:800},
+            trustTier:{type:'string',enum:TRUST_TIERS},evidenceVerified:{type:'boolean'},locked:{type:'boolean'}
           }}},
         nextSteps: { type: 'array', items: { type: 'string' }, description: '下一步待办' },
       },
@@ -1505,13 +1885,28 @@ function runTool(db, name, args, semantic, isWriteTool) {
       verified: Array.isArray(args.verified) ? args.verified : [],
       nextSteps: Array.isArray(args.nextSteps) ? args.nextSteps : [],
     }
-    let sources
-    try{ sources=checkpointMemories(p,handoffEntry,args.memories??[]) }
+    let memResult
+    try{ memResult=checkpointMemories(p,handoffEntry,args.memories??[]) }
     catch(error){return {isError:true,content:[{type:'text',text:error.message}]}}
+    const archivedIds=runMemoryGC(p,Date.parse(now)||Date.now())
     p.handoffs = [...(Array.isArray(p.handoffs) ? p.handoffs : []), handoffEntry].slice(-30)
-    writeWorkspace(db, state, sources)
+    const newSourcesMap=new Map(memResult.sources)
+    writeWorkspace(db, state, memResult.sources)
+    const pid=upsertProjectRow(db,p,now)
+    insertHandoffRow(db,pid,handoffEntry,now)
+    for(const cid of new Set([...memResult.touchedCardIds,...archivedIds])){
+      upsertCardRow(db,pid,cid,p.cards[cid])
+      syncEvidenceLinks(db,pid,cid,p.cards[cid],p,newSourcesMap)
+    }
+    const parts=[]
+    if(handoffEntry.confirmedIds.length)parts.push(`自动确认 ${handoffEntry.confirmedIds.length} 条`)
+    if(handoffEntry.trialIds.length)parts.push(`试用中 ${handoffEntry.trialIds.length} 条`)
+    if(handoffEntry.promotedIds.length)parts.push(`跨棒印证转正 ${handoffEntry.promotedIds.length} 条`)
+    if(handoffEntry.conflictIds.length)parts.push(`⚠ 冲突待人工拍板 ${handoffEntry.conflictIds.length} 条`)
+    if(archivedIds.length)parts.push(`自动冷归档 ${archivedIds.length} 条`)
+    const memMsg=parts.length?parts.join('，'):`新增 ${handoffEntry.memoryIds.length} 条记忆`
     return {
-      content: [{ type: 'text', text: `已保存 ${nextAgent.name}「${taskName}」在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，累计 ${p.handoffs.length} 棒）。新增 ${handoffEntry.memoryIds.length} 条待确认记忆。` }],
+      content: [{ type: 'text', text: `已保存 ${nextAgent.name}「${taskName}」在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，累计 ${p.handoffs.length} 棒）。${memMsg}。` }],
     }
   }
 

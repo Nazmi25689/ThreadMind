@@ -1,4 +1,4 @@
-export const states=['待确认','探索中','已确认','执行中','已完成','暂缓','已否决','已替代']
+export const states=['待确认','探索中','试用中','待复核','已确认','执行中','已完成','暂缓','已否决','已替代','已归档']
 
 export function normalizeCardState(state) {
   const s = typeof state === 'string' ? state.trim() : ''
@@ -29,8 +29,8 @@ export function isSourceOnlyCard(card) {
 export function classifyCard(card) {
   if (isSourceOnlyCard(card)) return 'source'
   const norm = normalizeCardState(card?.state)
-  if (norm === '已否决' || norm === '暂缓' || norm === '已替代') return 'history'
-  if (norm === '待确认' || norm === '探索中') return 'pending'
+  if (norm === '已否决' || norm === '暂缓' || norm === '已替代' || norm === '已归档') return 'history'
+  if (norm === '待确认' || norm === '探索中' || norm === '试用中' || norm === '待复核') return 'pending'
   if (norm === '已确认' || norm === '执行中' || norm === '已完成') {
     return card?.locked === true ? 'redline' : 'consensus'
   }

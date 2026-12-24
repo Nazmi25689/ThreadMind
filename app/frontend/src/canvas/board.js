@@ -484,7 +484,7 @@ function openCardDetailModal(id, idx = 0) {
   const relEdges = (project().edges || []).filter(([a, b]) => a === id || b === id)
   const tName = topics[card.c] || '未分组'
   const stateLabel = card.locked ? '已锁定' : (normalizeCardState(card.state) || '待确认')
-  const badgeTone = card.locked ? 'amber' : stateLabel === '已确认' || stateLabel === '已完成' ? 'green' : 'blue'
+  const badgeTone = card.locked ? 'amber' : (stateLabel === '已确认' || stateLabel === '已完成') ? 'green' : (stateLabel === '已否决' || stateLabel === '已归档') ? 'amber' : 'blue'
   const metaParts = [tName, card.type || '想法', card.branch || ''].filter(Boolean).map(esc).join(' · ')
   const refsHtml = refList.length
     ? refList.slice(0, 6).map(([name, text, k], j) =>
@@ -511,6 +511,7 @@ function openCardDetailModal(id, idx = 0) {
     refsHtml +
     (relHtml ? `<h4>直接关联</h4>${relHtml}` : '') +
     `<div class="row end" style="margin-top:14px">` +
+      btn('revokeCard:' + esc(id), '撤销/拉黑', 'outline') +
       btn('decision', '核对与锁定', 'outline') +
       (card.locked ? '' : btn('edit', '编辑卡片', 'outline')) +
       btn('dismiss', '关闭', 'solid') +
@@ -881,9 +882,9 @@ const branchColors=['#0284c7','#059669','#d97706','#6366f1','#e11d48','#0891b2']
 const branchColor=i=>branchColors[i%branchColors.length]
 const stateColorGroup=state=>{
   if(state==='已确认'||state==='执行中'||state==='已完成')return 'done'
-  if(state==='待确认'||state==='探索中')return 'pending'
+  if(state==='待确认'||state==='探索中'||state==='试用中'||state==='待复核')return 'pending'
   if(state==='已锁定')return 'locked'
-  if(state==='已否决')return 'rejected'
+  if(state==='已否决'||state==='已归档')return 'rejected'
   return 'neutral'
 }
 const keyGroups=[
@@ -1914,7 +1915,7 @@ function reviewInbox(group,page=0){
     const lockTag=reason?' · '+reason:needsReview?' · 与锁定卡同名':''
     const counterpart=other?btn('hit:'+esc(other.id)+':0','对照 · '+esc(other.card.title)+' · '+esc((other.card.summary||'').slice(0,150)),'entry'):''
     const quick=group===2||other||c.type==='问题'||bucket==='review'||state==='探索中'?'':(!c.locked)
-      ? `<div class="inbox-row-actions">${needsReview?btn('hit:'+esc(id)+':0','查看','outline'):btn('quickState:'+esc(id)+':已确认','确认','green')}${btn('quickState:'+esc(id)+':已否决','驳回','outline')}</div>`
+      ? `<div class="inbox-row-actions">${needsReview?btn('hit:'+esc(id)+':0','查看','outline'):btn('quickState:'+esc(id)+':已确认','确认','green')}${btn('quickState:'+esc(id)+':已否决','驳回','outline')}${btn('revokeCard:'+esc(id),'撤销/拉黑','outline')}</div>`
       : '<div class="inbox-row-actions"><span class="dim">请先解锁</span></div>'
     return `<div class="inbox-row">${btn('hit:'+esc(id)+':0',esc((topics[c.c]||'未分类')+' · '+c.title)+
       `<span class="dim"> · [${esc(tag)}${lockTag}]${originLabel} · ${refText}</span>`,'entry')}${group===0?'<p>'+esc((c.summary||'').slice(0,180))+'</p>':''}${counterpart}${group===1&&quick?'<details><summary>调整状态</summary>'+quick+'</details>':quick}</div>`
@@ -3034,6 +3035,19 @@ function act(action) {
       })
       notify(`已标记「${card.title}」为 ${nextState}（可撤销）`)
       return reviewInbox(inboxGroup,inboxPage)
+    }
+    case 'revokeCard': {
+      const targetId = b || v.id
+      const card = cards()[targetId]
+      if (!card) return
+      commit('撤销/拉黑记忆', () => {
+        card.state = '已否决'
+        card.locked = false
+        card.blacklisted = true
+        card.valid_to = new Date().toISOString()
+      })
+      notify(`已撤销并拉黑「${card.title}」（可 Ctrl+Z 撤销）`)
+      return v.modal === 'inbox' ? reviewInbox(inboxGroup, inboxPage) : openCardDetailModal(targetId, v.idx || 0)
     }
     case 'decision': {
       const card=cards()[v.id]
