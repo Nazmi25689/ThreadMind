@@ -2275,7 +2275,24 @@ function renderHub() {
       desktop,
       projectRuleStatus: projectRuleFor === v.agentId ? projectRuleStatus : null,
       customAgents: cachedCustomAgents,
+      agentMemFilter,
+      agentMemQuery,
+      agentMemPage,
     })
+    const memSearch = $('#agent-mem-search')
+    if (memSearch) {
+      memSearch.oninput = () => {
+        agentMemQuery = memSearch.value
+        agentMemPage = 0
+        const pos = memSearch.selectionStart
+        renderHub()
+        const nextEl = $('#agent-mem-search')
+        if (nextEl) {
+          nextEl.focus({ preventScroll: true })
+          try { nextEl.setSelectionRange(pos, pos) } catch {}
+        }
+      }
+    }
   } else if (v.screen === 'mcp') {
     hub.innerHTML = renderMcpScreen({
       project: project(),
@@ -2297,6 +2314,9 @@ function renderHub() {
   }
 }
 
+let agentMemFilter = 'auto'
+let agentMemQuery = ''
+let agentMemPage = 0
 let govStatsCache = new Map()
 let govStatsPending = new Set()
 function fetchGovernanceStats(pid) {
@@ -3065,7 +3085,9 @@ function act(action) {
         card.valid_to = new Date().toISOString()
       })
       notify(`已撤销并拉黑「${card.title}」（可 Ctrl+Z 撤销）`)
-      return v.modal === 'inbox' ? reviewInbox(inboxGroup, inboxPage) : openCardDetailModal(targetId, v.idx || 0)
+      if (v.modal === 'inbox') return reviewInbox(inboxGroup, inboxPage)
+      if (v.screen === 'agent' && v.agentTab === 'memory' && !v.modal) return renderHub()
+      return openCardDetailModal(targetId, v.idx || 0)
     }
     case 'decision': {
       const card=cards()[v.id]
@@ -3190,12 +3212,46 @@ function act(action) {
     case 'pickAgent':
       projectRuleStatus = null
       projectRuleFor = b
+      agentMemFilter = 'auto'
+      agentMemQuery = ''
+      agentMemPage = 0
       go({ screen: 'agent', agentId: b, agentTab: 'overview' }, false)
       return refreshProjectRule(b)
     case 'agentTab':
       go({ screen: 'agent', agentTab: b }, false)
       if (b === 'overview' && v.agentId) refreshProjectRule(v.agentId)
       return
+    case 'agentMemFilter':
+      agentMemFilter = b || 'auto'
+      agentMemPage = 0
+      return renderHub()
+    case 'agentMemPage':
+      agentMemPage = Math.max(0, Number(b) || 0)
+      return renderHub()
+    case 'archiveAgentPending': {
+      const targetAgent = b
+      const nowIso = new Date().toISOString()
+      let count = 0
+      commit('归档旧待确认记忆', () => {
+        const p = project()
+        const aObj = ensureProjectAgents(p)[targetAgent]
+        const plat = aObj?.platform || targetAgent
+        for (const c of Object.values(p.cards || {})) {
+          if (!c || c.locked) continue
+          if (c.origin !== targetAgent && c.origin !== plat) continue
+          const bucket = classifyCard(c)
+          const st = normalizeCardState(c.state)
+          if ((bucket === 'pending' || bucket === 'review') && st !== '试用中' && st !== '待复核') {
+            c.state = '已归档'
+            c.archived_at = nowIso
+            c.valid_to = nowIso
+            count++
+          }
+        }
+      })
+      notify(count ? `已归档 ${count} 条旧待确认记忆（可 Ctrl+Z 撤销）` : '没有可归档的旧待确认记忆')
+      return renderHub()
+    }
     case 'jumpCard':
       return openCardDetailModal(b)
     case 'setAgentStatus':
@@ -3219,31 +3275,17 @@ function act(action) {
     }
     case 'saveAgentDetail': {
       const nextPath = $('#agent-path-input')?.value.trim() || ''
-      const nextTask = $('#agent-task-input')?.value.trim() || ''
       const pRef = project()
-      const owner=ensureProjectAgents(pRef)[b]
-      const now=new Date().toISOString()
-      const tasks=(owner.tasks||[]).map((t,i)=>{
-        const currentTask=$('[data-task-index="'+i+'"]')?.value.trim()??t.currentTask
-        return currentTask===t.currentTask?t:{...t,currentTask,updatedAt:now}
-      })
-      const name=$('#branch-name').value.trim(),progress=$('#branch-progress').value.trim()
-      if(name||progress){
-        const taskName=[$('#branch-parent').value,name].filter(Boolean).join('/')
-        if(!name||name.includes('/')||taskName.length>64)return notify('请填写分支名，不含 /，完整路径最多 64 字')
-        if(taskName===(owner.primaryTask||'主任务')||tasks.some(t=>t.taskName===taskName))return notify('该位置已有同名分支')
-        tasks.push({taskName,currentTask:progress||'待开始',updatedAt:now,status:'standby'})
-      }
+      const owner = ensureProjectAgents(pRef)[b]
       const shouldAutoRule = pRef.agents?.[b]?.autoRule !== false
-      commit('更新 Agent 状态与位置', () => {
+      commit('更新 Agent 位置', () => {
         const p = project()
         p.agents = { ...ensureProjectAgents(p) }
         if (p.agents[b]) {
           p.agents[b] = {
             ...p.agents[b],
             workspacePath: nextPath,
-            currentTask: nextTask,tasks,
-            updatedAt: owner.currentTask===nextTask?owner.updatedAt:now,
+            updatedAt: owner?.workspacePath === nextPath ? owner?.updatedAt : new Date().toISOString(),
           }
         }
       })

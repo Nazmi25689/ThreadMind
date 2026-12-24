@@ -1,9 +1,8 @@
 import {sessionPages} from './project-sync.js'
 import {syncDays, syncSummary} from './sync-health.js'
 import {stages,decisionSections,decisionTimeline} from './project-overview.js'
-import {taskTree} from './task-tree.js'
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
-import { classifyCards, normalizeCardState } from './memory.js'
+import { classifyCard, classifyCards, normalizeCardState } from './memory.js'
 import { defaultSyncConfig, getBoundWorkspaces } from './incremental-sync.js'
 
 const esc = (s) =>
@@ -12,26 +11,6 @@ const esc = (s) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
-
-function taskBranches(agent,edit=false){
-  const {root,paths}=taskTree(agent)
-  function render(node){
-    return [...node.children.values()].map(n=>{
-      const t=n.task, text=esc(t?.currentTask||'')
-      const title='<strong>'+esc(n.name)+'</strong>'
-      if(!edit)return '<div class="task-branch">'+title+'<div class="agent-task">'+text+'</div>'+render(n)+'</div>'
-      const field=n.index===-1?'id="agent-task-input"':'data-task-index="'+n.index+'"'
-      const input=t?'<textarea rows="2" aria-label="'+esc(n.path)+' 的停点" '+field+'>'+text+'</textarea>':''
-      const next=t?.nextSteps?.length?'<p class="dim">下一步 · '+esc(t.nextSteps.join('；'))+'</p>':''
-      return '<details open class="task-branch"><summary>'+title+'</summary>'+input+next+render(n)+'</details>'
-    }).join('')
-  }
-  return render(root)+(edit?'<details class="task-add"><summary>＋ 添加任务分支</summary>'+
-    '<label>上级任务<select id="branch-parent"><option value="">顶层分支</option>'+
-    paths.map(path=>'<option value="'+esc(path)+'">'+esc(path)+'</option>').join('')+'</select></label>'+
-    '<input id="branch-name" maxlength="64" aria-label="分支名称" placeholder="分支名称">'+
-    '<textarea rows="2" id="branch-progress" aria-label="新分支进度" placeholder="当前进度和下一步"></textarea></details>':'')
-}
 
 const dotOf = (status) => AGENT_STATUSES[status]?.dot || 'gray'
 const labelOf = (status) => AGENT_STATUSES[status]?.label || '较少使用 / 待命'
@@ -185,7 +164,6 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
             <div class="agent-task-box">
               <div class="agent-task-head">
                 <span class="agent-task-label">当前任务</span>
-                ${branchCount ? `<span class="agent-branch-chip">共 ${branchCount} 个分支</span>` : ''}
               </div>
               <div class="agent-task-clamp">${esc(summary)}</div>
             </div>
@@ -278,7 +256,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
   `
 }
 
-export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop, projectRuleStatus, customAgents = [] }) {
+export function renderAgentScreen({ project, agentId, agentTab = 'overview', desktop, projectRuleStatus, customAgents = [], agentMemFilter = 'auto', agentMemQuery = '', agentMemPage = 0 }) {
   const agents = ensureProjectAgents(project)
   const a = agents[agentId]
   if (!a) {
@@ -297,72 +275,64 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
         (customAgents || []).some((ca) => ca.id === plat && ca.sessionsDir))
   )
   const relCards = Object.entries(project.cards || {}).filter(
-    ([, c]) => c.origin === agentId || c.origin === a.platform
+    ([, c]) => c && (c.origin === agentId || c.origin === a.platform) && classifyCard(c) !== 'source'
   )
 
   let tabBody = ''
   if (agentTab === 'overview') {
     const hasDelta =
+      Boolean(a.currentTask) ||
       (Array.isArray(a.completed) && a.completed.length) ||
       (Array.isArray(a.changedFiles) && a.changedFiles.length) ||
       (Array.isArray(a.pitfalls) && a.pitfalls.length) ||
       (Array.isArray(a.nextSteps) && a.nextSteps.length)
     const renderList = (label, arr) =>
       Array.isArray(arr) && arr.length
-        ? `<div><div class="delta-label">${label}</div><ul class="delta-list">${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`
+        ? `<div><div class="delta-label">${label}</div><ul class="delta-list">${arr.slice(0, 5).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`
         : ''
     tabBody = `
-      <div class="detail-grid">
-        <section class="module-card">
-          <h3>具体项目位置</h3>
-          <p class="dim">这个 Agent 当前对应的本机工作区目录：</p>
-          <input id="agent-path-input" type="text" value="${esc(a.workspacePath || '')}" placeholder="输入本地项目路径，如 D:/Projects/my-app">
-          <div class="card-actions">
-            <button type="button" class="outline" data-a="copyAgentPath:${esc(agentId)}">复制路径</button>
-            ${desktop?.openFolder ? `<button type="button" class="outline" data-a="openAgentFolder:${esc(agentId)}">打开目录</button>` : ''}
-          </div>
-          ${
-            desktop && a.workspacePath
-              ? `<div class="project-rule-strip ${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'is-ok' : projectRuleStatus?.installed ? 'is-warn' : ''}">
-                  <span class="project-rule-label">
-                    <i class="hub-dot dot-${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'green' : projectRuleStatus?.installed ? 'amber' : 'gray'}"></i>
-                    ${
-                      projectRuleStatus?.installed && projectRuleStatus?.upToDate
-                        ? '已自动配置项目级规则（AGENTS.md）· 换对话自动读思绪'
-                        : projectRuleStatus?.installed
-                          ? '项目规则待更新（AGENTS.md）'
-                          : '未写入项目级规则（AGENTS.md）'
-                    }
-                  </span>
-                  <div class="project-rule-actions">
-                    ${
-                      projectRuleStatus?.installed && projectRuleStatus?.upToDate
-                        ? `<button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
-                        : projectRuleStatus?.installed
-                          ? `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">更新规则</button><button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
-                          : `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">写入项目规则</button>`
-                    }
-                  </div>
-                </div>`
-              : ''
-          }
-        </section>
-
-        <section class="module-card">
-          <h3>任务分支</h3>
-          <p class="dim">展开分支查看或修改进度，保存后可分别接手。</p>
-          ${taskBranches(a,true)}
-          <div class="card-actions">
-            <button type="button" class="solid" data-a="saveAgentDetail:${esc(agentId)}">保存修改</button>
-            <button type="button" class="outline danger-btn" data-a="removeAgent:${esc(agentId)}">移除连接</button>
-          </div>
-        </section>
-      </div>
+      <section class="module-card">
+        <h3>具体项目位置</h3>
+        <p class="dim">这个 Agent 当前对应的本机工作区目录：</p>
+        <input id="agent-path-input" type="text" value="${esc(a.workspacePath || '')}" placeholder="输入本地项目路径，如 D:/Projects/my-app">
+        <div class="card-actions">
+          <button type="button" class="solid" data-a="saveAgentDetail:${esc(agentId)}">保存修改</button>
+          <button type="button" class="outline" data-a="copyAgentPath:${esc(agentId)}">复制路径</button>
+          ${desktop?.openFolder ? `<button type="button" class="outline" data-a="openAgentFolder:${esc(agentId)}">打开目录</button>` : ''}
+          <button type="button" class="outline danger-btn" data-a="removeAgent:${esc(agentId)}">移除连接</button>
+        </div>
+        ${
+          desktop && a.workspacePath
+            ? `<div class="project-rule-strip ${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'is-ok' : projectRuleStatus?.installed ? 'is-warn' : ''}">
+                <span class="project-rule-label">
+                  <i class="hub-dot dot-${projectRuleStatus?.installed && projectRuleStatus?.upToDate ? 'green' : projectRuleStatus?.installed ? 'amber' : 'gray'}"></i>
+                  ${
+                    projectRuleStatus?.installed && projectRuleStatus?.upToDate
+                      ? '已自动配置项目级规则（AGENTS.md）· 换对话自动读思绪'
+                      : projectRuleStatus?.installed
+                        ? '项目规则待更新（AGENTS.md）'
+                        : '未写入项目级规则（AGENTS.md）'
+                  }
+                </span>
+                <div class="project-rule-actions">
+                  ${
+                    projectRuleStatus?.installed && projectRuleStatus?.upToDate
+                      ? `<button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
+                      : projectRuleStatus?.installed
+                        ? `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">更新规则</button><button type="button" class="outline danger-btn" data-a="removeProjectRule:${esc(agentId)}">移除规则</button>`
+                        : `<button type="button" class="outline" data-a="syncProjectRule:${esc(agentId)}">写入项目规则</button>`
+                  }
+                </div>
+              </div>`
+            : ''
+        }
+      </section>
 
       ${
         hasDelta
           ? `<section class="module-card agent-delta-card">
               <h3>最近一次接力变更详情${a.stage ? `（${esc(a.stage)}）` : ''}</h3>
+              ${a.currentTask ? `<p style="margin:6px 0 10px;line-height:1.55">${esc(a.currentTask)}</p>` : ''}
               ${renderList('已完成事项', a.completed)}
               ${renderList('改动文件', a.changedFiles)}
               ${renderList('踩坑与解法', a.pitfalls)}
@@ -370,14 +340,6 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
             </section>`
           : ''
       }
-
-      <section class="agent-connect-hint">
-        <p><b>如何让这个 Agent 与思绪联动？</b>支持 MCP 可前往全局仓库配一次钥匙；网页版 AI 可直接复制接手包粘贴。</p>
-        <div class="module-actions">
-          <button type="button" class="outline" data-a="mcpGuide">前往全局 MCP 仓库</button>
-          <button type="button" class="outline" data-a="copyHandoff">复制接手包给它</button>
-        </div>
-      </section>
     `
   } else if (agentTab === 'sessions') {
     tabBody = `
@@ -407,23 +369,75 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
       </section>
     `
   } else {
+    const groups = { active: [], trial: [], pending: [], archived: [] }
+    for (const pair of relCards) {
+      const c = pair[1]
+      const bucket = classifyCard(c)
+      const st = normalizeCardState(c.state)
+      if (bucket === 'redline' || bucket === 'consensus') groups.active.push(pair)
+      else if (st === '试用中' || st === '待复核' || c.stale === true) groups.trial.push(pair)
+      else if (bucket === 'history') groups.archived.push(pair)
+      else groups.pending.push(pair)
+    }
+    const activeKey = agentMemFilter === 'auto'
+      ? (groups.active.length ? 'active' : groups.trial.length ? 'trial' : groups.pending.length ? 'pending' : 'archived')
+      : (groups[agentMemFilter] ? agentMemFilter : 'active')
+    const q = String(agentMemQuery || '').trim().toLowerCase()
+    const baseList = groups[activeKey]
+    const filtered = q
+      ? baseList.filter(([, c]) => `${c.title || ''} ${c.summary || ''} ${c.type || ''}`.toLowerCase().includes(q))
+      : baseList
+    const pageSize = 10
+    const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
+    const page = Math.min(pages - 1, Math.max(0, Number(agentMemPage) || 0))
+    const slice = filtered.slice(page * pageSize, page * pageSize + pageSize)
+    const pendingUnlockedCount = groups.pending.filter(([, c]) => !c.locked).length
+    const filterMeta = [
+      ['active', `有效 (${groups.active.length})`],
+      ['trial', `试用·待复核 (${groups.trial.length})`],
+      ['pending', `待确认 (${groups.pending.length})`],
+      ['archived', `已归档·否决 (${groups.archived.length})`],
+    ]
     tabBody = `
       <section class="module-card">
-        <h3>该 Agent 沉淀的记忆卡片（${relCards.length}）</h3>
+        <div class="module-card-head" style="flex-wrap:wrap;gap:8px">
+          <h3>沉淀记忆（共 ${relCards.length} 条）</h3>
+          ${pendingUnlockedCount > 0 ? `<button type="button" class="outline" data-a="archiveAgentPending:${esc(agentId)}">归档旧待确认 (${pendingUnlockedCount})</button>` : ''}
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          ${filterMeta.map(([k, lbl]) => `<button type="button" class="${activeKey === k ? 'solid' : 'outline'}" data-a="agentMemFilter:${k}">${lbl}</button>`).join('')}
+        </div>
+        <div class="row" style="margin-bottom:12px">
+          <input id="agent-mem-search" type="search" value="${esc(agentMemQuery)}" placeholder="搜索标题、类型或摘要…" aria-label="搜索该 Agent 记忆">
+        </div>
         ${
-          relCards.length
-            ? relCards
-                .map(
-                  ([cid, c]) => `<button type="button" class="list-row list-row-btn" data-a="jumpCard:${esc(cid)}">
-                    <div>
+          slice.length
+            ? slice
+                .map(([cid, c]) => {
+                  const st = c.locked ? '已锁定' : (normalizeCardState(c.state) || '待确认')
+                  const isDead = st === '已归档' || st === '已否决' || st === '已替代'
+                  return `<div class="list-row">
+                    <div style="min-width:0;flex:1">
                       <div class="list-title">${esc(c.title)}</div>
-                      <div class="dim">${esc(c.type)}${c.locked ? ' · 已锁定' : c.state ? ' · ' + esc(c.state) : ''}</div>
+                      <div class="dim">${esc(c.type || '想法')} · ${esc(st)}</div>
                     </div>
-                    <span class="agent-more">查看详情 →</span>
-                  </button>`
-                )
+                    <div class="row" style="gap:6px;flex-shrink:0">
+                      <button type="button" class="outline" data-a="jumpCard:${esc(cid)}">详情</button>
+                      ${isDead ? '' : `<button type="button" class="outline" data-a="revokeCard:${esc(cid)}">拉黑</button>`}
+                    </div>
+                  </div>`
+                })
                 .join('')
-            : '<p class="dim">暂无专属卡片。可在「协作总览」里查看全部项目记忆与交接停点。</p>'
+            : '<p class="dim">当前分类下暂无匹配的记忆卡片。</p>'
+        }
+        ${
+          pages > 1
+            ? `<div class="row" style="margin-top:12px;justify-content:center;gap:10px">
+                ${page > 0 ? `<button type="button" class="outline" data-a="agentMemPage:${page - 1}">上一页</button>` : ''}
+                <span class="dim">${page + 1} / ${pages}</span>
+                ${page + 1 < pages ? `<button type="button" class="outline" data-a="agentMemPage:${page + 1}">下一页</button>` : ''}
+              </div>`
+            : ''
         }
       </section>
     `

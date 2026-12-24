@@ -32,15 +32,13 @@ module.exports=async function verify(wc,reopen,file) {
     if(!$('#deep-reset'))throw Error('Review progress missing')
     click('dismiss');click('undo')
     click('pickAgent:antigravity')
-    const main=$('#agent-task-input').value
-    $('#branch-name').value='设计'
-    $('#branch-progress').value='已出初稿'
+    if($('.task-branch')||$('#agent-task-input')||$('#branch-name'))throw Error('Task branches should be removed')
+    $('#agent-path-input').value='D:/test/ag-clean'
     click('saveAgentDetail:antigravity')
-    $('#branch-parent').value='设计'
-    $('#branch-name').value='配色'
-    click('saveAgentDetail:antigravity')
-    if(!$('.task-branch .task-branch')||$('#agent-task-input').value!==main||$('[data-task-index="0"]').value!=='已出初稿')throw Error('Nested tasks overwrote parent')
-    click('undo');click('undo')
+    if($('#agent-path-input').value!=='D:/test/ag-clean')throw Error('Agent path save failed')
+    click('undo')
+    click('agentTab:memory')
+    if(!$('#agent-mem-search'))throw Error('Agent memory search missing')
     click('setAgentStatus:antigravity:active')
     click('undo')
     click('viewChat')
