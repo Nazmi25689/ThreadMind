@@ -32,8 +32,6 @@
 |---|---|---|---|
 | ![协作总览](assets/screenshots/01-collab-overview.png) | ![3D 粒子球](assets/screenshots/02-particle-orb.png) | ![核对与资料](assets/screenshots/03-review-inbox.png) | ![项目进展](assets/screenshots/04-project-progress.png) |
 
-早期历史设计截图已归档至 `assets/screenshots/legacy/`。
-
 ## 目录结构
 
 ```text
