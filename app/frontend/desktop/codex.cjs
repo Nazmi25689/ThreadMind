@@ -220,7 +220,7 @@ async function readSelected(root, location, ids) {
   return sessions
 }
 
-async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 20 } = {}) {
+async function readBound(root, { cursor, workspacePaths = [], sessionIds = [], limit = 20 } = {}) {
   let groups
   try {
     groups = catalog(root)
@@ -243,8 +243,7 @@ async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 2
       picked.push(s)
     }
   }
-  picked.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))
-  const slice = picked.slice(0, Math.max(1, Math.min(50, Number(limit) || 20)))
+  const {items:slice,next,rotating} = require('./session-page.cjs').sessionPage(picked,limit,cursor)
   const items = []
   for (const s of slice) {
     items.push(await readOne(root, s))
@@ -252,7 +251,7 @@ async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 2
   return {
     ok: true,
     items,
-    matchedCount: picked.length,
+    matchedCount: picked.length, next, rotating,
     boundWorkspaces: normList,
     matchedSessions: slice.map((s) => ({ id: s.id, title: s.title })),
   }

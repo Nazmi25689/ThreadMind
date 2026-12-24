@@ -36,7 +36,7 @@ assert.equal(offline[2].type, '问题')
 assert.equal(offline[3].type, '待办')
 assert.equal(offline[4].type, '想法')
 
-// 3. Normalized + high-similarity dedup merges refs without swallowing locked conflicts
+// 3. Normalized summary dedup merges refs without swallowing locked conflicts
 const proj = {
   id: 'q98',
   name: '质量精修测试',
@@ -84,6 +84,15 @@ const conflictSync = await runIncrementalSync(proj, {
 })
 assert.equal(conflictSync.createdCards, 1)
 assert.equal(proj.cards.lock_rule.summary, '原图不得离开门店设备。')
+
+// Preserve closely related records even when just one critical token changes.
+const variants = ['允许导出 10 份','允许导出 11 份','不允许导出 11 份','不允许导出 11 份？']
+const distinct = await runIncrementalSync(proj,{
+  codexSessions:[{id:'distinct',title:'批量导出',messages:variants.map((v,i)=>({
+    role:'用户',step:i+1,content:'门店试点阶段的每日对账报表由财务人员复核后，'+v
+  }))}]
+})
+assert.equal(distinct.createdCards,variants.length)
 
 // 4. Enhanced offline localReview detects normalized duplicates, locked conflicts and draft links
 const reviewProj = {

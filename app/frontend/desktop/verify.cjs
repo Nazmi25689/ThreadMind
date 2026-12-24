@@ -12,6 +12,8 @@ module.exports=async function verify(wc,reopen,file) {
     if(!$('#tm-area')) throw Error(document.body.innerText.slice(0,150))
     ${code}
   })()`)
+  await require('./verify-ui.cjs')(wc,run,process.env.THREADMIND_UI_AUDIT)
+  await reopen()
   await run(`
     if ($('#tm-hub').hidden !== false) throw Error('Expected default hub view')
     if (!$('.agent-card.st-green') || !$('.agent-card.st-gray')) throw Error('Expected green and gray agent cards')
@@ -577,6 +579,7 @@ module.exports=async function verify(wc,reopen,file) {
     click('dismiss')
   `)
   console.log('Health cache cleanup, onboarding modal & stages modal OK')
+  await require('./verify-project-sync.cjs')(run,read,reopen,file)
   db.close()
   if(process.platform==='win32'){
     const fs=require('node:fs'),path=require('node:path')

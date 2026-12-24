@@ -261,12 +261,12 @@ async function readSelected(root, location, ids, format = 'auto') {
   return sessions
 }
 
-async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 20, format = 'auto' } = {}) {
+async function readBound(root, { cursor, workspacePaths = [], sessionIds = [], limit = 20, format = 'auto' } = {}) {
   if (format === 'codex' && fs.existsSync(path.join(root, 'sessions'))) {
-    return codexAdapter.readBound(root, { workspacePaths, sessionIds, limit })
+    return codexAdapter.readBound(root, { cursor, workspacePaths, sessionIds, limit })
   }
   if (format === 'workbuddy' && fs.existsSync(path.join(root, 'projects'))) {
-    return wbAdapter.readBound(root, { workspacePaths, sessionIds, limit })
+    return wbAdapter.readBound(root, { cursor, workspacePaths, sessionIds, limit })
   }
   let groups
   try {
@@ -290,8 +290,7 @@ async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 2
       picked.push(s)
     }
   }
-  picked.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))
-  const slice = picked.slice(0, Math.max(1, Math.min(50, Number(limit) || 20)))
+  const {items:slice,next,rotating} = require('./session-page.cjs').sessionPage(picked,limit,cursor)
   const items = []
   for (const s of slice) {
     items.push(await readOne(root, s))
@@ -299,7 +298,7 @@ async function readBound(root, { workspacePaths = [], sessionIds = [], limit = 2
   return {
     ok: true,
     items,
-    matchedCount: picked.length,
+    matchedCount: picked.length, next, rotating,
     boundWorkspaces: normList,
     matchedSessions: slice.map((s) => ({ id: s.id, title: s.title })),
   }

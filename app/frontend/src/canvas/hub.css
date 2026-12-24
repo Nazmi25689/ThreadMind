@@ -2273,3 +2273,55 @@
 #tm-shop .inbox-batch{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;margin:6px 0;border-radius:10px;background:var(--ghost);border:1px solid var(--line)}
 #tm-shop .inbox-batch span{margin-right:auto;font-size:12px}
 #tm-shop .onboard-step:focus-visible,#tm-shop .tl-item-btn:focus-visible{outline:2px solid var(--sage);outline-offset:2px}
+
+/* Dialog controls and keyboard navigation share the canvas theme. */
+#tm-shop #tm-dialog :is(#recall-task,#inbox-filter-input) {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--hub-border-strong);
+  border-radius: 10px;
+  background: var(--hub-surface-elevated);
+  color: var(--ink);
+  line-height: 1.45;
+}
+#tm-shop .history-hint { margin: 0 0 10px; overflow-wrap: anywhere; line-height: 1.55 }
+#tm-shop #tm-dialog { scroll-padding-block: 72px 76px }
+#tm-shop :is(button,summary,a,input,textarea,select,[tabindex]):focus-visible {
+  outline: 2px solid var(--sage);
+  outline-offset: 2px;
+}
+#tm-shop .hub-hero-main { flex: 1 1 280px }
+#tm-shop .hub-hero-main .hub-sync-link { justify-content: flex-start; width: fit-content }
+#tm-shop .hub-sync-detail,#tm-shop .hub-sync-action { white-space: nowrap }
+#tm-shop .inbox-filter + p { margin: 10px 0 }
+#tm-shop .inbox-filter button { min-height: 38px }
+@media (prefers-reduced-motion: reduce) {
+  #tm-shop *, #tm-shop *::before, #tm-shop *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Keep all canvas actions together, with the search field on its own row
+   only when the left rail leaves too little inline space. */
+@media (min-width: 1170px) {
+  #tm-shop .bar { gap: 8px }
+  #tm-shop .bar .finder { flex: 1 1 185px; width: auto; min-width: 170px }
+  #tm-shop .bar > button { padding-inline: 11px }
+}
+@media (min-width: 941px) and (max-width: 1169px) {
+  #tm-shop .bar { gap: 7px; padding: 9px 11px }
+  #tm-shop .bar .finder { width: 100%; max-width: none }
+  #tm-shop .bar > button { padding-inline: 8px; flex: 1 0 auto }
+}
+#tm-shop .project-pick.entry { color: var(--ink); justify-content: flex-start }
+#tm-shop .project-pick[aria-current="true"] {
+  background: var(--ghost);
+  color: var(--sage);
+  font-weight: 650;
+}
+#tm-shop .project-pick .project-sync-note { color: var(--soft); opacity: 1 }
+#tm-shop .inbox-row > .entry { line-height: 1.5 }
+#tm-shop .inbox-row + .inbox-row { border-top: 1px solid var(--line); padding-top: 5px }
+#tm-shop .inbox-row > .entry .dim { font-size: .89em }

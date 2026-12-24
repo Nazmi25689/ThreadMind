@@ -261,7 +261,7 @@ function compactRecall(data,args) {
 // Conservative, reversible grouping. Preserve every ID, status and reference.
 function duplicateKey(c){
   return JSON.stringify([String(c.title||'').trim(),String(c.summary||'').trim(),
-    c.type,c.c,normalizeCardState(c.state),!!c.locked,c.origin])
+    c.type,c.c,normalizeCardState(c.state),!!c.locked,c.origin,c.speaker])
 }
 export function auditMemory(p){
   const copies=new Map(),groups=new Map(),issues=[],seen=new Set()
@@ -871,6 +871,36 @@ export function clearSemanticCache(directory){
 }
 function historyKey(p){return digest([p.id||p.name])}
 const day=86400000
+// Called only after the desktop successfully persisted a legacy upgrade.
+// Ambiguous names must never transfer a semantic opt-in to another project.
+export function migrateLocalProjectKeys(directory,before,after) {
+  const changes = new Map()
+  for (const [index,old] of before.entries()) {
+    const p = after[index]
+    if (old.id?.trim() || !old.name || !p?.id || p.name!==old.name) continue
+    if (before.filter(item=>item.name===old.name).length!==1 ||
+        before.some(item=>item.id===old.name || item.id===p.id)) continue
+    changes.set(old.name,p.id)
+  }
+  if (!changes.size) return
+  const file=path.join(directory,'semantic-projects.json')
+  if (fs.existsSync(file)) {
+    const config=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))
+    if (config.projects.some(key=>changes.has(key))) {
+      config.projects=[...new Set(config.projects.map(key=>changes.get(key)??key))]
+      const tmp=file+'.'+crypto.randomUUID()+'.tmp'
+      fs.writeFileSync(tmp,JSON.stringify(config),{flag:'wx'})
+      fs.renameSync(tmp,file)
+    }
+  }
+  if (!fs.existsSync(path.join(directory,'recall-history.db'))) return
+  const db=openHistory(directory)
+  try {
+    const move=db.prepare('UPDATE reads SET project=? WHERE project=?')
+    for (const [name,id] of changes) move.run(historyKey({id}),historyKey({name}))
+  } finally { db.close() }
+}
+
 export function memoryReport(db,project,directory,enabled){
   const selected=resolveProject(readWorkspace(db),project,{strict:true})
   if(!selected.ok)throw Error('请先选择唯一的已保存项目')
@@ -890,7 +920,7 @@ export function memoryReport(db,project,directory,enabled){
     fs.writeFileSync(tmp,JSON.stringify(config),{flag:'wx'})
     fs.renameSync(tmp,configFile)
   }
-  const report={...auditMemory(p),semantic:config.projects.includes(projectKey),cache:semanticCacheStats(directory),days:[],version:'1.0.0-rc.1'}
+  const report={...auditMemory(p),semantic:config.projects.includes(projectKey),cache:semanticCacheStats(directory),days:[],version:'1.0.0-rc.3'}
   let history
   try{
     history=openHistory(directory)
@@ -1559,7 +1589,7 @@ export function handleRpc(db, msg) {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'threadmind-mcp', version: '1.0.0-rc.1' },
+        serverInfo: { name: 'threadmind-mcp', version: '1.0.0-rc.3' },
       },
     }
   }

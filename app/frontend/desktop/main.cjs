@@ -42,11 +42,11 @@ async function start(){
   })
   const file = path.join(app.getPath('userData'),'memory.db')
   process.env.THREADMIND_DB=file
-  const { trackedRead,memoryReport,clearSemanticCache } = await import('../server/mcp-server.mjs')
+  const { trackedRead,memoryReport,clearSemanticCache,migrateLocalProjectKeys } = await import('../server/mcp-server.mjs')
   let store = openStore(file)
   const win = new BrowserWindow({
     show:false,width:1320,height:860,autoHideMenuBar:true,
-    webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false}
+    webPreferences:{backgroundThrottling:!testing,preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false}
   })
   const wc = win.webContents
   wc.setWindowOpenHandler(()=>({action:'deny'}))
@@ -106,34 +106,45 @@ async function start(){
     if(!trusted(e)) throw Error('非法来源')
     const provider=payload?.provider||'all'
     const limit=Math.max(1,Math.min(50,Number(payload?.limit)||20))
-    const out={ok:true,codex:[],antigravity:[],workbuddy:[],custom:{},customErrors:[],unavailable:[]}
+    const pages=Object.create(null)
+    const cursor=key=>typeof payload.cursors?.[key]==='string'?payload.cursors[key]:''
+    const page=(key,res)=>{
+      if (!res.skipped) pages[key]={next:res.next||'',total:res.matchedCount||0,rotating:!!res.rotating}
+    }
+    const out={ok:true,pages,codex:[],antigravity:[],workbuddy:[],custom:{},customErrors:[],unavailable:[]}
     try {
       if(provider==='all'||provider==='codex'){
         const res=await codexAdapter.readBound(codexRoot,{
+          cursor:cursor('codex'),
           workspacePaths:payload?.codexWorkspaces||payload?.workspacePaths||[],
           sessionIds:payload?.codexSessionIds||[],
           limit,
         })
+        page('codex',res)
         if(res.skipped && payload?.codexSessionIds?.length) out.unavailable.push('Codex')
         out.codex=(res.items||[]).filter(x=>!x.error)
         out.codexErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
       }
       if(provider==='all'||provider==='antigravity'){
         const res=await ag.readBound(agRoot,{
+          cursor:cursor('antigravity'),
           workspacePaths:payload?.agWorkspaces||payload?.workspacePaths||[],
           sessionIds:payload?.agSessionIds||[],
           limit,
         })
+        page('antigravity',res)
         if(res.skipped && payload?.agSessionIds?.length) out.unavailable.push('Antigravity')
         out.antigravity=(res.items||[]).filter(x=>!x.error)
         out.agErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
       }
       if(provider==='all'||provider==='workbuddy'){
         const res=await wbAdapter.readBound(wbRoot,{
+          cursor:cursor('workbuddy'),
           workspacePaths:payload?.wbWorkspaces||payload?.workspacePaths||[],
           sessionIds:payload?.wbSessionIds||[],
           limit,
         })
+        page('workbuddy',res)
         if(res.skipped && payload?.wbSessionIds?.length) out.unavailable.push('WorkBuddy')
         out.workbuddy=(res.items||[]).filter(x=>!x.error)
         out.wbErrors=(res.items||[]).filter(x=>x.error).map(x=>({id:x.id,title:x.title,error:x.error}))
@@ -144,11 +155,13 @@ async function start(){
         if(provider!=='all'&&provider!==a.id) continue
         const rootDir=customAgentsMod.expandPath(a.sessionsDir,homeDir)
         const res=await genericJsonl.readBound(rootDir,{
+          cursor:cursor('custom/'+a.id),
           workspacePaths:payload?.customWorkspaces?.[a.id]||payload?.workspacePaths||[],
           sessionIds:payload?.customSessionIds?.[a.id]||[],
           limit,
           format:a.sessionFormat,
         })
+        page('custom/'+a.id,res)
         if(res.skipped && payload?.customSessionIds?.[a.id]?.length) out.unavailable.push(a.name||a.id)
         out.customErrors.push(...(res.items||[]).filter(x=>x.error).map(x=>({id:x.id})))
         out.custom[a.id]=(res.items||[]).filter(x=>!x.error)
@@ -249,6 +262,7 @@ async function start(){
     if(action==='remove') return mcpInstaller.removeProjectRule(workspacePath,ruleOpts)
     return {ok:false,error:'不支持的项目规则操作'}
   })
+  let legacyProjects
   let lastFp = store.fingerprint()
   let watchTimer = null
   let dbWatcher = null
@@ -314,6 +328,8 @@ async function start(){
     try {
       if (!trusted(e)) throw Error()
       const value=store.read()
+      const projects=value?.state.data.projects
+      legacyProjects=projects?.some(p=>!p.id?.trim()) ? projects.map(({id,name})=>({id,name})) : null
       reloadingWorkspace=false
       lastFp=value?.fingerprint ?? ''
       e.returnValue = {value}
@@ -323,6 +339,16 @@ async function start(){
     try {
       if (failed || reloadingWorkspace || !trusted(e)) throw Error()
       lastFp=store.write(payload, lastFp)
+      if (legacyProjects) {
+        try {
+          migrateLocalProjectKeys(path.dirname(file),legacyProjects,payload.state.data.projects)
+          legacyProjects=null
+        } catch {
+          // The workspace commit already succeeded. Keep local settings retryable.
+          e.returnValue='settings-pending'
+          return
+        }
+      }
       e.returnValue=true
     } catch (err) {
       if (err && err.code === 'TM_CONFLICT') e.returnValue='conflict'

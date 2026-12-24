@@ -1,3 +1,4 @@
+import {sessionPages} from './project-sync.js'
 import {syncDays, syncSummary} from './sync-health.js'
 import {stages,decisionSections,decisionTimeline} from './project-overview.js'
 import {taskTree} from './task-tree.js'
@@ -117,6 +118,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
   const [decisions] = decisionSections(project)
   const totalChats = (project.chats || []).length
   const syncCfg = defaultSyncConfig(project)
+  const rotating = Object.values(sessionPages(project.id)).filter(p=>p?.rotating).length
   const sources=['codex','antigravity','workbuddy',...customAgents.filter(a=>a.sessionsDir).map(a=>a.id)]
     .map(provider=>getBoundWorkspaces(project,provider))
   const boundDirs=new Set(sources.flatMap(source=>source.workspacePaths)).size
@@ -205,7 +207,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
                   <b>${!bound?'请先选择同步目录或导入会话':syncCfg.enabled ? '自动同步已开启 · 每 '+syncCfg.intervalSec+' 秒检查' : '自动同步已关闭'}</b>
                 </span>
                 <span class="sync-capsule-sub">
-                  仅本地过滤绑定来源 · 已绑 ${boundDirs} 个目录${syncCfg.lastMatchedCount ? `（最近匹配 ${syncCfg.lastMatchedCount} 段）` : ''} · 不调用模型${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
+                  仅本地过滤绑定来源 · 每个来源每轮最多 20 段${rotating ? ` · ${rotating} 个来源分批检查历史（最新 10 段及历史最多 10 段）` : ''} · 已绑 ${boundDirs} 个目录${syncCfg.lastMatchedCount ? `（最近匹配 ${syncCfg.lastMatchedCount} 段）` : ''} · 不调用模型${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
                 </span>
                 <span class="sync-capsule-sub" data-sync-history>${esc(syncSummary(syncDays(project.id)))}</span>
                 ${syncCfg.lastError ? `<span class="sync-capsule-err">失败可续：${esc(syncCfg.lastError)}</span>` : ''}

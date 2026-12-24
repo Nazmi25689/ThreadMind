@@ -1,3 +1,4 @@
+import { frameOwner, historyIndex, restoreFrame } from './project-history.js'
 import {renderHealth} from './memory-health.js'
 import { projectPaths,orderBranches,branchRelations,decisionSections,technical } from './project-overview.js'
 import { installQuestions } from './project-ask.js'
@@ -7,7 +8,8 @@ import {reviewBatch,localReview,applyReview} from './review-cards.js'
 import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
 import {filterRows,mapIdeas} from './local-filter.js'
 import { conversations } from './conversations.js'
-import { candidates, addIdeas, states, sensitiveLines, normalizeCardState } from './memory.js'
+import { classifyCard, candidates, addIdeas, states, sensitiveLines, normalizeCardState } from './memory.js'
+import { assignProjectIds, syncQueue, sessionPages, savePages } from './project-sync.js'
 import { recordSync, scanWarning, syncDays, syncReport } from './sync-health.js'
 import { defaultSyncConfig, getBoundWorkspaces, runIncrementalSync } from './incremental-sync.js'
 import { discoverBranches, applyBranchProposals } from './canvas-branches.js'
@@ -16,6 +18,7 @@ import { changes } from './changes.js'
 import competition from './yancheng.json'
 import shell from './shell.html?raw'
 import {stageSummary,renderRail, renderOverviewScreen, renderAgentScreen, renderMcpScreen} from './hub-view.js'
+
 import './canvas.css'
 import './web.css'
 import './inline.css'
@@ -88,6 +91,7 @@ for (const name of ['home', 'tidy'])
   $('[data-a=' + name + ']').innerHTML = ico(name)
 
 const originalTopics = ['拍照记账', '隐私保护', '账单同步']
+const projectTopics = (p,index) => p.topics || (index === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
 let topics = originalTopics
 const idea = (c, type, title, summary, refs = []) => ({
   c,
@@ -96,7 +100,7 @@ const idea = (c, type, title, summary, refs = []) => ({
   summary,
   refs,
 })
-const seed = () => ({
+const seedData = () => ({
   projects: [
     clone(competition),
     {
@@ -186,6 +190,11 @@ const seed = () => ({
   mode: 'normal',
   theme: 'light',
 })
+const seed = () => {
+  const data = seedData()
+  assignProjectIds({data})
+  return data
+}
 const initial = (p = 0, screen) => ({
   p,
   screen: screen ?? (v ? v.screen : 'hub'),
@@ -371,6 +380,7 @@ function persistDesktop(state) {
   })
   const res = desktop.write({state:packed,sources})
   if (res === 'conflict') return 'conflict'
+  if (res === 'settings-pending') notify('项目已保存，语义设置或用量记录迁移未完成，请检查记忆健康面板')
   if (!res) throw Error('保存失败')
   persisted = next
   return true
@@ -397,7 +407,40 @@ async function aiRequest(route,options) {
 }
 
 const storageKey = 'threadmind:canvas-radial:v2'
+const viewStorageKey = 'threadmind:view-bookmark:v1'
 let zoomSaveTimer = 0
+function saveViewBookmark() {
+  try {
+    const p = project()
+    localStorage.setItem(viewStorageKey, JSON.stringify({
+      projectId: p?.id || '',
+      p: v.p,
+      v: capture(),
+      views: views.slice(-25),
+    }))
+  } catch {}
+}
+function loadViewBookmark(s) {
+  try {
+    const raw = localStorage.getItem(viewStorageKey)
+    if (!raw) return null
+    const bm = JSON.parse(raw)
+    if (!bm?.v || bm.p !== s.v?.p) return null
+    const proj = s.data?.projects?.[bm.p]
+    if (!proj || (bm.projectId && proj.id && bm.projectId !== proj.id)) return null
+    const nextV = { ...initial(bm.p), ...bm.v }
+    if (nextV.id && !proj.cards?.[nextV.id]) {
+      nextV.id = ''
+      nextV.detail = ''
+      nextV.panel = false
+    }
+    if (nextV.topic >= 0 && !proj.topics?.[nextV.topic]) nextV.topic = -1
+    if (nextV.era && nextV.era !== 'now') return null
+    return { v: nextV, views: Array.isArray(bm.views) ? bm.views : [] }
+  } catch {
+    return null
+  }
+}
 function save() {
   if (zoomSaveTimer) {
     clearTimeout(zoomSaveTimer)
@@ -406,7 +449,8 @@ function save() {
   }
   if (readFailed) return false
   try {
-    const state = {version:2,data,milestones,v:capture(),past:past.slice(-20),future:future.slice(-20),views:views.slice(-25)}
+    const diskUndoLimit = desktop ? 4 : 20
+    const state = {version:2,data,milestones,v:capture(),past:past.slice(-diskUndoLimit),future:future.slice(-diskUndoLimit),views:views.slice(-25)}
     if (desktop) {
       const res = persistDesktop(state)
       if (res === 'conflict') {
@@ -414,13 +458,32 @@ function save() {
         setTimeout(() => checkExternalSync({ force: true }), 0)
         return 'conflict'
       }
+      saveViewBookmark()
     } else localStorage.setItem(storageKey,JSON.stringify(state))
   } catch {
     notify('本地保存失败，数据仅在内存中，请勿关闭页面')
     return false
   }
 }
+function scheduleViewSave(delay = 600, syncDb = false) {
+  if (!desktop) {
+    save()
+    return
+  }
+  saveViewBookmark()
+  if (syncDb) {
+    clearTimeout(zoomSaveTimer)
+    zoomSaveTimer = setTimeout(() => {
+      if (!drag) save()
+    }, delay)
+  }
+}
 window.addEventListener('pagehide', () => {
+  if (desktop) saveViewBookmark()
+  if (zoomSaveTimer) save()
+})
+window.addEventListener('beforeunload', () => {
+  if (desktop) saveViewBookmark()
   if (zoomSaveTimer) save()
 })
 function restore() {
@@ -429,21 +492,29 @@ function restore() {
     const s = desktop ? loadDesktop() : JSON.parse(existing||localStorage.getItem('threadmind:workspace:v1'))
     if (!s) return
     if (!s.data?.projects?.[s.v?.p]) throw Error('无效项目')
+    const upgraded = assignProjectIds(s)
     data = s.data
     milestones=s.milestones||[]
     if (!s.version && data.theme === 'system') data.theme = 'light'
-    v = existing ? { ...initial(s.v.p), ...s.v } : initial(s.v.p)
-    if (s.v.era && s.v.era !== 'now') v = initial(s.v.p)
+    const bm = desktop ? loadViewBookmark(s) : null
+    if (bm) {
+      v = bm.v
+      views = bm.views
+    } else {
+      v = existing ? { ...initial(s.v.p), ...s.v } : initial(s.v.p)
+      if (s.v.era && s.v.era !== 'now') v = initial(s.v.p)
+      views = existing ? s.views || [] : []
+    }
     past = s.past || []
     future = s.future || []
-    views = existing ? s.views || [] : []
-    if(ensureMaterialCard(project()))save()
+    if(ensureMaterialCard(project()) || upgraded) save()
   } catch {
     readFailed=true
     throw Error('无法读取本地进度，已停止写入')
   }
 }
 function go(patch, remember = true) {
+  const prevP = v.p
   if (remember) {
     views.push(capture())
     if (views.length > 80) views.shift()
@@ -453,6 +524,7 @@ function go(patch, remember = true) {
   save()
 }
 function back() {
+  const prevP = v.p
   if (dialog) {
     closeDialog()
     return
@@ -462,8 +534,9 @@ function back() {
   draw()
   save()
 }
+const keepCanvas = (p = v.p, screen = v.screen) => initial(p, screen)
 function home() {
-  go(initial(v.p, v.screen))
+  go(keepCanvas(v.p, v.screen))
 }
 function focus(id, idx = 0) {
   hoverId = ''
@@ -486,14 +559,26 @@ function focus(id, idx = 0) {
     query: v.search ? v.query : '',
   })
 }
-function commit(label, change, previous = data, previousView = capture()) {
+let editRevision = 0
+function commit(label, change, previous = data, previousView = capture(), syncTarget = null) {
+  editRevision++
   past.push({ label, time:Date.now(), data: snapshot(previous), v: previousView })
   if (past.length>20) past.shift()
-  future = []
   change()
-  ensureMaterialCard(project())
-  const p = project(),
-    prevProjects = past.at(-1).data.projects || [],
+  const p = syncTarget || project()
+  if (syncTarget) past.at(-1).syncProjectId = p.id
+  ensureMaterialCard(p)
+  const snap = past.at(-1)
+  const sameProjects = snap.data.projects.length===data.projects.length &&
+    snap.data.projects.every((item,i)=>item.id===data.projects[i].id)
+  if (sameProjects && data.theme===snap.data.theme && data.mode===snap.data.mode) {
+    snap.projectScope = p.id
+    future = future.filter(frame=>frameOwner(frame) && frameOwner(frame)!==p.id)
+  } else {
+    snap.actor = p.id
+    future = []
+  }
+  const prevProjects = snap.data.projects || [],
     old =
       (p.id
         ? prevProjects.find((x) => x.id === p.id)
@@ -517,26 +602,56 @@ function commit(label, change, previous = data, previousView = capture()) {
         locked:!!p.cards[k]?.locked,refs:p.cards[k]?.refs.length,
       })),
     })
-  views = []
-  closeDialog()
-  draw()
+  if (!syncTarget) {
+    views = []
+    closeDialog()
+    draw()
+  }
   const saved = save()
-  if (saved === undefined) notify(label + ' · 可撤销')
+  if (syncTarget) refreshHistoryButtons()
+  if (!syncTarget && saved === undefined) notify(label + ' · 可撤销')
   return saved
 }
-function rewind(redo = false) {
-  const from = redo ? future : past,
-    to = redo ? past : future
-  if (!from.length) return
-  const snap = from.pop()
-  to.push({ label: snap.label, time:Date.now(), data: snapshot(data), v: capture() })
-  data = snap.data
-  v = snap.v
-  views = []
+function historyAction(stack,verb) {
+  const snap=stack[historyIndex(stack,project().id)]
+  if(!snap&&stack.some(f=>f.externalChange&&(!frameOwner(f)||frameOwner(f)===project().id)))return '其他 Agent 已更新项目，旧快照不能用于'+verb
+  return snap ? verb+' · '+(frameOwner(snap)?project().name:'工作区')+' · '+snap.label : '当前项目暂无可'+verb+'的操作'
+}
+function refreshHistoryButtons() {
+  for (const [action,stack,verb] of [['undo',past,'撤销'],['redo',future,'重做']]) {
+    const label=historyAction(stack,verb)
+    root.querySelectorAll('[data-a="'+action+'"]').forEach(el=>{
+      el.disabled=historyIndex(stack,project().id)<0
+      el.title=label
+      el.setAttribute('aria-label',label)
+    })
+  }
+}
+function rewind(redo = false, confirmed = false) {
+  const from = redo ? future : past, to = redo ? past : future
+  const index=historyIndex(from,project().id)
+  if (index<0) return notify(historyAction(from,redo?'重做':'撤销'))
+  const snap=from[index]
+  if (!confirmed && !frameOwner(snap) && !snap.actor && (data.projects.length>1 || snap.data.projects[snap.v.p]?.id!==project().id)) {
+    return modal('legacyUndo','核对旧版工作区记录',
+      '<p>「'+esc(snap.label)+'」来自旧版，恢复将影响整个工作区，可能切换项目。</p>'+
+      btn('dismiss','取消','outline')+btn(redo?'legacyRedo':'legacyUndo','确认恢复','solid'))
+  }
+  const oldView=capture()
+  const restored=restoreFrame(snap,data,oldView)
+  if (!restored) return notify('找不到对应的项目版本')
+  editRevision++
+  from.splice(index,1)
+  to.push({label:snap.label,projectScope:frameOwner(snap),syncProjectId:snap.syncProjectId,
+    actor:frameOwner(snap)?undefined:restored.data.projects[restored.v.p]?.id,
+    time:Date.now(),data:snapshot(data),v:oldView})
+  data=restored.data
+  v=restored.v
+  views=[]
   closeDialog()
   draw()
-  if (save()===false) return
-  notify((redo ? '已重做' : '已撤销') + ' · ' + snap.label)
+  if (save()!==undefined) return
+  notify((redo?'已重做':'已撤销')+' · '+snap.label)
 }
 function highlight(t, word = v.query) {
   const at = t.indexOf(word)
@@ -613,8 +728,8 @@ function pop() {
   if (!v.id && v.topic >= 0 && topics[v.topic]) {
     const tIdx = v.topic
     const tName = topics[tIdx]
-    const topic=tree.all.get('t'+tIdx)
-    if (!topic) return
+    const topic=tree?.all?.get('t'+tIdx)
+    if (!topic) { source.hidden = true; return }
     source.className = mobile ? 'detail-drawer sheet topic-drawer' : 'detail-drawer topic-drawer'
     const branches=topic.children.filter(n=>n.kind==='branch')
     const direct=topic.children.filter(n=>n.kind==='card'&&!technical(n.title))
@@ -864,7 +979,8 @@ function isTopic(id,names) {
   return /^t(0|[1-9]\d*)$/.test(id) && Number(id.slice(1))<names.length
 }
 const horizontalTree = () => data.treeDirection !== 'down'
-const posKey = () => (mobile ? 'm/' : 'd/') + (horizontalTree() ? 'right' : 'down')
+let readingLayout=false
+const posKey = () => (readingLayout?'reading/':'') + (mobile ? 'm/' : 'd/') + (horizontalTree() ? 'right' : 'down')
 const branchColors=['#c28832','#34936e','#397fc0','#8557b5','#bb506f','#298996']
 const branchColor=i=>branchColors[i%branchColors.length]
 const stateColorGroup=state=>{
@@ -900,8 +1016,17 @@ function updateZoomControls() {
   const value = Math.round(v.z) + '%'
   if (label.textContent !== value) label.textContent = value
 }
+let paintRaf = 0, lastMacro = null
 function paintStage() {
   stage.style.transform = 'translate('+stageTx+'px,'+stageTy+'px) scale('+stageScale+')'
+  const macro = stageScale < 0.72
+  if (macro !== lastMacro) {
+    lastMacro = macro
+    area.classList.toggle('is-macro', macro)
+  }
+}
+function schedulePaint() {
+  paintStage()
 }
 // The layout has a fixed screen origin until the next full draw.
 function zoomAt(z, x = zoomOriginX + v.x, y = zoomOriginY + v.y) {
@@ -918,7 +1043,7 @@ function zoomAt(z, x = zoomOriginX + v.x, y = zoomOriginY + v.y) {
 }
 function draw() {
   W = root.clientWidth || 736
-  topics = project().topics || (v.p === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
+  topics = projectTopics(project(),v.p)
 
   const scheme = data.theme === 'system' ? 'light dark' : data.theme
   const themeChanged = root.dataset.theme !== data.theme
@@ -940,16 +1065,19 @@ function draw() {
   base = clamp((sys > 5 ? sys : 15) * unit, 13, 21)
   $('.bar').classList.toggle('compact', W > 815 && W < base * 54)
   mobile = W < Math.max(695, base * 45)
-  if (v.id && !cards()[v.id]) v = initial(v.p)
-  if (v.detail === 'impact' && !v.proposal) v = initial(v.p)
+  if (v.id && !cards()[v.id]) v = keepCanvas(v.p, v.screen)
+  if (v.detail === 'impact' && !v.proposal) v = keepCanvas(v.p, v.screen)
   const isCanvas = v.screen === 'canvas'
   const hubEl = $('#tm-hub')
   if (hubEl) hubEl.hidden = isCanvas
   $('.bar').hidden = !isCanvas
   const syncButton = $('.bar [data-a="runIncrementalSync"]')
-  syncButton.hidden = !desktop?.scanBound
-  syncButton.disabled = syncingIncremental
-  syncButton.textContent = syncingIncremental ? '正在同步对话…' : '同步最近对话'
+  if (syncButton) {
+    syncButton.hidden = !desktop?.scanBound
+    syncButton.disabled = syncingIncremental===project()
+    syncButton.textContent = syncingIncremental===project() ? '正在同步对话…' : '同步最近对话'
+  }
+  const enteringCanvas = isCanvas && area.hidden
   area.hidden = !isCanvas
   $('#tm-nav').hidden = !isCanvas
   $('footer').hidden = !isCanvas
@@ -958,6 +1086,10 @@ function draw() {
   const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewCanvas]'), vm = $('[data-a=mcpGuide]')
   if (vh) vh.classList.toggle('is-on', v.screen === 'hub')
   if (vc) vc.classList.toggle('is-on', v.screen === 'canvas')
+  for (const [el,screen] of [[vh,'hub'],[vc,'canvas'],[vm,'mcp']]) {
+    if (v.screen===screen) el?.setAttribute('aria-current','page')
+    else el?.removeAttribute('aria-current')
+  }
   if (vm) vm.classList.toggle('is-on', v.screen === 'mcp')
   $('[data-a=project]').innerHTML =
     ico('leaf') +
@@ -965,8 +1097,7 @@ function draw() {
     esc(project().name) +
     '</span>' +
     ico('down')
-  root.querySelectorAll('[data-a=undo]').forEach((el) => { el.disabled = !past.length })
-  root.querySelectorAll('[data-a=redo]').forEach((el) => { el.disabled = !future.length })
+  refreshHistoryButtons()
   updateAiButton()
   if (!isCanvas) {
     renderHub()
@@ -999,6 +1130,7 @@ function draw() {
         return 0
       }),
   )
+  const simple = false
   const edges = project().edges.filter(
     ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
   )
@@ -1028,6 +1160,7 @@ function draw() {
       'node c' +
       (topics.length===3 ? c : 1) +
       (!item ? ' topic' : '') +
+      (item && simple ? ' is-compact' : '') +
       (v.id === id ? ' active' : '')
     el.style.width = w + 'px'
     el.style.fontSize = sz + 'px'
@@ -1037,27 +1170,34 @@ function draw() {
       const state=item.locked?'已锁定':normalizeCardState(item.state)||'未标记'
       el.dataset.state=state
       el.dataset.stateGroup=stateColorGroup(state)
-      el.innerHTML =
-        '<div class="card-top"><span class="tag">' +
-        esc(item.type)+' · '+esc(state) +
-        '</span>' +
-        (item.materialIndex?'<span class="card-meta">'+materials(project()).length+' 组</span>':refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
-        '</div><strong>' +
-        esc(item.title) +
-        '</strong>'
+      if (simple) {
+        el.innerHTML =
+          '<span class="compact-dot" aria-hidden="true"></span>' +
+          '<strong class="compact-title">' + esc(item.title) + '</strong>'
+      } else {
+        el.innerHTML =
+          '<div class="card-top"><span class="tag">' +
+          esc(item.type)+' · '+esc(state) +
+          '</span>' +
+          (item.materialIndex?'<span class="card-meta">'+materials(project()).length+' 组</span>':refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
+          '</div><strong>' +
+          esc(item.title) +
+          '</strong>'
+      }
     } else {
+      const tNode = tree.all.get(id)
       el.title=topics[c]+' · 双击聚焦板块'
       el.innerHTML =
         '<span>' +
         esc(topics[c]) +
         '</span><span class="topic-count">' +
-        (tree.all.get(id)?.grouped ? tree.all.get(id).children.filter(n=>n.kind==='branch').length+' 支' : groups[c].length) +
+        (tNode?.totalCount != null ? tNode.totalCount : tNode?.grouped ? tNode.children.filter(n=>n.kind==='branch').length+' 支' : groups[c].length) +
         '</span>'
     }
     nodes.append(el)
     const h =
       el.offsetHeight ||
-      Math.ceil(item ? sz * 2.9 + 26 : sz * 1.4 + 24)
+      Math.ceil(item ? (simple ? sz * 1.45 + 16 : sz * 2.9 + 26) : sz * 1.4 + 24)
     const n = { id, el, x, y, w, h }
     layout.push(n)
     return n
@@ -1096,27 +1236,44 @@ function draw() {
   const nav = $('#tm-nav')
   nav.insertAdjacentHTML('beforeend',
     btn('treeDirection', horizontal ? '左右布局 ⇄' : '上下布局 ⇅', 'paper', 'title="切换上下或左右布局"') +
-    (focused && !v.detail ? btn('treeOverview','全部板块','paper') : '') +
-    (path.length ? '<span class="tree-path">'+path.map(n=>n.kind==='branch'||n.kind==='topic'?btn('treeFocus:'+n.id,esc(n.title),'green'):esc(project().name)).join('　/　')+'</span>' : ''))
+    (focused && !v.detail ? btn('treeOverview','返回全景','paper') : '') +
+    (focused && path.length ? '<span class="tree-path">'+path.map(n=>n.kind==='branch'||n.kind==='topic'?btn('treeFocus:'+n.id,esc(n.title),'green'):esc(project().name)).join('　/　')+'</span>' : ''))
   const sz = base * (mobile ? .95 : 1)
   function mount(item) {
     const {id,kind,topic,title} = item
     let n
-    if (kind === 'branch' || kind === 'page') {
+    if(kind==='update'){
+      const el=document.createElement('button')
+      const h=item.h
+      el.type='button'
+      el.className='node c1'
+      el.dataset.a='stages'
+      const name=h.taskName||h.agentName||'最新进展'
+      el.title=name+' · '+h.currentTask
+      const short=(s,max)=>s.length>max?s.slice(0,max)+'…':s
+      el.innerHTML='<div class="card-top"><span class="tag">交接 · '+esc(String(h.at||'').slice(0,10))+'</span></div><strong>'+
+        esc(short(name,20))+'</strong><span class="summary">'+esc(short(h.currentTask,48))+'</span>'
+      const w=Math.round(sz*21)
+      el.style.width=w+'px'
+      el.style.fontSize=sz+'px'
+      nodes.append(el)
+      n={id,el,w,h:el.offsetHeight||sz*8}
+      layout.push(n)
+    }else if (kind === 'branch' || kind === 'page' || kind === 'more') {
       const el = document.createElement('button')
       el.type = 'button'
-      el.className = 'node tree-branch'
-      el.dataset.a = kind === 'page' ? 'treePage:' + item.parent.id : 'treeFocus:' + id
+      el.className = kind === 'more' ? 'node tree-branch tree-more' : 'node tree-branch'
+      el.dataset.a = kind === 'more' ? 'treeFocus:t' + topic : kind === 'page' ? 'treePage:' + item.parent.id : 'treeFocus:' + id
       el.textContent = title
-      el.title = kind === 'page' ? '切换到下一组，最后一组后返回开头' : '聚焦分支 · ' + title
-      const w = Math.round(clamp(title.length+4,8,15)*sz)
+      el.title = kind === 'more' ? '展开该主题全部卡片' : kind === 'page' ? '切换到下一组，最后一组后返回开头' : '聚焦分支 · ' + title
+      const w = Math.round(clamp(kind === 'more' ? title.length + 2 : title.length + 4, kind === 'more' ? 7 : 8, kind === 'more' ? 11 : 15)*sz)
       el.style.width = w+'px'
       el.style.fontSize = sz+'px'
       nodes.append(el)
-      n = {id,el,w,h:el.offsetHeight || 44}
+      n = {id,el,w,h:el.offsetHeight || (kind === 'more' ? 32 : 44)}
       layout.push(n)
     } else {
-      const w = kind === 'root' ? clamp(project().name.length*1.55+2,12,19) : kind === 'topic' ? clamp(title.length+6,11,17) : 14
+      const w = kind === 'root' ? clamp(project().name.length*1.55+2,12,19) : kind === 'topic' ? clamp(title.length+6,11,17) : (!horizontal && simple ? 12.2 : 14)
       n = add(id,0,0,Math.round(w*sz),sz*(kind === 'root' ? 1.28 : 1))
     }
     n.item = item
@@ -1125,11 +1282,11 @@ function draw() {
     if (topic >= 0) n.el.style.setProperty('--branch', branchColor(topic))
     const forced = (reveal.has(id) && !cards()[id]) || item === focused || item.children.some(c => reveal.has(c.id))
     // Leave the central topic open on busy boards, with explicit choices taking priority.
-    const dense = !focused && !v.multi && !v.box && kind === 'topic' && tree.root.count > 6 &&
+    const dense = !simple && !focused && !v.multi && !v.box && kind === 'topic' && tree.root.count > 6 &&
       item.count > 2 && (item !== defaultTopic || [...opened].some(k => /^t[0-9]+$/.test(k)))
 
-    const compactBranch=kind==='branch' && (item.inferred || item.count>12) && !v.multi && !v.box
-    const closed = !forced && (folded.has(id) || ((dense||compactBranch) && !opened.has(id)))
+    const compactBranch=!simple && kind==='branch' && (item.inferred || item.count>12) && !v.multi && !v.box
+    const closed = !forced && ((simple?(v.readFolds||[]).includes(id):folded.has(id)) || ((dense||compactBranch) && !opened.has(id)))
     if (item.children.length && kind !== 'root' && !v.detail && !v.search) {
       const control = document.createElement('button')
       control.type = 'button'
@@ -1171,14 +1328,15 @@ function draw() {
   }
   const viewRoot = focused || tree.root
   const head = mount(viewRoot)
-  arrangeTree(head,horizontal,base*(horizontal ? 2.6 : 1.8),base*(horizontal ? 3.4 : 5.1),horizontal ? viewport : 0)
+  arrangeTree(head,horizontal,base*(simple?(horizontal?1.05:1.1):horizontal?2.6:1.8),base*(horizontal ? 3.4 : simple ? 3.4 : 4.2),horizontal&&!simple ? viewport : 0)
+  readingLayout=simple
   const offsets = project().pos[posKey()] || {}
   for (const n of layout) {
     const [dx,dy] = offsets[n.id] || [0,0]
     n.x += dx
     n.y += dy
   }
-  const minX = Math.min(...layout.map(n=>n.x-n.w/2))
+  const minX = Math.min(...layout.map(n=>Math.min(n.x-n.w/2,n.spineX!=null?n.spineX-10:Infinity)))
   const maxX = Math.max(...layout.map(n=>n.x+n.w/2+(n.control?34:0)))
   const minY = Math.min(...layout.map(n=>n.y-n.h/2))
   const maxY = Math.max(...layout.map(n=>n.y+n.h/2))
@@ -1200,7 +1358,13 @@ function draw() {
     const screenX = stageTx + target.x*stageScale
     source.classList.toggle('dock-left',screenX>W/2)
   }
+  // Do not animate from a previous project or an unmeasured hidden stage.
+  if (enteringCanvas||simple) stage.style.transition='none'
   paintStage()
+  if (enteringCanvas||simple) {
+    void stage.offsetWidth
+    stage.style.transition=''
+  }
   const endpoint = id => {
     let n = tree.all.get(id)
     while (n && !visible.has(n.id)) n = n.parent
@@ -1397,7 +1561,7 @@ function renderPositions() {
     const topic=byId.get('t'+i)
     topic?.el.style.setProperty('--branch',color)
     if(!members.length)return
-    const x=Math.min(...members.map(n=>n.x-n.w/2))-11
+    const x=Math.min(...members.map(n=>n.x-n.w/2),topic?.spineX!=null?topic.spineX-8:Infinity)-11
     const y=Math.min(...members.map(n=>n.y-n.h/2))-11
     const right=Math.max(...members.map(n=>n.x+n.w/2+(n.control?32:0)))+11
     const bottom=Math.max(...members.map(n=>n.y+n.h/2))+11
@@ -1417,6 +1581,17 @@ function renderPositions() {
     const isTrunk = kind === 'trunk'
     if (isTrunk) {
       const right = horizontalTree()
+      if (!right && m.stacked && m.spineX != null) {
+        const sx = m.x, sy = m.y + m.h / 2
+        const spineX = m.spineX
+        const ex = n.x - n.w / 2, ey = n.y
+        const dropY = sy + 10
+        const r1 = Math.min(7, Math.max(0, (sx - spineX) / 2), 6)
+        const r2 = Math.min(7, Math.max(0, (ex - spineX) / 2), Math.max(0, (ey - dropY) / 2))
+        const d = `M${sx} ${sy} L${sx} ${dropY - r1} Q${sx} ${dropY} ${sx - r1} ${dropY} L${spineX + r1} ${dropY} Q${spineX} ${dropY} ${spineX} ${dropY + r1} L${spineX} ${ey - r2} Q${spineX} ${ey} ${spineX + r2} ${ey} L${ex} ${ey}`
+        svg += `<path class="edge-path is-trunk-edge" data-edge-idx="${edgeIdx}" data-a="${esc(a)}" data-b="${esc(b)}" d="${d}" fill="none" style="stroke:${branchColor(colorIdx)};stroke-width:2.2px"/>`
+        return
+      }
       const sx = m.x + (right ? m.w/2 + (m.control ? 30 : 0) : 0)
       const sy = m.y + (right ? 0 : m.h/2)
       const ex = n.x - (right ? n.w/2 : 0)
@@ -1531,13 +1706,16 @@ function renderPositions() {
   lines.innerHTML = svg
   labels.innerHTML = chips
 }
+let dialogReturn = null
 function closeDialog() {
+  draft = null
   dialog = ''
   shade.hidden = true
   dlg.replaceChildren()
-  root
-    .querySelectorAll('header,footer,#tm-area,#tm-nav')
-    .forEach((e) => (e.inert = false))
+  $('.tm-layout').inert = false
+  const opener = dialogReturn
+  dialogReturn = null
+  if (opener?.isConnected && !opener.disabled && opener!==q) opener.focus({preventScroll:true})
   if (pendingExternalSync) {
     pendingExternalSync = false
     setTimeout(() => checkExternalSync(), 0)
@@ -1546,12 +1724,11 @@ function closeDialog() {
 function modal(name, title, body, cls = '') {
   v.search = false
   results.hidden = true
+  if (!dialog) dialogReturn = document.activeElement?.closest?.('button,summary,a[href]')
   dialog = name
   shade.hidden = false
   shade.className = cls
-  root
-    .querySelectorAll('header,footer,#tm-area,#tm-nav')
-    .forEach((e) => (e.inert = true))
+  $('.tm-layout').inert = true
   dlg.innerHTML =
     '<div class="row"><h3>' +
     esc(title) +
@@ -1627,7 +1804,7 @@ function menu() {
   const mainChats = regularChats.slice(0, 6)
   const moreChats = regularChats.slice(6)
 
-  const recentChanges = past.slice().reverse()
+  const recentChanges = past.filter(f=>!frameOwner(f)||frameOwner(f)===p.id).reverse()
   const mainChanges = recentChanges.slice(0, 5)
   const moreChanges = recentChanges.slice(5)
   const renderChange = (s) =>
@@ -1635,7 +1812,7 @@ function menu() {
       '<i class="menu-tl-dot"></i>' +
       '<div class="menu-tl-body">' +
         '<div class="menu-tl-title">' + esc(s.label) + '</div>' +
-        '<div class="menu-tl-sub">' + esc(s.data.projects[s.v.p]?.name || p.name) + '</div>' +
+        '<div class="menu-tl-sub">' + esc(frameOwner(s)?p.name:'工作区') + '</div>' +
       '</div>' +
     '</div>'
 
@@ -1644,9 +1821,10 @@ function menu() {
     '历史记录与设置',
     '<div class="menu-stack">' +
       '<section class="menu-module">' +
+        '<p class="dim history-hint">'+esc(historyAction(past,'撤销'))+'<br>'+esc(historyAction(future,'重做'))+'</p>'+
         '<div class="menu-undo-bar">' +
-          btn('undo', ico('undo') + '<span>撤销</span>', 'outline menu-undo-btn', past.length ? '' : 'disabled') +
-          btn('redo', '<span>重做</span>', 'outline menu-undo-btn', future.length ? '' : 'disabled') +
+          btn('undo', ico('undo') + '<span>撤销</span>', 'outline menu-undo-btn', historyIndex(past,p.id)>=0 ? '' : 'disabled') +
+          btn('redo', '<span>重做</span>', 'outline menu-undo-btn', historyIndex(future,p.id)>=0 ? '' : 'disabled') +
         '</div>' +
         '<div class="menu-quick-grid">' +
           '<button type="button" class="menu-quick-tile ' + (pendingCount ? 'is-pending' : '') + '" data-a="inbox">' +
@@ -1878,7 +2056,7 @@ function review(del = false) {
     const key = 'n' + Date.now()
     commit('添加想法', () => {
       cards()[key] = c
-      v = { ...initial(v.p), id: key, picked: [key] }
+      v = { ...keepCanvas(v.p, 'canvas'), id: key, picked: [key] }
     })
     return
   }
@@ -1920,7 +2098,7 @@ function applyEdit() {
     delete p.cards[id]
     p.edges = p.edges.filter(([a, b]) => a !== id && b !== id)
     for (const positions of Object.values(p.pos)) delete positions[id]
-    v = initial(v.p)
+    v = keepCanvas(v.p, v.screen)
   })
 }
 function exportProject(){
@@ -1955,25 +2133,31 @@ function exportNotes(){
   }
   downloadText(text.join('\n'),'.md','text/markdown;charset=utf-8')
 }
-let inboxGroup=0,inboxPage=0,inboxFilter=''
+let inboxExpanded=false,inboxGroup=0,inboxPage=0,inboxFilter='',inboxProject=''
 function reviewInbox(group,page=0){
+  if(inboxProject!==project().id) {
+    inboxExpanded=false
+    inboxProject=project().id
+    inboxFilter=''
+  }
   const groups=decisionSections(project())
   if(group==null)group=groups[0].length||!groups[1].length?0:1
   const labels=['需要你决定','项目记录','自动摘录']
   inboxGroup=group
   const qText=inboxFilter.trim().toLowerCase()
   const rawItems=groups[group]
-  const items=qText?rawItems.filter(({card:c})=>`${c.title||''} ${c.summary||''} ${topics[c.c]||''} ${c.origin||''}`.toLowerCase().includes(qText)):rawItems
+  const reduced=rawItems
+  const items=qText?rawItems.filter(({card:c})=>`${c.title||''} ${c.summary||''} ${topics[c.c]||''} ${c.origin||''}`.toLowerCase().includes(qText)):inboxExpanded?rawItems:reduced
   const pages=Math.max(1,Math.ceil(items.length/5))
   inboxPage=page=Math.min(pages-1,Math.max(0,page))
   const pageItems=items.slice(page*5,page*5+5)
   const titleKey=c=>String(c.title||'').trim().toLowerCase()
   const lockedTitles=new Set(Object.values(cards()).filter(c=>c.locked).map(titleKey))
-  const canBatch=e=>group!==2&&!e.other&&!e.card.locked&&!lockedTitles.has(titleKey(e.card))&&e.card.type!=='问题'&&e.bucket!=='review'&&e.state!=='探索中'
+  const canBatch=e=>group!==2&&(!e.card.speaker||e.card.speaker==='用户')&&!e.other&&!e.card.locked&&!lockedTitles.has(titleKey(e.card))&&e.card.type!=='问题'&&e.bucket!=='review'&&e.state!=='探索中'
   const batchIds=group!==2?pageItems.filter(canBatch).map(e=>e.id):[]
   const renderRow=({id,card:c,state,bucket,reason,other})=>{
     const tag=group===2?'自动摘录':group===1?(state==='探索中'?'探索中':'项目记录'):(state||'待核对')
-    const originLabel=c.origin?` · ${esc(c.origin)}`:''
+    const originLabel=[c.speaker,c.origin].filter(Boolean).map(x=>' · '+esc(x)).join('')
     const refText=Array.isArray(c.refs)&&c.refs.length?`${c.refs.length} 段出处`:'依据待补'
     const needsReview=!!other||(!c.locked && lockedTitles.has(titleKey(c)))
     const lockTag=reason?' · '+reason:needsReview?' · 与锁定卡同名':''
@@ -1984,19 +2168,22 @@ function reviewInbox(group,page=0){
     return `<div class="inbox-row">${btn('hit:'+esc(id)+':0',esc((topics[c.c]||'未分类')+' · '+c.title)+
       `<span class="dim"> · [${esc(tag)}${lockTag}]${originLabel} · ${refText}</span>`,'entry')}${group===0?'<p>'+esc((c.summary||'').slice(0,180))+'</p>':''}${counterpart}${group===1&&quick?'<details><summary>调整状态</summary>'+quick+'</details>':quick}</div>`
   }
-  const tabs=labels.map((name,i)=>btn('inbox:'+i,name,i===group?'solid':'outline')).join('')
+  const tabs=labels.map((name,i)=>btn('inbox:'+i,name+' ('+groups[i].length+')',i===group?'solid':'outline','aria-pressed="'+(i===group)+'"')).join('')
   const note=[items.length?'请先核对冲突或原话，再作决定。':'目前没有需要你决定的事项。','进展、提议与探索记录均保留，按需查阅。','同步时保留的原始摘录，无需逐条确认。'][group]
   const filterBar=`<div class="inbox-filter"><input id="inbox-filter-input" type="search" value="${esc(inboxFilter)}" placeholder="按关键词筛选本组记录" aria-label="按关键词筛选本组记录" autocomplete="off">${inboxFilter?btn('inboxClearFilter','清空','outline'):''}</div>`
   const batchBar=batchIds.length>1
     ? `<div class="inbox-batch" data-batch-ids="${esc(batchIds.join(','))}"><span class="dim">本页可批量处理 ${batchIds.length} 项：</span>${btn('inboxBatchConfirm','全部确认','green')}${btn('inboxBatchReject','全部驳回','outline')}</div>`
     : ''
-  modal('inbox','核对与资料','<div class="row" style="flex-wrap:wrap">'+tabs+'</div>'+filterBar+batchBar+'<p class="dim">'+note+'</p>'+
+  modal('inbox','核对与资料','<div class="row" style="flex-wrap:wrap">'+tabs+'</div>'+filterBar+
+    (!qText&&reduced.length<rawItems.length?btn('inboxExpand',inboxExpanded?'只看常规记录':'显示另 '+(rawItems.length-reduced.length)+' 条已移出、重复或系统记录','outline'):'')+batchBar+'<p class="dim">'+note+'</p>'+
     (pageItems.map(renderRow).join('')||(qText?'<p>没有匹配的记录。</p>':group?'<p>本组暂无内容。</p>':''))+
     (pages>1?'<div class="row">'+(page?btn('inbox:'+group+':'+(page-1),'上一页','green'):'')+
       '<small>'+(page+1)+' / '+pages+'</small>'+(page+1<pages?btn('inbox:'+group+':'+(page+1),'下一页','green push'):'')+'</div>':''))
   const filterEl=$('#inbox-filter-input')
   if(filterEl){
-    filterEl.oninput=()=>{
+    filterEl.addEventListener('compositionend',()=>filterEl.oninput())
+    filterEl.oninput=(event)=>{
+      if (event?.isComposing || !filterEl.isConnected) return
       const pos=filterEl.selectionStart
       inboxFilter=filterEl.value
       reviewInbox(group,0)
@@ -2130,13 +2317,14 @@ async function agentSessions(defaultProvider = 'codex'){
     actions.innerHTML='<button type="button" class="solid" id="ag-preview" '+(ids.length?'':'disabled')+'>预览所选会话</button>'
     $('#ag-preview').onclick=async()=>{
       actions.textContent='正在提取用户消息和助手正文…'
+      const approved = g.sessions.filter(t=>ids.includes(t.id)&&t.bytes>64*1024*1024).map(t=>t.id)
       const result = matchedCustom
-        ? await desktop.customSessions(matchedCustom.id, g.location, ids)
+        ? await desktop.customSessions(matchedCustom.id, g.location, ids, approved)
         : provider==='codex'
-          ? await desktop.codex(g.location,ids)
+          ? await desktop.codex(g.location,ids,approved)
           : provider==='workbuddy'
-            ? await desktop.workbuddy(g.location,ids)
-            : await desktop.antigravity(g.location,ids)
+            ? await desktop.workbuddy(g.location,ids,approved)
+            : await desktop.antigravity(g.location,ids,approved)
       if(!body.isConnected || seq!==revision)return
       if(result.error){actions.textContent=result.error;return}
       const valid=result.items.filter(t=>!t.error)
@@ -2208,7 +2396,7 @@ async function agentSessions(defaultProvider = 'codex'){
   group.onchange=()=>{
     const g=groups[group.value]
     $('#ag-location').textContent=g.location
-    list.innerHTML=g.sessions.map(t=>'<label><input type="checkbox" value="'+esc(t.id)+'"><span>'+esc(t.title)+'</span><small>'+esc(String(t.modified||'').slice(0,10))+'</small></label>').join('')
+    list.innerHTML=g.sessions.map(t=>'<label><input type="checkbox" value="'+esc(t.id)+'"><span>'+esc(t.title)+(t.bytes>64*1024*1024?' · '+(t.bytes/1048576).toFixed(1)+' MiB，勾选预览将分段读取':'')+'</span><small>'+esc(String(t.modified||'').slice(0,10))+'</small></label>').join('')
     update()
   }
   list.onchange=update
@@ -2318,7 +2506,7 @@ function versionList(){
   const key=p=>p.id || '示例/'+p.name
   for(const frame of [...milestones,...past].sort((a,b)=>(b.time||0)-(a.time||0))){
     const p=frame.data.projects.find(p=>key(p)===key(owner))
-    if(!p || (!frame.named && frame.data.projects[frame.v.p]!==p)) continue
+    if(!p || (!frame.named && (frame.syncProjectId ? frame.syncProjectId!==p.id : frame.data.projects[frame.v.p]!==p))) continue
     entries.push({p,label:(frame.named?'★ ':'变更前 · ')+frame.label+' · '+(frame.time?new Date(frame.time).toLocaleString('zh-CN'):'旧记录')})
   }
   return entries
@@ -2450,7 +2638,7 @@ function acceptSync(sync,selected,ai,names) {
     target.chunks=plan.kind==='rewrite'?[k]:[...target.chunks,k]
     binding.updated=target.updated=new Date().toLocaleString('zh-CN')
     addIdeas(owner,selected,k,ai,plan.indices)
-    if(selected.length) v={...initial(v.p),topic:selected[0].topic}
+    if(selected.length) v={...keepCanvas(v.p, 'canvas'),topic:selected[0].topic}
     draft=null
   })
 }
@@ -2597,14 +2785,19 @@ let mcpBusy = false
 let projectRuleStatus = null
 let projectRuleFor = ''
 
-if (desktop?.customAgents) {
-  desktop.customAgents('list').then((res) => {
-    customAgentsLoaded = true
-    if (res?.agents) cachedCustomAgents = res.agents
+async function loadSyncAgents() {
+  if (!desktop?.customAgents) return
+  try {
+    const res = await desktop.customAgents('list')
+    if (res?.agents) {
+      cachedCustomAgents = res.agents
+      customAgentsLoaded = true
+    }
     if (res?.presets) cachedAgentPresets = res.presets
     if (res?.status) cachedMcpStatus = res.status
-  }).catch(() => {})
+  } catch { /* Retry on the next scan. Built-in agents remain available. */ }
 }
+let syncAgentsReady = loadSyncAgents()
 
 async function refreshProjectRule(agentId) {
   if (!desktop?.projectRule || !agentId) {
@@ -2637,6 +2830,11 @@ async function refreshProjectRule(agentId) {
 function renderHub() {
   const hub = $('#tm-hub')
   if (!hub) return
+  const pageKey=JSON.stringify([project().id,v.screen,v.screen==='agent'?v.agentId:null])
+  if (hub.dataset.pageKey!==pageKey) {
+    hub.scrollTop=0
+    hub.dataset.pageKey=pageKey
+  }
   if (v.screen === 'agent') {
     hub.innerHTML = renderAgentScreen({
       project: project(),
@@ -2660,7 +2858,7 @@ function renderHub() {
     const focus=same&&hub.contains(document.activeElement)?document.activeElement:null
     const action=focus?.dataset.a
     const summary=focus?.matches('.hub-tools>summary')
-    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental, scanError:syncProblems.get(project()), customAgents: cachedCustomAgents })
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental:syncingIncremental===project(), scanError:syncProblems.get(project()), customAgents: cachedCustomAgents })
     if(open)hub.querySelector('.hub-tools').open=true
     const target=summary?hub.querySelector('.hub-tools>summary'):action&&
       [...hub.querySelectorAll('button[data-a]')].find(btn=>btn.dataset.a===action&&btn.getClientRects().length)
@@ -2851,7 +3049,7 @@ let pendingExternalSync = false
 async function checkExternalSync({ force = false } = {}) {
   if (!desktop?.checkSync || checkingSync) return
   if (!force) {
-    if (dialog || draft) {
+    if (dialog || draft || drag || ['impact','trial'].includes(v.detail)) {
       pendingExternalSync = true
       return
     }
@@ -2874,6 +3072,7 @@ async function checkExternalSync({ force = false } = {}) {
         z: v.z,
         x: v.x,
         y: v.y,
+        showAllCards:v.showAllCards,readPage:v.readPage,
         opened: v.opened || [], treePages: v.treePages || {}, treeFocus: v.treeFocus || '',
         folded: Array.isArray(v.folded) ? v.folded.slice() : [],
         id: v.id,
@@ -2910,9 +3109,7 @@ async function checkExternalSync({ force = false } = {}) {
 if (desktop?.checkSync) {
   desktop.onExternalChange?.((payload) => {
     Promise.resolve(checkExternalSync()).then(() => {
-      if (payload?.resumed && defaultSyncConfig(project()).enabled && !syncingIncremental && !dialog && !draft) {
-        runProjectIncrementalSync({ silent: true })
-      }
+      if (payload?.resumed) syncAllProjects(true)
     })
   })
   window.addEventListener('focus', () => checkExternalSync())
@@ -2922,17 +3119,41 @@ if (desktop?.checkSync) {
   setInterval(() => checkExternalSync(), 3500)
 }
 
-let syncingIncremental = false
+let syncingIncremental = null
 const syncProblems=new WeakMap()
-let lastAutoTickAt = 0
-async function runProjectIncrementalSync({ silent = false } = {}) {
-  if (!desktop?.scanBound || syncingIncremental) return
-  if (silent && (dialog || draft)) return
-  const pRef = project()
-  const cfg = defaultSyncConfig(pRef)
-  if (silent && !cfg.enabled) return
-  const tag = document.activeElement?.tagName
-  if (silent && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return
+const syncAllProjects = syncQueue(()=>data.projects, target=>runProjectIncrementalSync({silent:true,target}))
+function projectSyncLabel(p) {
+  if (!desktop?.scanBound) return ''
+  const cfg = defaultSyncConfig(p)
+  if (!cfg.enabled) return '自动同步已关闭'
+  if (syncProblems.has(p) || cfg.lastError) return '上次同步未完成'
+  const latest = syncDays(p.id).find(day=>day.lastAuto)
+  if (!latest) return '自动同步已开启 · 暂无自动记录'
+  const stamp = new Date(latest.lastAuto).toLocaleString('zh-CN',{
+    month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,
+  })
+  return '上次自动检查 '+stamp+' · 当日匹配 '+latest.matchedAuto+' 次'
+}
+function syncPaused() {
+  return readFailed || dialog || draft || drag || ['impact','trial'].includes(v.detail) || document.activeElement?.isContentEditable ||
+    ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)
+}
+async function runProjectIncrementalSync({ silent = false, target = project(), priorityId } = {}) {
+  if (!desktop?.scanBound || readFailed) return false
+  if (desktop.customAgents && !customAgentsLoaded) {
+    await syncAgentsReady
+    if (!customAgentsLoaded) await (syncAgentsReady = loadSyncAgents())
+    if (!data.projects.includes(target) || (!silent && project()!==target)) return false
+  }
+  if (syncingIncremental) {
+    if (!silent) notify('另一个同步任务正在运行，请稍后重试')
+    return false
+  }
+  const pRef = target
+  const revision = editRevision
+  const eligible = () => revision===editRevision && data.projects.includes(pRef) && !dialog && !draft &&
+    (silent ? !syncPaused() && defaultSyncConfig(pRef).enabled : project()===pRef)
+  if (silent && !eligible()) return false
 
   const cxBound = getBoundWorkspaces(pRef, 'codex')
   const agBound = getBoundWorkspaces(pRef, 'antigravity')
@@ -2949,15 +3170,16 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
   }
   if (!cxBound.workspacePaths.length && !cxBound.sessionIds.length && !agBound.workspacePaths.length && !agBound.sessionIds.length && !wbBound.workspacePaths.length && !wbBound.sessionIds.length && !hasCustomBound) {
     if (!silent) notify('请先导入历史对话，或在协作总览中添加监控目录')
-    return
+    return false
   }
 
-  syncingIncremental = true
-  lastAutoTickAt = Date.now()
+  syncingIncremental = pRef
   let outcome = {failed:true}
   if (!silent) draw()
   try {
+    const cursors = Object.fromEntries(Object.entries(sessionPages(pRef.id)).map(([k,page])=>[k,page?.next||'']))
     const scanRes = await desktop.scanBound({
+      cursors,
       provider: 'all',
       codexWorkspaces: cxBound.workspacePaths,
       codexSessionIds: cxBound.sessionIds,
@@ -2969,6 +3191,7 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       customSessionIds,
       limit: 20,
     })
+    if (!eligible()) { outcome = null; return false }
     if (!scanRes?.ok) {
       syncProblems.set(pRef,scanRes?.error||'增量扫描失败')
       if (!silent) notify(scanRes?.error || '增量扫描失败')
@@ -2976,9 +3199,8 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
     }
     outcome = null // Deferred scans do not count as completed attempts.
     // Automatic capture is always local, even when the project has a model configured.
-    if(project()!==pRef || dialog || draft || (silent&&!defaultSyncConfig(pRef).enabled))return
-    if((await desktop.checkSync()).changed){await checkExternalSync();return}
-    if(project()!==pRef || dialog || draft)return
+    if((await desktop.checkSync()).changed){await checkExternalSync();if(!silent)notify('已从共享仓库同步最新更新并刷新画布');return false}
+    if (!eligible()) return false
     outcome = {failed:true}
     syncProblems.delete(pRef)
     const prevErr = defaultSyncConfig(pRef).lastError
@@ -2991,7 +3213,8 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       customMatched += list.length
     }
     const matchedTotal = (scanRes.codex?.length || 0) + (scanRes.antigravity?.length || 0) + (scanRes.workbuddy?.length || 0) + customMatched
-    const working = snapshot({ projects: [project()] }).projects[0]
+    const working = snapshot({ projects: [pRef] }).projects[0]
+    working.topics ??= [...projectTopics(pRef,data.projects.indexOf(pRef))]
     const result = await runIncrementalSync(working, {
       codexSessions: scanRes.codex || [],
       antigravitySessions: scanRes.antigravity || [],
@@ -2999,9 +3222,9 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
       customSessions,
       aiEnabled: false,
     })
-    if (project() !== pRef || dialog || draft || (silent && !defaultSyncConfig(pRef).enabled)) {
+    if (!eligible()) {
       outcome = null
-      return
+      return false
     }
     const warning = scanWarning(scanRes)
     if (warning) {
@@ -3018,8 +3241,8 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
     const hasDataChange = result.newMessages > 0 || result.processedMessages > 0 || result.createdCards > 0
     let saved
     if (hasDataChange) {
-      saved = commit('增量同步绑定来源', () => {
-        const cur = project()
+      saved = commit(silent ? '自动同步 · '+pRef.name : '增量同步绑定来源', () => {
+        const cur = pRef
         cur.topics = working.topics
         cur.chats = working.chats
         cur.meta = working.meta
@@ -3031,19 +3254,19 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
         cur.cards = working.cards
         cur.organized = working.organized
         cur.syncConfig = working.syncConfig
-      })
+      }, data, capture(), silent ? pRef : null)
     } else {
-      project().syncConfig = working.syncConfig
+      pRef.syncConfig = working.syncConfig
       const metaChanged = !silent || working.syncConfig.lastError !== prevErr || matchedTotal !== prevMatched
       if (metaChanged) saved = save()
-      draw()
     }
     if (saved !== undefined) {
       if (saved === false) syncProblems.set(pRef,'本地保存失败，请勿关闭窗口')
       return
     }
+    if (!savePages(pRef.id,scanRes.pages)) syncProblems.set(pRef,'本机历史轮询进度保存失败，请检查可用空间')
     outcome = {failed:!result.ok, matched:matchedTotal, added:result.newMessages}
-    if (!silent || (!result.ok && working.syncConfig.lastError!==prevErr)) {
+    if (!silent || (project()===pRef && !result.ok && working.syncConfig.lastError!==prevErr)) {
       notify(`同步最近对话：${working.syncConfig.lastSummary}`)
     }
   } catch (err) {
@@ -3051,19 +3274,20 @@ async function runProjectIncrementalSync({ silent = false } = {}) {
     syncProblems.set(pRef,err?.message||'增量同步失败')
     if (!silent) notify(err?.message || '增量同步失败')
   } finally {
-    if (outcome) recordSync(pRef.id, {...outcome, manual:!silent})
-    syncingIncremental = false
-    draw()
+    if (outcome && !recordSync(pRef.id, {...outcome, manual:!silent})) {
+      syncProblems.set(pRef,'本机同步统计写入失败，请检查可用空间')
+    }
+    syncingIncremental = null
+    if ((!silent || project()===pRef) && !syncPaused()) draw()
+    else {
+      for (const button of root.querySelectorAll('[data-a="runIncrementalSync"]:disabled')) {
+        button.disabled = false
+        if (button.textContent==='正在同步对话…') button.textContent = '同步最近对话'
+      }
+    }
   }
 }
-if (desktop?.scanBound) {
-  setInterval(() => {
-    const cfg = defaultSyncConfig(project())
-    if (!cfg.enabled) return
-    if (Date.now() - lastAutoTickAt < cfg.intervalSec * 1000) return
-    runProjectIncrementalSync({ silent: true })
-  }, 10000)
-}
+if (desktop?.scanBound) setInterval(()=>syncAllProjects(),10000)
 
 function acceptChat() {
   if (!draft?.items) return
@@ -3087,7 +3311,7 @@ function acceptChat() {
       owner.topics=names
       addIdeas(owner,selected,saved,ai,plan.indices)
       owner.organized = { ...(owner.organized || {}), [saved]: Math.max(owner.organized?.[saved] || 0, (plan.indices.at(-1) ?? -1) + 1) }
-      v={...initial(v.p),screen:v.screen,agentId:v.agentId,topic:selected[0].topic}
+      v={...keepCanvas(v.p, v.screen),agentId:v.agentId,topic:selected[0].topic}
       draft=null
     })
   }
@@ -3097,7 +3321,7 @@ function acceptChat() {
     project().topics=names
     const k = project().chats.push([name,...rows])-1
     addIdeas(project(),selected,k,ai)
-    v = {...initial(v.p),topic:selected[0].topic}
+    v = {...keepCanvas(v.p, 'canvas'),topic:selected[0].topic}
     draft = null
   })
 }
@@ -3200,6 +3424,9 @@ function act(action) {
           '</div>'+
           '<div class="row end">'+btn('dismiss','开始使用','solid')+'</div>'+
         '</div>')
+    case 'inboxExpand':
+      inboxExpanded=!inboxExpanded
+      return reviewInbox(inboxGroup,0)
     case 'inboxClearFilter':{
       inboxFilter=''
       return reviewInbox(inboxGroup,0)
@@ -3235,7 +3462,8 @@ function act(action) {
             .map(
               (p, k) =>
                 '<div class="project-row">' +
-                btn('choose:' + k, esc(p.name) + (k === v.p ? ' ✓' : ''), 'entry project-pick') +
+                btn('choose:' + k, '<span>'+esc(p.name)+(k===v.p?' ✓':'')+
+                  (desktop?.scanBound?'<small class="project-sync-note">'+esc(projectSyncLabel(p))+'</small>':'')+'</span>', 'entry project-pick', k===v.p?'aria-current="true"':'') +
                 btn(
                   'askDeleteProject:' + k,
                   ico('trash'),
@@ -3358,6 +3586,8 @@ function act(action) {
       return go(initial(+b))
     case 'dismiss':
       return closeDialog()
+    case 'legacyUndo':return rewind(false,true)
+    case 'legacyRedo':return rewind(true,true)
     case 'undo':
       return rewind()
     case 'redo':
@@ -3382,13 +3612,19 @@ function act(action) {
       return go({x:0,y:0,z:100},false)
     case 'treeOverview':
       if (v.detail) return
-      return go({treeFocus:'',id:'',topic:-1,picked:[],x:0,y:0,z:100})
+      return go({treeFocus:'',showAllCards:false,id:'',topic:-1,picked:[],x:0,y:0,z:100})
     case 'treeFocus':
       if (v.detail) return
-      return go({treeFocus:b,id:'',topic:-1,picked:[],x:0,y:0,z:100,search:false})
+      return go({treeFocus:b,showAllCards:true,id:'',topic:-1,picked:[],x:0,y:0,z:100,search:false})
     case 'treeFold':
     case 'fold': {
       const id = a === 'fold' ? 't'+b : b
+      if(readingLayout){
+        const folds=new Set(v.readFolds||[])
+        if(folds.has(id))folds.delete(id)
+        else folds.add(id)
+        return go({readFolds:[...folds],id:'',picked:[],panel:false,x:0,y:0})
+      }
       const node = at(id)
       if (!node?.control) return
       const opening = node.control.getAttribute('aria-expanded') === 'false'
@@ -3456,7 +3692,7 @@ function act(action) {
     case 'guide':
       closeDialog()
       go({
-        ...initial(v.p),
+        ...keepCanvas(v.p, 'canvas'),
         search: true,
         query: ['所有操作都要可以撤回', '不能传到网上', '会员号'][v.p],
       })
@@ -3576,8 +3812,10 @@ function act(action) {
     case 'viewHub':
       return go({ screen: 'hub' }, false)
     case 'viewCanvas':
+      if (dialog) closeDialog()
       return go({ screen: 'canvas' }, false)
     case 'mcpGuide':
+      if (dialog) closeDialog()
       return openMcpScreen()
     case 'mcpInstall':
       return runMcpAction('install', b || 'all')
@@ -3918,7 +4156,26 @@ q.addEventListener('keydown', (e) => {
   }
 })
 root.addEventListener('keydown', (e) => {
-  if (dlg.inert)return
+  if (dlg.inert || e.isComposing) return
+  if (!dialog && e.target.matches?.('.sub-tabs [role=tab]') && ['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) {
+    e.preventDefault()
+    const tabs=[...e.target.parentElement.querySelectorAll('[role=tab]')]
+    const next=e.key==='Home'?0:e.key==='End'?tabs.length-1:
+      (tabs.indexOf(e.target)+(e.key==='ArrowLeft'?-1:1)+tabs.length)%tabs.length
+    tabs[next].click()
+    $('.sub-tabs [aria-selected=true]')?.focus({preventScroll:true})
+    return
+  }
+  if (dialog && e.key==='Tab') {
+    const tab=[...dlg.querySelectorAll('button,input,textarea,select,a[href],[tabindex]')]
+      .filter(el=>el.tabIndex>=0 && !el.disabled && el.getClientRects().length)
+    const edge=e.shiftKey?tab[0]:tab.at(-1)
+    if (tab.length && (document.activeElement===edge || !tab.includes(document.activeElement))) {
+      e.preventDefault()
+      ;(e.shiftKey?tab.at(-1):tab[0]).focus()
+    }
+    return
+  }
   if (e.key === 'Escape') {
     e.preventDefault()
     if (v.memory && !dialog) go({ memory: false }, false)
@@ -4021,7 +4278,7 @@ area.addEventListener('pointerleave', () => {
     applySpotlight('')
   }
 })
-let wheelTime = -Infinity, wheelRect
+let wheelTime = -Infinity, wheelRect, wheelIdleTimer = 0
 area.addEventListener(
   'wheel',
   (e) => {
@@ -4044,15 +4301,17 @@ area.addEventListener(
       wheelRect = area.getBoundingClientRect()
     }
     wheelTime = now
-    area.classList.toggle('fine-zoom', Math.abs(delta) < 40)
+    area.classList.add('fine-zoom')
+    clearTimeout(wheelIdleTimer)
+    wheelIdleTimer = setTimeout(() => area.classList.remove('fine-zoom'), 140)
     zoomAt(z, e.clientX - wheelRect.left, e.clientY - wheelRect.top)
     clearTimeout(zoomSaveTimer)
-    zoomSaveTimer = setTimeout(save, 350)
+    zoomSaveTimer = setTimeout(() => { if (!drag) save() }, 350)
   },
   { passive: false },
 )
 const points = new Map()
-let drag = null
+let drag = null, nodeDragRaf = 0
 const gap = (a, b) => [
   Math.abs(a.x - b.x) - (a.w + b.w) / 2,
   Math.abs(a.y - b.y) - (a.h + b.h) / 2,
@@ -4118,6 +4377,10 @@ area.addEventListener('pointerdown', (e) => {
     return
   }
   if (points.size > 1) return
+  if (zoomSaveTimer) {
+    clearTimeout(zoomSaveTimer)
+    zoomSaveTimer = 0
+  }
   drag = {
     ...pos,
     id: el?.dataset.id,
@@ -4125,7 +4388,7 @@ area.addEventListener('pointerdown', (e) => {
     startTx: stageTx,
     startTy: stageTy,
     ready: e.pointerType !== 'touch',
-    coords: layout.map((n) => [n.x, n.y]),
+    coords: el ? layout.map((n) => [n.x, n.y]) : null,
   }
   if (!el && (v.box || e.shiftKey) && !v.detail) {
     drag.select = true
@@ -4162,19 +4425,28 @@ area.addEventListener('pointermove', (e) => {
   if (drag.id && !drag.ready) drag.id = ''
   area.classList.add('dragging')
   if (drag.id) {
-    layout.forEach((n, i) => {
-      const moving = n.id === drag.id
-      n.x = drag.coords[i][0] + (moving ? dx / stageScale : 0)
-      n.y = drag.coords[i][1] + (moving ? dy / stageScale : 0)
-    })
-    settle(at(drag.id))
-    renderPositions()
+    drag.pendingDx = dx
+    drag.pendingDy = dy
+    if (!nodeDragRaf) {
+      nodeDragRaf = requestAnimationFrame(() => {
+        nodeDragRaf = 0
+        if (!drag || !drag.id) return
+        const pdx = drag.pendingDx, pdy = drag.pendingDy
+        layout.forEach((n, i) => {
+          const moving = n.id === drag.id
+          n.x = drag.coords[i][0] + (moving ? pdx / stageScale : 0)
+          n.y = drag.coords[i][1] + (moving ? pdy / stageScale : 0)
+        })
+        settle(at(drag.id))
+        renderPositions()
+      })
+    }
   } else {
     v.x = drag.old.x + dx
     v.y = drag.old.y + dy
     stageTx = drag.startTx + dx
     stageTy = drag.startTy + dy
-    paintStage()
+    schedulePaint()
   }
 })
 function finish(e) {
@@ -4201,10 +4473,31 @@ function finish(e) {
     draw(false)
     return
   }
+  if (nodeDragRaf) {
+    cancelAnimationFrame(nodeDragRaf)
+    nodeDragRaf = 0
+    if (d.id && d.coords) {
+      const pdx = d.pendingDx || 0, pdy = d.pendingDy || 0
+      layout.forEach((n, i) => {
+        const moving = n.id === d.id
+        n.x = d.coords[i][0] + (moving ? pdx / stageScale : 0)
+        n.y = d.coords[i][1] + (moving ? pdy / stageScale : 0)
+      })
+      settle(at(d.id))
+      renderPositions()
+    }
+  }
+  if (paintRaf) {
+    cancelAnimationFrame(paintRaf)
+    paintRaf = 0
+    paintStage()
+  }
   if (!d.id) {
     views.push(d.old)
-    if (!d.span) draw(false)
-    save()
+    if (views.length > 80) views.shift()
+    if (!$('#tm-nav [data-a=back]')) $('#tm-nav').insertAdjacentHTML('afterbegin', viewButtons())
+    clearTimeout(zoomSaveTimer)
+    zoomSaveTimer = setTimeout(() => { if (!drag) save() }, 350)
     return
   }
   commit('移动卡片', () => {
@@ -4356,7 +4649,7 @@ function adoptChange() {
           edge[2] = edge[1] === 'rule' ? '符合' : '待调整'
         else edge[2] = '待复核'
       }
-      v = { ...initial(v.p), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
+      v = { ...keepCanvas(v.p, 'canvas'), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
     },
     data,
     v.original || capture(),
@@ -5150,7 +5443,7 @@ async function growGlobal() {
       }
       branchText.value = ''
       drafts.delete(branchText.dataset.key)
-      v = { ...initial(v.p), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
+      v = { ...keepCanvas(v.p, 'canvas'), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
     })
   } catch (err) {
     notify('AI 全局分析失败：' + (err instanceof Error ? err.message : '请重试'))
@@ -5241,7 +5534,7 @@ async function grow(merge) {
     for (const parent of parents)
       p.edges.push([parent, id, merge ? '合并为' : '续写'])
     branchText.value = ''
-    v = { ...initial(v.p), id, picked: [id], z:v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
+    v = { ...keepCanvas(v.p, 'canvas'), id, picked: [id], z:v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
   })
 }
 // INLINE_CONTROLS

@@ -229,7 +229,7 @@ export function branchRelations(node,tree,p) {
     function walk(n){
       if(n.kind==='card'){
         groupOf.set(n.id,sibling)
-        for(const [k] of p.cards[n.id].refs||[])chats.add(k)
+        for(const [k] of p.cards[n.id]?.refs||[])chats.add(k)
       }
       n.children.forEach(walk)
     }

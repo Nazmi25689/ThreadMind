@@ -28,6 +28,9 @@ try {
     Write-Output "Passed $($test.Name)"
     $passes++
   }
+  node scripts/benchmark-sync-cycles.mjs
+  if($LASTEXITCODE -ne 0){throw 'Sync cycle benchmark failed'}
+  $passes++
   foreach($target in 'web','desktop'){
     node "scripts/verify-$target.cjs"
     if($LASTEXITCODE -ne 0){throw "$target verification failed"}

@@ -65,7 +65,7 @@ export function planIncrementalSessions(project, sessions, provider) {
   return plans
 }
 
-const TRIVIAL_RE = /^(?:好|好的|可以|行|嗯|收到|谢谢|没问题|继续|开始|改吧|现在就改|下一步|就这么设计|记录进思绪|存进思绪|读取思绪|我要桌面版|实现这个功能(?:[，,\s]*开始)?|ok|okay|yes|no|sure|done|thanks|继续吧|开始吧)[。.!！?？\s]*$/i
+const TRIVIAL_RE = /^(?:好|好的|可以|行|嗯|收到|谢谢|没问题|继续|开始|改吧|现在就改|下一步|就这么设计|记录进思绪|存进思绪|读取思绪|实现这个功能(?:[，,\s]*开始)?|ok|okay|yes|no|sure|done|thanks|继续吧|开始吧)[。.!！?？\s]*$/i
 
 function cleanTitleText(text) {
   const stripped = String(text || '')
@@ -82,21 +82,8 @@ function normDedupeText(text) {
     .normalize('NFKC')
     .replace(/\*{2,}|__|`/g, '')
     .replace(/[\r\n\s]+/g, ' ')
-    .replace(/[。.!！?？；;，,、：:\s]+$/g, '')
+    .replace(/[。.!！；;，,、：:\s]+$/g, '')
     .trim()
-    .toLowerCase()
-}
-
-function bigramSet(text) {
-  const s = text.replace(/\s/g, '').slice(0, 240)
-  return new Set(Array.from({ length: Math.max(0, s.length - 1) }, (_, i) => s.slice(i, i + 2)))
-}
-
-function diceScore(a, b) {
-  if (!a.size || !b.size) return 0
-  let n = 0
-  for (const g of a) if (b.has(g)) n++
-  return n < 3 ? 0 : (2 * n) / (a.size + b.size)
 }
 
 export function extractOfflineCandidates(deltaLines, topicIndex = 0) {
@@ -104,25 +91,30 @@ export function extractOfflineCandidates(deltaLines, topicIndex = 0) {
   for (let i = 0; i < (deltaLines || []).length; i++) {
     const raw = String(deltaLines[i] || '').trim()
     if (!raw || isEnvInjectionText(raw)) continue
-    const isUser = /^用户\s*[：:]/.test(raw)
-    const body = raw.replace(/^(?:用户|AI)\s*[：:]\s*/, '').trim()
+    const isUser = /^(用户|user)\s*[：:]/i.test(raw)
+    const body = raw.replace(/^(?:用户|AI|user|assistant)\s*[：:]\s*/i, '').trim()
     if (!body || TRIVIAL_RE.test(body)) continue
     // In offline incremental mode, prioritize user statements or explicit decisions/constraints
     if (!isUser && !/(?:决定|确定|必须|严禁|不能|不要|改为|采用|否决|暂缓)/.test(body)) continue
     // Keep each speaker's row until card deduplication can merge the references.
 
     let type = '想法'
-    if (/(?:严禁|必须|红线|不能|不要|不可|绝不)/.test(body)) type = '约束'
+    const question = /[?？]\s*$/.test(body) || /^(?:请问|是否|能否|可不可以|要不要|为什么|怎么才能)/.test(body)
+    const tentative = /(?:尚未|还没|没有|未曾|暂未|并未|暂不|还不|不太|不能|无法|并不|未|不)(?:最终|完全|正式)?(?:确定|决定|拍板)|(?:是否|要不要|考虑|可能|假设|打算|建议)(?:先|再|考虑)?(?:采用|改为|定为|确认)/.test(body) || /^(?:建议|可以考虑|假如|如果|先试试|暂不确定|还没决定|尚未决定|我在考虑)/.test(body)
+    if (question) type = '问题'
+    else if (!isUser) type = '想法'
+    else if (/(?:待办|下一步|还需要|待验证|待确认|尚未确认|未经确认)/.test(body)) type = '待办'
+    else if (tentative) type = '想法'
+    else if (/(?:严禁|必须|红线|不能|不要|不可|绝不|不得|禁止)/.test(body)) type = '约束'
     else if (/(?:决定|确定|确认|改为|采用|定为|拍板|否决|暂缓)/.test(body)) type = '决策'
-    else if (/[?？]/.test(body)) type = '问题'
-    else if (/(?:待办|下一步|还需要|待验证|待确认)/.test(body)) type = '待办'
 
     const title = cleanTitleText(body)
     if (!title) continue
     items.push({
       topic: topicIndex,
       type,
-      title,
+      title:isUser ? title : "AI 提议 · "+title,
+      speaker:isUser?"用户":"AI",
       summary: body.slice(0, 220),
       lines: [i + 1],
     })
@@ -149,28 +141,18 @@ function findSessionOrigin(project, k) {
   return { provider: 'import', sessionId: '' }
 }
 
-function findDuplicateCard(cards, title, summary, type = '') {
+// Similar sentences may change just one digit, unit or negation. Never use
+// fuzzy overlap for destructive deduplication. Preserve ambiguous candidates.
+function findDuplicateCard(cards, title, summary, type, topic, speaker) {
   const titleKey = normDedupeText(title)
   const sumKey = normDedupeText(summary)
-  const sumGrams = sumKey.length >= 12 ? bigramSet(sumKey) : null
+  if (!sumKey || summary.length >= 220) return null
   for (const [id, c] of Object.entries(cards || {})) {
-    const cTitle = normDedupeText(c?.title)
-    const cSum = normDedupeText(c?.summary)
-    if (cTitle === titleKey && cSum === sumKey) {
-      return { id, card: c, locked: c.locked === true }
-    }
-    // High-similarity dedup only for unlocked non-history cards; never swallow conflicts with locked cards.
-    if (
-      sumGrams &&
-      c?.locked !== true &&
-      !/已否决|已替代|暂缓/.test(c?.state || '') &&
-      cSum.length >= 12 &&
-      (c?.type === type || id.startsWith('inc_'))
-    ) {
-      const sim = diceScore(sumGrams, bigramSet(cSum))
-      if (sim >= 0.88) {
-        return { id, card: c, locked: false }
-      }
+    if (!c || (c.speaker||"用户")!==speaker || c.type!==type || c.c!==topic || /已否决|已替代|暂缓/.test(c.state || '')) continue
+    if (normDedupeText(c.summary)!==sumKey) continue
+    const sameTitle = normDedupeText(c.title)===titleKey
+    if (sameTitle || (!c.locked && sumKey.length>=12 && id.startsWith('inc_'))) {
+      return {id, card:c, locked:c.locked===true}
     }
   }
   return null
@@ -247,6 +229,7 @@ export async function runIncrementalSync(
     for (const k of changed) if (!ingestedChats.includes(k)) ingestedChats.push(k)
   }
 
+
   // Gather ALL bound session chats that have pending unorganized messages (includes prior failures!)
   const candidateChatIndices = new Set(ingestedChats)
   for (const mapKey of ['codex', 'antigravity', 'workbuddy']) {
@@ -294,12 +277,29 @@ export async function runIncrementalSync(
             const itemTitle = String(item?.title || '').trim()
             const itemSummary = String(item?.summary || '').trim()
             if (!itemTitle || !itemSummary) continue
-            const dup = findDuplicateCard(project.cards, itemTitle, itemSummary, item.type || '想法')
+            let topicIdx = 0
+            if (Number.isInteger(item.topic) && project.topics[item.topic]) {
+              topicIdx = item.topic
+            } else if (typeof item.topic === 'string' && item.topic.trim()) {
+              const found = project.topics.findIndex((t) => t.toLowerCase() === item.topic.trim().toLowerCase())
+              topicIdx = found >= 0 ? found : 0
+            }
+
             const refs = (Array.isArray(item.lines) ? item.lines : [1])
               .map((n) => chunk.indices[n - 1])
               .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < total)
               .map((idx) => [k, idx])
 
+            const roles=new Set(refs.map(([chat,row])=>/^(AI|assistant)\s*[：:]/i.test(project.chats[chat]?.[row+1])?'AI':'用户'))
+            const speaker=roles.size>1?'混合':[...roles][0]||'未知'
+            const type=speaker==='AI' && ['决策','约束'].includes(item.type) ? '想法' : item.type || '想法'
+            // An exact assistant echo of an already quoted user line in this
+            // conversation is additional evidence, never a new decision.
+            const echo = speaker==='AI' && !canUseAi && Object.values(project.cards).find(c=>
+              c.speaker==='用户' && !c.locked && c.c===topicIdx && c.summary===itemSummary &&
+              c.refs?.some(([chat,row])=>chat===k && /^用户[：:]/.test(project.chats[chat][row+1]) &&
+                project.chats[chat][row+1].slice(3).trim()===itemSummary))
+            const dup = echo ? {card:echo} : findDuplicateCard(project.cards,itemTitle,itemSummary,type,topicIdx,speaker)
             if (dup) {
               skippedDuplicates++
               if (!dup.locked && refs.length) {
@@ -312,18 +312,10 @@ export async function runIncrementalSync(
               continue
             }
 
-            let topicIdx = 0
-            if (Number.isInteger(item.topic) && project.topics[item.topic]) {
-              topicIdx = item.topic
-            } else if (typeof item.topic === 'string' && item.topic.trim()) {
-              const found = project.topics.findIndex((t) => t.toLowerCase() === item.topic.trim().toLowerCase())
-              topicIdx = found >= 0 ? found : 0
-            }
-
             const cid = 'inc_' + uuid().replace(/-/g, '').slice(0, 12)
             project.cards[cid] = {
               c: topicIdx,
-              type: item.type || '想法',
+              type,speaker,
               title: itemTitle,
               summary: itemSummary,
               refs,
@@ -349,7 +341,7 @@ export async function runIncrementalSync(
   }
 
   cfg.lastRunAt = now()
-  cfg.lastError = failed.length ? `${failed[0].title}：${failed[0].error}` : ''
+  cfg.lastError = failed.map(item=>`${item.title}：${item.error}`).join('。')
   if (newMessages === 0 && processedMessages === 0 && !failed.length) {
     cfg.lastSummary = '无新增消息'
   } else {
