@@ -4,6 +4,12 @@
 
 > **环境要求**：Windows x64 桌面端免安装双击即用；**启用 MCP 共享记忆与生命周期钩子需本机安装 Node.js 22.5+**（使用内置 `node:sqlite`，零外部依赖）。
 
+## 3 分钟快速上手（下载即用）
+
+1. 前往 [Releases 最新版](https://github.com/Nazmi25689/ThreadMind/releases/latest) 下载 `ThreadMind-win-x64-*.zip`，**解压整个文件夹**（不要只复制单个 `.exe`），双击 `ThreadMind.exe` 启动。
+2. 如 Windows Defender SmartScreen 提示「未识别的应用」，点 **「更多信息 → 仍要运行」**（开源免费工具暂未购买商业代码签名证书）。
+3. **跨 Agent 共享记忆**：先在终端运行 `node -v` 确认本机已安装 **Node.js 22.5+**（若未安装或版本过低，请从 [nodejs.org](https://nodejs.org/) 下载 LTS 版）；再打开软件左侧 **「MCP 仓库」→ 点击「一键接入」**（会自动备份原配置为 `.threadmind.bak`），最后重启或重连你的 Agent（Codex / Antigravity / WorkBuddy / Claude Code）即可生效。
+
 ## 核心特性
 
 - **多 Agent 协作总览（气泡模块化界面）**：一眼看清当前项目连接了哪些 Agent，用颜色区分状态（🟢 主力使用中 / 🟠 交接中 / 🔵 已同步 / ⚪ 待命），顶部展示**记忆健康与 Token 治理看板**（活跃/试用/待复核/已归档分布、累计节省 Token 与过滤次数）。
@@ -67,6 +73,17 @@ cd app/frontend
 npm.cmd run build:web
 & .\scripts\package-windows.ps1
 ```
+
+## 常见问题（FAQ）
+
+- **Q：`node -v` 低于 22.5，或提示找不到 `node:sqlite` 怎么办？**
+  请升级到 **Node.js 22.5+**（推荐直接装 [nodejs.org](https://nodejs.org/) 的最新 LTS 版），重启终端与 Agent 客户端后重新点击软件内的「一键接入」。
+- **Q：我的数据存在哪里？会上传云端吗？**
+  全部保存在本机 `%APPDATA%\ThreadMind\memory.db`（纯本地离线，应用内不接入任何 AI 模型或云端接口）。数据库文件**未加密**，请勿直接对外分享该文件。
+- **Q：怎么卸载并恢复原来的 Agent 配置？**
+  在软件左侧「MCP 仓库」里点击卸载即可自动清理注入项；如需手动还原，每个被修改的配置文件同目录下都留有 `.threadmind.bak` 备份，覆盖回去即可。
+- **Q：安装或使用时卡住了去哪里反馈？**
+  欢迎直接 [提交 Issue](https://github.com/Nazmi25689/ThreadMind/issues/new/choose)，附上你的 Windows 版本、`node -v` 输出、使用的 Agent 和卡住的步骤截图，我们会优先修复。
 
 ## 相关文档
 
