@@ -47,8 +47,7 @@ module.exports=async function verify(wc,reopen,file) {
     if($('#tm-chat').hidden)throw Error('Chat module hidden')
     const orbCanvas=$('#chat-orb-canvas')
     if(!orbCanvas || orbCanvas.getBoundingClientRect().width<40)throw Error('Missing 3D orb canvas')
-    if($('#tm-chat').classList.contains('is-chatting'))throw Error('Expected idle orb state')
-    if(document.querySelectorAll('[data-example]').length<5)throw Error('Missing chat example chips')
+    if($('#ask-form')||$('#ask-input')||$('#ask-panel'))throw Error('Ask UI should be removed')
     click('project'); click('createProject')
     $('#new-project').value='桌面回读验证'; click('saveProject')
     click('viewChat')
@@ -337,7 +336,6 @@ module.exports=async function verify(wc,reopen,file) {
     click('viewChat')
     checkDark('chat root', '#tm-shop')
     checkDark('chat bar', '.bar.paper')
-    checkDark('chat form', '#ask-form')
     // Switch back to light and verify restoration
     click('menu')
     const sel2 = $('#tm-theme')

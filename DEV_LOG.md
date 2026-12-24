@@ -338,3 +338,13 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 已绑定会话按最近更新与历史轮询分批读取。普通操作按所属项目撤销重做，结构变更保留工作区顺序。修正 AI 提议与问题误分类、中文输入中断、切换页面滚动残留、关闭草稿后同步暂停及画布首帧越界。详见 [RC3 功能与界面复核](docs/RC3功能与界面复核.md)。
 
 41 项发布脚本通过，零跳过。隔离桌面和发行版复测各覆盖 21 个界面与 3 组尺寸主题。600 次并发写入、10,080 轮模拟、67 段会话目录、5,000 项分页模拟通过。最终包 ThreadMind-win-x64-20261221-172513.zip，ZIP 完整性通过，SHA256 为 12a741197e450dd55d89d1c1e4ad9cd1c3a5a6d813fabc9177d29123c45f5ff4。RC1 111805 保留运行，未替换已安装 MCP，未在真实工作区执行升级。源码尚未提交。
+
+## 2026-12-24 · 移除可视化询问 + 自动生效钩子
+
+- **移除可视化询问**：删除 3D 粒子球界面内的「向思绪提问」问答面板（`project-ask.js`、`question-evidence.js` 及 `#ask-*` DOM/CSS/测试断言）；「思绪对话」改名为「3D 粒子球」，保留旋转粒子球与想法气泡作为纯视觉展示，不再触发模型调用。后端 `/api/ai/ask` 暂留未接 UI。
+- **自动生效（生命周期钩子）**：新增 `server/threadmind-hook.mjs`：
+  - `session-start`：按 cwd/workspacePaths 匹配项目，输出 Antigravity `injectSteps.systemMessage`、Codex / WorkBuddy `hookSpecificOutput.additionalContext`，自动注入最新停点、红线计数与接手规则；
+  - `stop`（Antigravity / WorkBuddy）：会话超过 60 秒且本轮没有新停点时，提醒一次调用 `threadmind_save_checkpoint`（只提醒一次、防循环；Codex Stop 仅放行）；已有新停点则静默；
+  - `initialize` 返回 `instructions` 自动接手包，覆盖没有钩子的 MCP 客户端；
+  - `mcp-installer` 一键接入同时写入 `~/.gemini/config/hooks.json`、`$CODEX_HOME/hooks.json`、`~/.codebuddy/settings.json`（保留原配置并备份 `.threadmind.bak`），卸载同步清理；`resolveNodePath` 优先稳定系统 Node，避免落到其他应用版本化运行时。本机三端钩子已启用。
+- **验证**：typecheck 通过；`verify:desktop` 全绿（UI audit 16 surfaces、粒子球纯视觉、无询问 UI 等）；`verify-hooks`（新增）、`verify-mcp`、`verify-mcp-installer`、`verify-mcp-budget`、`verify-custom-agents` 通过；用真实库副本冒烟验证「盐城比赛」自动接手包输出正确。未重打发行包。

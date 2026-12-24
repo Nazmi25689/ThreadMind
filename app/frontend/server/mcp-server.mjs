@@ -112,6 +112,53 @@ function projectCandidateList(projects) {
   }))
 }
 
+export function projectWorkspacePaths(p) {
+  const set = new Set(projectWorkspaces(p))
+  if (p?.workspacePath) set.add(String(p.workspacePath).trim())
+  for (const w of Array.isArray(p?.workspaces) ? p.workspaces : []) {
+    if (typeof w === 'string' && w.trim()) set.add(w.trim())
+  }
+  return [...set].filter(Boolean)
+}
+
+const normalizeFsPath = (value) => String(value || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+
+export function findProjectByPaths(state, paths = []) {
+  const wanted = (Array.isArray(paths) ? paths : [paths]).map(normalizeFsPath).filter(Boolean)
+  if (!wanted.length) return null
+  for (const p of state?.data?.projects || []) {
+    for (const ws of projectWorkspacePaths(p)) {
+      const w = normalizeFsPath(ws)
+      if (!w) continue
+      if (wanted.some((path) => path === w || path.startsWith(w + '/'))) return p
+    }
+  }
+  return null
+}
+
+export function autoBriefing(state, project, agent = 'agent') {
+  const p = project
+  if (!p) {
+    return '思绪（ThreadMind）已连接本地共享记忆。开工前调用 threadmind_get_handoff 了解项目停点与红线；阶段完成或结束前调用 threadmind_save_checkpoint 保存停点。'
+  }
+  const handoffs = Array.isArray(p.handoffs) ? p.handoffs : []
+  const last = handoffs[handoffs.length - 1]
+  const cards = Object.values(p.cards || {})
+  const lockedCount = (Array.isArray(p.limits) ? p.limits.length : 0) + cards.filter((c) => c?.locked && ['已确认', '执行中', '已完成'].includes(normalizeCardState(c.state))).length
+  const lines = [`【思绪 ThreadMind · 自动接手】项目「${p.name}」${p.id ? `（ID: ${p.id}）` : ''}`]
+  if (last) {
+    const when = String(last.at || '').slice(0, 16).replace('T', ' ')
+    lines.push(`最新停点：${last.agentName || last.agent || '未知'}${last.taskName ? ' · ' + last.taskName : ''}${last.stage ? ' · ' + last.stage : ''}${when ? '（' + when + '）' : ''} —— ${brief(last.currentTask || '（未填写当前任务）', 160)}`)
+    const next = (Array.isArray(last.nextSteps) ? last.nextSteps : []).filter(Boolean).slice(0, 2)
+    if (next.length) lines.push('下一步：' + next.map((s) => brief(s, 120)).join('；'))
+  } else {
+    lines.push('最新停点：暂无，等待第一位 Agent 写入交接。')
+  }
+  lines.push(`已登记：锁定红线/硬约束 ${lockedCount} 条，记忆卡片 ${cards.length} 张。待确认卡不算现行决定。`)
+  lines.push(`规则：需要细节时调用 threadmind_get_handoff（project: "${p.name}"）；改代码或查历史前用 threadmind_get_context；阶段完成或结束前必须调用 threadmind_save_checkpoint（project: "${p.name}", agent: "${agent}"）写清当前任务、已完成、下一步与验证。`)
+  return lines.join('\n')
+}
+
 function resolveProject(state, query, { strict = false } = {}) {
   const projects = state?.data?.projects || []
   if (!projects.length) return { ok: false, error: '当前仓库暂无项目。', candidates: [] }
@@ -1583,6 +1630,15 @@ export function handleRpc(db, msg) {
   if (method === 'notifications/initialized') return null
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} }
   if (method === 'initialize') {
+    let instructions = ''
+    try {
+      const state = readWorkspace(db)
+      if (state) {
+        const cwd = process.cwd()
+        const project = findProjectByPaths(state, [cwd]) || state.data?.projects?.[state.v?.p ?? 0] || null
+        instructions = autoBriefing(state, project, process.env.THREADMIND_AGENT || 'agent')
+      }
+    } catch {}
     return {
       jsonrpc: '2.0',
       id,
@@ -1590,6 +1646,7 @@ export function handleRpc(db, msg) {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
         serverInfo: { name: 'threadmind-mcp', version: '1.0.0-rc.3' },
+        ...(instructions ? { instructions } : {}),
       },
     }
   }

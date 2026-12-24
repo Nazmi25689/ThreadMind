@@ -197,11 +197,13 @@ async function start(){
     return {canceled:false,path:result.filePaths[0].replace(/\\/g,'/')}
   })
   const stableMcpScript=mcpInstaller.syncStableMcpScript(path.join(__dirname,'../server/mcp-server.mjs'),app.getPath('userData'))
+  const stableHookScript=mcpInstaller.syncStableHookScript(path.join(__dirname,'../server/threadmind-hook.mjs'),app.getPath('userData'))
   const mcpOpts={
     homeDir:app.getPath(testing?'userData':'home'),
     codexHome,
     dbPath:file,
     mcpScript:stableMcpScript,
+    hookScript:stableHookScript,
     nodePath:mcpInstaller.resolveNodePath()
   }
   const getMcpOpts=()=>({...mcpOpts,customAgents:customAgentsMod.loadCustomAgents(customAgentsFile)})

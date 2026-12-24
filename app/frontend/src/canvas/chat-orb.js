@@ -80,7 +80,7 @@ export function extractIdeaBubbles(project) {
       { text: '项目核心记忆', tone: 'done' },
       { text: '关键约束与红线', tone: 'locked' },
       { text: '跨对话原话溯源', tone: 'pending' },
-      { text: '随时提问与追问', tone: 'done' },
+      { text: '下一步待办', tone: 'done' },
     ]
   }
   return unique
@@ -101,8 +101,6 @@ export function createChatOrb({
   bubblesEl,
   titleEl,
   subEl,
-  compactTitleEl,
-  compactStateEl,
 }) {
   const spherePts = buildSpherePoints(FIB_COUNT)
   const dustPts = buildDustPoints(DUST_COUNT)
@@ -110,8 +108,6 @@ export function createChatOrb({
   const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
 
   let visible = false
-  let chatting = false
-  let thinking = false
   let rafId = 0
   let lastTs = 0
   let rotY = 0.45
@@ -162,8 +158,8 @@ export function createChatOrb({
   function resizeCanvas() {
     if (!canvas || !ctx) return { w: 0, h: 0 }
     const rect = canvas.getBoundingClientRect()
-    const w = Math.max(1, Math.round(rect.width || (chatting ? 56 : 320)))
-    const h = Math.max(1, Math.round(rect.height || (chatting ? 56 : 260)))
+    const w = Math.max(1, Math.round(rect.width || 320))
+    const h = Math.max(1, Math.round(rect.height || 260))
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const needW = Math.round(w * dpr)
     const needH = Math.round(h * dpr)
@@ -203,12 +199,12 @@ export function createChatOrb({
     const pal = palette()
     const cx = w / 2
     const cy = h / 2
-    const radius = Math.max(18, Math.min(w, h) * (chatting ? 0.39 : 0.34))
+    const radius = Math.max(18, Math.min(w, h) * 0.34)
     const fov = radius * 3.8
     const time = ts * 0.001
 
     // Holographic core glow
-    const pulse = 1 + Math.sin(time * (thinking ? 4.8 : 1.7)) * (thinking ? 0.14 : 0.05)
+    const pulse = 1 + Math.sin(time * 1.7) * 0.05
     const grad = ctx.createRadialGradient(cx, cy, radius * 0.08, cx, cy, radius * 1.32 * pulse)
     grad.addColorStop(0, pal.coreInner)
     grad.addColorStop(1, pal.coreOuter)
@@ -218,11 +214,9 @@ export function createChatOrb({
     ctx.fill()
 
     // Orbital telemetry rings
-    drawRing(cx, cy, radius * 1.18, 0.34, -0.26, rotY * 0.55, pal.ring, chatting ? 1 : 1.25)
-    drawRing(cx, cy, radius * 1.07, 0.62, 0.42, -rotY * 0.38, pal.ring2, chatting ? 0.9 : 1)
-    if (!chatting) {
-      drawRing(cx, cy, radius * 1.31, 0.22, 0.08, rotY * 0.2, pal.ring2, 0.85)
-    }
+    drawRing(cx, cy, radius * 1.18, 0.34, -0.26, rotY * 0.55, pal.ring, 1.25)
+    drawRing(cx, cy, radius * 1.07, 0.62, 0.42, -rotY * 0.38, pal.ring2, 1)
+    drawRing(cx, cy, radius * 1.31, 0.22, 0.08, rotY * 0.2, pal.ring2, 0.85)
 
     const cosY = Math.cos(rotY + pointerX * 0.22)
     const sinY = Math.sin(rotY + pointerX * 0.22)
@@ -261,22 +255,20 @@ export function createChatOrb({
     projected.sort((a, b) => b.rz - a.rz)
 
     // Subtle constellation links on front hemisphere when large
-    if (!chatting) {
-      ctx.lineWidth = 0.65
-      const step = 4
-      for (let i = 0; i < projected.length - step; i += step) {
-        const a = projected[i]
-        const b = projected[i + step]
-        if (a.rz > 0.15 || b.rz > 0.15) continue
-        const dx = a.sx - b.sx
-        const dy = a.sy - b.sy
-        if (dx * dx + dy * dy < radius * radius * 0.22) {
-          ctx.strokeStyle = `rgba(${pal.main[0]}, ${pal.main[1]}, ${pal.main[2]}, 0.11)`
-          ctx.beginPath()
-          ctx.moveTo(a.sx, a.sy)
-          ctx.lineTo(b.sx, b.sy)
-          ctx.stroke()
-        }
+    ctx.lineWidth = 0.65
+    const step = 4
+    for (let i = 0; i < projected.length - step; i += step) {
+      const a = projected[i]
+      const b = projected[i + step]
+      if (a.rz > 0.15 || b.rz > 0.15) continue
+      const dx = a.sx - b.sx
+      const dy = a.sy - b.sy
+      if (dx * dx + dy * dy < radius * radius * 0.22) {
+        ctx.strokeStyle = `rgba(${pal.main[0]}, ${pal.main[1]}, ${pal.main[2]}, 0.11)`
+        ctx.beginPath()
+        ctx.moveTo(a.sx, a.sy)
+        ctx.lineTo(b.sx, b.sy)
+        ctx.stroke()
       }
     }
 
@@ -284,9 +276,9 @@ export function createChatOrb({
       const { sx, sy, rz, scale, p } = item
       const rgb = p.tone === 'ok' ? pal.ok : p.tone === 'accent' ? pal.accent : pal.main
       const depth = (1 - rz) * 0.5 // 0 back -> 1 front
-      const twinkle = 0.78 + Math.sin(time * (thinking ? 4.2 : 1.9) + p.twinkle) * 0.22
+      const twinkle = 0.78 + Math.sin(time * 1.9 + p.twinkle) * 0.22
       const alpha = Math.max(0.12, Math.min(0.96, (0.18 + depth * 0.78) * twinkle))
-      const dotR = Math.max(0.85, p.size * scale * (chatting ? 0.72 : 1) * (0.75 + depth * 0.45))
+      const dotR = Math.max(0.85, p.size * scale * (0.75 + depth * 0.45))
       ctx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(3)})`
       ctx.beginPath()
       ctx.arc(sx, sy, dotR, 0, Math.PI * 2)
@@ -299,7 +291,7 @@ export function createChatOrb({
   }
 
   function renderStaticBubbles() {
-    if (!bubblesEl || !visible || chatting) return
+    if (!bubblesEl || !visible) return
     clearBubbles()
     bubblePool.slice(0, 3).forEach((item, idx) => {
       const slot = SLOTS[idx % SLOTS.length]
@@ -315,7 +307,7 @@ export function createChatOrb({
   }
 
   function spawnBubble(initialDelaySec = 0) {
-    if (!bubblesEl || !visible || chatting || reducedMotion || !bubblePool.length) return
+    if (!bubblesEl || !visible || reducedMotion || !bubblePool.length) return
     while (bubblesEl.children.length >= 4) {
       bubblesEl.firstElementChild?.remove()
     }
@@ -343,19 +335,17 @@ export function createChatOrb({
     const dt = Math.min(0.05, lastTs ? (ts - lastTs) / 1000 : 0.016)
     lastTs = ts
 
-    const targetSpeed = thinking ? 3.2 : chatting ? 1.15 : 0.85
+    const targetSpeed = 0.85
     speedMul += (targetSpeed - speedMul) * Math.min(1, dt * 3.5)
     rotY += dt * 0.34 * speedMul
     rotX = 0.22 + Math.sin(ts * 0.0005) * 0.08
 
     renderFrame(ts)
 
-    if (!chatting) {
-      bubbleTimer += dt
-      if (bubbleTimer >= 2.15) {
-        bubbleTimer = 0
-        spawnBubble()
-      }
+    bubbleTimer += dt
+    if (bubbleTimer >= 2.15) {
+      bubbleTimer = 0
+      spawnBubble()
     }
     rafId = requestAnimationFrame(loop)
   }
@@ -382,30 +372,7 @@ export function createChatOrb({
 
   function updateLabels() {
     if (titleEl) titleEl.textContent = projectName
-    if (subEl) subEl.textContent = `已沉淀 ${cardCount} 条项目记忆 · 直接提问并回溯原话`
-    if (compactTitleEl) compactTitleEl.textContent = projectName
-    if (compactStateEl) {
-      compactStateEl.textContent = thinking
-        ? '正在检索项目记忆并思考…'
-        : `已连接 ${cardCount} 条记忆`
-    }
-  }
-
-  function setState(next = {}) {
-    const nextChatting = Boolean(next.chatting)
-    const nextThinking = Boolean(next.thinking)
-    const changed = nextChatting !== chatting || nextThinking !== thinking
-    chatting = nextChatting
-    thinking = nextThinking
-    updateLabels()
-    if (chatting) {
-      clearBubbles()
-      bubbleTimer = 0
-    } else if (changed && visible) {
-      if (reducedMotion) renderStaticBubbles()
-      else spawnBubble()
-    }
-    if (visible && reducedMotion) renderFrame(0)
+    if (subEl) subEl.textContent = `已沉淀 ${cardCount} 条项目记忆 · 纯视觉展示，不消耗模型额度`
   }
 
   function sync(project, nextVisible) {
@@ -420,7 +387,7 @@ export function createChatOrb({
       bubblePool = extractIdeaBubbles(project)
       bubbleCursor = 0
       updateLabels()
-      if (visible && !chatting) {
+      if (visible) {
         if (reducedMotion) renderStaticBubbles()
         else if (!wasVisible) spawnBubble()
       }
@@ -429,7 +396,7 @@ export function createChatOrb({
       bubbleTimer = 0.2
       resizeCanvas()
       startLoop()
-      if (!chatting && !reducedMotion && bubblesEl && !bubblesEl.children.length) {
+      if (!reducedMotion && bubblesEl && !bubblesEl.children.length) {
         spawnBubble(-2.4)
         spawnBubble(-1.1)
         spawnBubble(0)
@@ -442,7 +409,7 @@ export function createChatOrb({
 
   if (canvas) {
     const onMove = (e) => {
-      if (!visible || chatting) return
+      if (!visible) return
       const rect = canvas.getBoundingClientRect()
       if (!rect.width || !rect.height) return
       pointerX = ((e.clientX - rect.left) / rect.width - 0.5) * 2
@@ -467,5 +434,5 @@ export function createChatOrb({
     }).observe(canvas)
   }
 
-  return { sync, setState, resize: resizeCanvas }
+  return { sync, resize: resizeCanvas }
 }

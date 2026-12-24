@@ -202,7 +202,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
           ${desktop?.scanBound?syncIndicator(syncCfg,bound,syncingIncremental,scanError||syncCfg.lastError):''}
         </div>
         <div class="module-actions">
-          <button type="button" class="solid" data-a="viewChat">进入思绪对话</button>
+          <button type="button" class="solid" data-a="viewChat">打开 3D 粒子球</button>
           <button type="button" class="outline" data-a="copyHandoff">复制接手包</button>
         </div>
       </header>
@@ -217,7 +217,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
         <div class="onboard-grid">
           <button type="button" class="onboard-step" data-a="import"><b>1. 导入对话</b><span>粘贴文字或导入本地对话，自动提取要点与原话依据。</span></button>
           <button type="button" class="onboard-step" data-a="mcpGuide"><b>2. 连接本机 AI</b><span>一键接入 Codex、Antigravity 或 WorkBuddy，换窗口不丢记忆。</span></button>
-          <button type="button" class="onboard-step" data-a="viewChat"><b>3. 进入思绪对话</b><span>通过 3D 记忆球直接提问，追溯每条决定与原话依据。</span></button>
+          <button type="button" class="onboard-step" data-a="viewChat"><b>3. 打开 3D 粒子球</b><span>纯视觉展示：项目真实想法化作浮动气泡，不耗模型额度。</span></button>
         </div>
       </section>`:''}
       ${desktop?.scanBound&&(scanError||syncCfg.lastError)?`<section class="hub-decisions" role="alert">
@@ -409,7 +409,7 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
                   </button>`
                 )
                 .join('')
-            : '<p class="dim">暂无专属卡片。可在「思绪对话」中提问或检索全部项目记忆。</p>'
+            : '<p class="dim">暂无专属卡片。可在「协作总览」里查看全部项目记忆与交接停点。</p>'
         }
       </section>
     `
@@ -475,15 +475,19 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
 
   const targetsHtml = targets
     .map((t) => {
-      const dot = t.error ? 'amber' : t.installed && t.upToDate ? 'green' : t.installed ? 'amber' : 'gray'
+      const hookReady = !t.hooks || (t.hooks.installed && t.hooks.upToDate)
+      const ready = t.installed && t.upToDate && hookReady
+      const dot = t.error ? 'amber' : ready ? 'green' : t.installed ? 'amber' : 'gray'
       const badge = t.error
         ? '配置待修复'
-        : t.installed && t.upToDate
+        : ready
           ? '已接入 · 就绪'
-          : t.installed
-            ? '路径待更新'
-            : '未接入'
-      const btnLabel = t.installed && t.upToDate ? '✓ 已永久接通' : t.installed ? '更新路径' : '一键接入'
+          : t.installed && t.upToDate
+            ? '钩子待启用'
+            : t.installed
+              ? '路径待更新'
+              : '未接入'
+      const btnLabel = ready ? '✓ 已永久接通' : t.installed && t.upToDate ? '启用自动生效' : t.installed ? '更新路径' : '一键接入'
       return `<article class="mcp-target-card st-${dot}">
         <div class="mcp-target-top">
           <div>
@@ -502,11 +506,15 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
                 : t.dirExists
                   ? '已检测到本机目录 · 点击一键备份原配置并写入仓库门牌号，不改动其他设置。'
                   : '未检测到本机安装目录（安装该工具后可随时回来一键接入）。'
-        }${t.custom && t.sessionsDir ? '<br><span class="custom-agent-note">已配置聊天记录文件夹，支持导入历史对话与增量同步。</span>' : ''}</p>
+        }${t.custom && t.sessionsDir ? '<br><span class="custom-agent-note">已配置聊天记录文件夹，支持导入历史对话与增量同步。</span>' : ''}${
+          t.hooks
+            ? `<br><span class="custom-agent-note">自动生效钩子：${t.hooks.installed && t.hooks.upToDate ? '已启用 · 会话开始自动注入停点' + (t.hooks.stopEnforced ? '，结束前提醒保存停点' : '') : t.hooks.installed ? '命令路径待更新' : '未启用（点击按钮一并启用）'}</span>`
+            : ''
+        }</p>
         ${
           desktop
             ? `<div class="card-actions">
-                <button type="button" class="${t.installed && t.upToDate ? 'outline' : 'solid'}" data-a="mcpInstall:${esc(t.id)}">${btnLabel}</button>
+                <button type="button" class="${ready ? 'outline' : 'solid'}" data-a="mcpInstall:${esc(t.id)}">${btnLabel}</button>
                 ${t.installed ? `<button type="button" class="outline danger-btn" data-a="mcpUninstall:${esc(t.id)}">移除接入</button>` : ''}
                 ${t.custom ? `<button type="button" class="outline" data-a="editCustomAgent:${esc(t.id)}">编辑</button><button type="button" class="outline danger-btn" data-a="deleteCustomAgent:${esc(t.id)}">删除</button>` : ''}
               </div>`

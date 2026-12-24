@@ -1,7 +1,6 @@
 import { frameOwner, historyIndex, restoreFrame } from './project-history.js'
 import {renderHealth} from './memory-health.js'
 import { projectPaths,orderBranches,branchRelations,decisionSections,technical } from './project-overview.js'
-import { installQuestions } from './project-ask.js'
 import { buildTree, arrangeTree } from './tree-layout.js'
 import {materials,ensureMaterialCard} from './materials.js'
 import {reviewBatch,localReview,applyReview} from './review-cards.js'
@@ -56,8 +55,6 @@ const chatOrb = createChatOrb({
   bubblesEl: $('#chat-orb-bubbles'),
   titleEl: $('#chat-orb-title'),
   subEl: $('#chat-orb-sub'),
-  compactTitleEl: $('#chat-orb-compact-title'),
-  compactStateEl: $('#chat-orb-compact-state'),
 })
 const esc = (s) =>
   String(s ?? '')
@@ -1174,7 +1171,6 @@ function draw() {
     syncButton.disabled = syncingIncremental===project()
     syncButton.textContent = syncingIncremental===project() ? '正在同步并整理…' : '同步并整理'
   }
-  projectAsk.sync(isChat)
   chatOrb.sync(project(), isChat)
   renderRail({ railAgentsEl: $('#tm-rail-agents'), project: project(), view: v })
   const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewChat]'), vm = $('[data-a=mcpGuide]')
@@ -3529,7 +3525,7 @@ function act(action) {
           '<div class="onboard-modal-list">'+
             '<div class="onboard-modal-card"><b>① 先看项目进展与红线</b><p>打开首页即可看到当前停点、下一步和「需要你决定」的事项；点「项目历程」可查看锁定红线与决策演变。</p>'+btn('stages','查看项目历程','outline')+'</div>'+
             '<div class="onboard-modal-card"><b>② 用半句原话定位依据</b><p>记不清某个决定是怎么定下来的？在画布顶部搜索框输入半句原话，就能直接跳到对应的想法和聊天记录。</p>'+btn('guide','试一试原话找回','outline')+'</div>'+
-            '<div class="onboard-modal-card"><b>③ 认识 3D 记忆球对话</b><p>在「思绪对话」中，旋转的 3D 粒子球会浮现项目真实想法气泡；直接提问即可多轮追问并展开原话出处，新对话随时回到初始视角。</p>'+btn('viewChat','进入思绪对话','outline')+'</div>'+
+            '<div class="onboard-modal-card"><b>③ 看看 3D 粒子球</b><p>在「3D 粒子球」里，旋转的粒子球会浮现项目真实想法气泡；纯视觉展示，不消耗模型额度，记忆读写由本机 Agent 通过 MCP 自动完成。</p>'+btn('viewChat','打开 3D 粒子球','outline')+'</div>'+
             '<div class="onboard-modal-card"><b>④ 一键接入本机 AI</b><p>在「MCP 仓库」把本机 Codex、Antigravity 或 WorkBuddy 接上后，新对话会自动读取同一份红线与进度，换窗口不丢记忆。</p>'+btn('mcpGuide','前往 MCP 仓库','outline')+'</div>'+
           '</div>'+
           '<div class="row end">'+btn('dismiss','开始使用','solid')+'</div>'+
@@ -5044,7 +5040,6 @@ async function applyAiConfig(close = true) {
     if(deleting&&!next.apiKey)next.enabled=false
   }
   if(providers[next.provider]||next.provider==='default')providerModels[next.provider]=next.model
-  projectAsk.invalidate()
   aiConfig={...next,providerModels}
   saveAiConfig()
   updateAiButton()
@@ -5660,19 +5655,6 @@ async function grow(merge) {
   })
 }
 // INLINE_CONTROLS
-const projectAsk=installQuestions({
-  $,esc,project,act,selected:()=>v.id,
-  model:()=>isAiReady()?activeModelName():'',
-  onStateChange:(st)=>chatOrb.setState(st),
-  async ask(question,evidence,history){
-    if(!isAiReady()) throw Error('模型不可用')
-    const response=await aiRequest('/api/ai/ask',{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({question,evidence,history,apiConfig:getApiPayload()}),
-    })
-    return response.json()
-  },
-})
 try {
   restore()
   // A new desktop window starts on the overview. Reloads keep the current workspace.

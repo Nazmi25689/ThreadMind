@@ -16,7 +16,13 @@ function normPath(p) {
 
 function resolveNodePath() {
   const names = process.platform === 'win32' ? ['node.exe', 'node.cmd'] : ['node']
-  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  const allDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  // Prefer system/standalone Node over version-pinned runtimes bundled by other apps
+  // (e.g. WorkBuddy's .workbuddy/binaries/node/<version>), which break on app upgrades.
+  const pathDirs = [
+    ...allDirs.filter((dir) => !/[\\/]binaries[\\/]node[\\/]|[\\/]workbuddy[\\/]binaries/i.test(dir)),
+    ...allDirs.filter((dir) => /[\\/]binaries[\\/]node[\\/]|[\\/]workbuddy[\\/]binaries/i.test(dir)),
+  ]
   for (const dir of pathDirs) {
     for (const name of names) {
       const full = path.join(dir, name)
@@ -178,7 +184,7 @@ function inspectCodexToml(content) {
   }
 }
 
-function inspectTarget(target, { dbPath, mcpScript }) {
+function inspectMcpTarget(target, { dbPath, mcpScript }) {
   const dirExists = fs.existsSync(path.dirname(target.configPath))
   const fileExists = fs.existsSync(target.configPath)
   const backupPath = fs.existsSync(target.configPath + '.threadmind.bak')
@@ -234,6 +240,13 @@ function getStatus(opts = {}) {
   return Object.values(targets).map((t) => inspectTarget(t, opts))
 }
 
+function inspectTarget(target, opts = {}) {
+  const base = inspectMcpTarget(target, opts)
+  const hookTarget = getHookTargets(opts.homeDir ?? os.homedir(), opts.codexHome)[target.id]
+  if (hookTarget && opts.hookScript) base.hooks = inspectHooks(hookTarget, opts)
+  return base
+}
+
 function resolveTargetIds(targetId, targets) {
   if (targetId === 'all') return Object.keys(targets)
   if (Object.prototype.hasOwnProperty.call(targets, targetId)) return [targetId]
@@ -250,6 +263,7 @@ function installTarget(targetId, opts = {}) {
     if (!mcpScript || !dbPath) throw Error('缺少 MCP 脚本或数据库路径')
 
     const touched = []
+    const hookNotes = []
     for (const id of ids) {
       const target = targets[id]
       const dir = path.dirname(target.configPath)
@@ -285,10 +299,15 @@ function installTarget(targetId, opts = {}) {
         fs.writeFileSync(target.configPath, next, 'utf8')
       }
       touched.push(target.name)
+      if (opts.hookScript) {
+        const hookRes = installHooks(id, opts)
+        if (hookRes.ok && hookRes.touched.length) hookNotes.push(`${target.name} 自动生效钩子`)
+        else if (!hookRes.ok) hookNotes.push(`${target.name} 钩子未写入（${hookRes.error}）`)
+      }
     }
     return {
       ok: true,
-      message: `已自动接入 ${touched.join(' 和 ')}（已自动备份原配置，重启对应 Agent 后永久生效）`,
+      message: `已自动接入 ${touched.join(' 和 ')}${hookNotes.length ? '（自动生效钩子：' + hookNotes.join('、') + '）' : ''}（已自动备份原配置，重启对应 Agent 后永久生效）`,
       status: getStatus(opts),
     }
   } catch (err) {
@@ -305,7 +324,9 @@ function uninstallTarget(targetId, opts = {}) {
     const targets = getTargets(opts.homeDir, opts.codexHome, opts.customAgents)
     const ids = resolveTargetIds(targetId, targets)
     const removed = []
+    const removedHooks = []
     for (const id of ids) {
+      for (const name of uninstallHooks(id, opts)) removedHooks.push(name)
       const target = targets[id]
       if (!fs.existsSync(target.configPath)) continue
       const existing = fs.readFileSync(target.configPath, 'utf8')
@@ -329,7 +350,9 @@ function uninstallTarget(targetId, opts = {}) {
     }
     return {
       ok: true,
-      message: removed.length ? `已从 ${removed.join(' 和 ')} 移除 ThreadMind MCP` : '未发现可移除的配置',
+      message: removed.length || removedHooks.length
+        ? `已移除 ${removed.join(' 和 ') || 'MCP 配置'}${removed.length ? ' 的 ThreadMind MCP' : ''}${removedHooks.length ? '，并清理 ' + removedHooks.join(' 和 ') + ' 的自动生效钩子' : ''}`
+        : '未发现可移除的配置',
       status: getStatus(opts),
     }
   } catch (err) {
@@ -433,6 +456,210 @@ function syncStableMcpScript(sourceScript, targetDir) {
   } catch {
     return sourceScript
   }
+}
+
+const HOOK_SCRIPT_NAME = 'threadmind-hook.mjs'
+
+function syncStableHookScript(sourceHook, targetDir) {
+  if (!sourceHook || !targetDir) return sourceHook
+  try {
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
+    const dest = path.join(targetDir, HOOK_SCRIPT_NAME)
+    const srcBuf = fs.readFileSync(sourceHook)
+    if (fs.existsSync(dest)) {
+      const dstBuf = fs.readFileSync(dest)
+      if (srcBuf.equals(dstBuf)) return dest
+    }
+    fs.writeFileSync(dest, srcBuf)
+    return dest
+  } catch {
+    return sourceHook
+  }
+}
+
+function getHookTargets(homeDir = os.homedir(), codexHome) {
+  return {
+    antigravity: {
+      id: 'antigravity',
+      name: 'Antigravity',
+      path: path.join(homeDir, '.gemini', 'config', 'hooks.json'),
+      format: 'agy',
+      stopEnforced: true,
+    },
+    codex: {
+      id: 'codex',
+      name: 'Codex',
+      path: path.join(resolveCodexHome(homeDir, codexHome), 'hooks.json'),
+      format: 'codex',
+      stopEnforced: false,
+    },
+    workbuddy: {
+      id: 'workbuddy',
+      name: 'WorkBuddy',
+      path: path.join(homeDir, '.codebuddy', 'settings.json'),
+      format: 'claude',
+      stopEnforced: true,
+    },
+  }
+}
+
+function isOurHookCommand(value) {
+  return String(value || '').includes(HOOK_SCRIPT_NAME)
+}
+
+function hookCommand(nodePath, hookScript, event) {
+  const quote = (v) => `"${String(v || '').replace(/"/g, '')}"`
+  return `${quote(nodePath || 'node')} ${quote(hookScript)} ${event}`
+}
+
+function stripOurHookGroups(groups) {
+  if (!Array.isArray(groups)) return []
+  const out = []
+  for (const group of groups) {
+    if (!group || typeof group !== 'object') continue
+    if (Array.isArray(group.hooks)) {
+      const kept = group.hooks.filter((h) => !isOurHookCommand(h && h.command))
+      if (kept.length) out.push({ ...group, hooks: kept })
+    } else if (!isOurHookCommand(group.command)) {
+      out.push(group)
+    }
+  }
+  return out
+}
+
+function readJsonObject(filePath) {
+  if (!fs.existsSync(filePath)) return { exists: false, obj: {} }
+  const raw = fs.readFileSync(filePath, 'utf8')
+  if (!raw.trim()) return { exists: true, obj: {} }
+  const obj = JSON.parse(raw)
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw Error('顶层不是 JSON 对象')
+  return { exists: true, obj }
+}
+
+function inspectHooks(target, { nodePath, hookScript } = {}) {
+  const base = {
+    path: target.path,
+    installed: false,
+    upToDate: false,
+    stopEnforced: Boolean(target.stopEnforced),
+    error: '',
+  }
+  if (!fs.existsSync(target.path)) return base
+  try {
+    const { obj } = readJsonObject(target.path)
+    let cmds = []
+    if (target.format === 'agy') {
+      const group = obj['threadmind-auto']
+      if (!group || typeof group !== 'object') return base
+      cmds = [...(group.SessionStart || []), ...(group.Stop || [])].map((h) => h && h.command).filter(isOurHookCommand)
+    } else if (target.format === 'codex') {
+      for (const group of obj.hooks?.SessionStart || []) {
+        for (const h of group?.hooks || []) if (isOurHookCommand(h && h.command)) cmds.push(h.command)
+      }
+    } else {
+      for (const event of ['SessionStart', 'Stop']) {
+        for (const group of obj.hooks?.[event] || []) {
+          for (const h of group?.hooks || []) if (isOurHookCommand(h && h.command)) cmds.push(h.command)
+        }
+      }
+    }
+    base.installed = cmds.length > 0
+    if (base.installed && hookScript) {
+      const expected = [hookCommand(nodePath, hookScript, 'session-start')]
+      if (target.format !== 'codex') expected.push(hookCommand(nodePath, hookScript, 'stop'))
+      base.upToDate = cmds.length === expected.length && expected.every((c) => cmds.includes(c))
+    }
+    return base
+  } catch (err) {
+    base.error = `钩子配置解析失败：${err.message}`
+    return base
+  }
+}
+
+function applyHooksToObject(target, obj, nodePath, hookScript) {
+  if (target.format === 'agy') {
+    const event = (name) => ({ type: 'command', command: hookCommand(nodePath, hookScript, name), timeout: 10 })
+    obj['threadmind-auto'] = { enabled: true, SessionStart: [event('session-start')], Stop: [event('stop')] }
+    return obj
+  }
+  obj.hooks = obj.hooks && typeof obj.hooks === 'object' ? obj.hooks : {}
+  const claudeEvent = (name, matcher) => ({
+    ...(matcher ? { matcher } : {}),
+    hooks: [{ type: 'command', command: hookCommand(nodePath, hookScript, name), timeout: 10 }],
+  })
+  if (target.format === 'codex') {
+    obj.hooks.SessionStart = [...stripOurHookGroups(obj.hooks.SessionStart), claudeEvent('session-start', 'startup|resume')]
+    return obj
+  }
+  obj.hooks.SessionStart = [...stripOurHookGroups(obj.hooks.SessionStart), claudeEvent('session-start', 'startup')]
+  obj.hooks.Stop = [...stripOurHookGroups(obj.hooks.Stop), claudeEvent('stop', '')]
+  return obj
+}
+
+function removeHooksFromObject(target, obj) {
+  let touched = false
+  if (target.format === 'agy') {
+    if (Object.prototype.hasOwnProperty.call(obj, 'threadmind-auto')) {
+      delete obj['threadmind-auto']
+      touched = true
+    }
+    return { obj, touched }
+  }
+  if (obj.hooks && typeof obj.hooks === 'object') {
+    for (const event of target.format === 'codex' ? ['SessionStart'] : ['SessionStart', 'Stop']) {
+      const before = obj.hooks[event]
+      const after = stripOurHookGroups(before)
+      if (Array.isArray(before) && after.length !== before.length) {
+        touched = true
+        if (after.length) obj.hooks[event] = after
+        else delete obj.hooks[event]
+      }
+    }
+    if (touched && !Object.keys(obj.hooks).length) delete obj.hooks
+  }
+  return { obj, touched }
+}
+
+function installHooks(targetId, opts = {}) {
+  if (!opts.nodePath || !opts.hookScript) return { ok: false, error: '缺少钩子脚本或 Node 路径' }
+  const targets = getHookTargets(opts.homeDir ?? os.homedir(), opts.codexHome)
+  const ids = targetId === 'all' ? Object.keys(targets) : targets[targetId] ? [targetId] : []
+  if (!ids.length) return { ok: true, touched: [] }
+  const touched = []
+  try {
+    for (const id of ids) {
+      const target = targets[id]
+      const dir = path.dirname(target.path)
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+      const { exists, obj } = readJsonObject(target.path)
+      if (exists) ensureBackup(target.path)
+      const next = applyHooksToObject(target, obj, opts.nodePath, opts.hookScript)
+      fs.writeFileSync(target.path, JSON.stringify(next, null, 2) + '\n', 'utf8')
+      touched.push(target.name)
+    }
+    return { ok: true, touched }
+  } catch (err) {
+    return { ok: false, error: err.message, touched }
+  }
+}
+
+function uninstallHooks(targetId, opts = {}) {
+  const targets = getHookTargets(opts.homeDir ?? os.homedir(), opts.codexHome)
+  const ids = targetId === 'all' ? Object.keys(targets) : targets[targetId] ? [targetId] : []
+  const removed = []
+  for (const id of ids) {
+    const target = targets[id]
+    if (!fs.existsSync(target.path)) continue
+    try {
+      const { obj } = readJsonObject(target.path)
+      const { obj: next, touched } = removeHooksFromObject(target, obj)
+      if (!touched) continue
+      ensureBackup(target.path)
+      fs.writeFileSync(target.path, JSON.stringify(next, null, 2) + '\n', 'utf8')
+      removed.push(target.name)
+    } catch {}
+  }
+  return removed
 }
 
 function isSafeProjectDir(dirPath, homeDir = os.homedir()) {
@@ -626,6 +853,11 @@ module.exports = {
   resolveNodePath,
   resolveCodexHome,
   syncStableMcpScript,
+  syncStableHookScript,
+  getHookTargets,
+  inspectHooks,
+  installHooks,
+  uninstallHooks,
   getStatus,
   installTarget,
   uninstallTarget,

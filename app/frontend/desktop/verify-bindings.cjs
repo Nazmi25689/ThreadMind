@@ -196,42 +196,15 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
     assert.ok(sent.cards?.length)
     await run(wait+`
       click('viewChat')
-      const input=$('#ask-input')
-      input.focus(); input.click()
-      if(!input.offsetWidth||document.querySelectorAll('[data-example]').length!==7)throw Error('Question entry '+[input.offsetWidth,document.querySelectorAll('[data-example]').length,document.activeElement.id,$('#tm-chat').hidden,input.closest('[inert]')?.tagName])
-      const idleH=$('.chat-orb-stage').getBoundingClientRect().height
-      input.value='只发送这一行的原话依据在哪里？'
-      $('#ask-form').requestSubmit()
-      if($('#ask-send')||$('#ask-sources'))throw Error('Unexpected preview step')
-      if(!$('#tm-chat').classList.contains('is-chatting'))throw Error('Expected chatting retreat state')
-      if($('#ask-panel').scrollWidth>$('#ask-panel').clientWidth+2) throw Error('Question overflow')
-      await wait('#ask-content','找到了这条原话')
-      if($('#ask-content').textContent.includes('无效引用内容'))throw Error('Invalid source')
-      // 隐藏窗口下 CSS 过渡不推进，临时禁用过渡量最终布局高度
-      const stage=$('.chat-orb-stage')
-      stage.style.transition='none'
-      const chatH=stage.getBoundingClientRect().height
-      stage.style.transition=''
-      if(chatH>=idleH)throw Error('Orb stage did not retreat while chatting: '+idleH+' -> '+chatH)
-      input.value='还有呢？'
-      $('#ask-form').requestSubmit()
-      await wait('#ask-content','第二轮回答')
-      if(document.querySelectorAll('.ask-user').length!==2)throw Error('No thread')
-      const citation=$('[data-cite]')
-      citation.click()
-      if($('.ask-proof').hidden)throw Error('No source expansion')
-      $('.ask-proof button').click()
-      if(!$('.chat-scroll-body .chosen')?.textContent.includes('只发送这一行'))throw Error('Wrong quote')
-      click('dismiss')
-      input.value='密码：abcd1234'
-      $('#ask-form').requestSubmit()
-      if(!$('#ask-content').textContent.includes('敏感信息'))throw Error('Sensitive question')
-      $('#ask-new').click()
-      if($('.ask-user'))throw Error('Thread not cleared')
-      if($('#tm-chat').classList.contains('is-chatting'))throw Error('Expected idle state after new chat')
+      if($('#tm-chat').hidden)throw Error('Chat module hidden')
+      if($('#ask-form')||$('#ask-input')||$('#ask-panel')||$('#ask-content')||$('#ask-new')||$('#ask-examples'))throw Error('Ask UI should be removed')
+      const canvas=$('#chat-orb-canvas')
+      if(!canvas||canvas.getBoundingClientRect().width<40||canvas.getBoundingClientRect().height<40)throw Error('Missing 3D orb canvas')
+      if(getComputedStyle($('#chat-orb-bubbles')).pointerEvents!=='none')throw Error('Bubbles must be decorative')
+      await wait('#chat-orb-bubbles .orb-bubble')
+      if(!$('#chat-orb-sub').textContent.includes('纯视觉展示'))throw Error('Orb subtitle outdated: '+$('#chat-orb-sub').textContent)
     `)
-    assert.ok(sent.sources.length<=18 && sent.sources.every(r=>Object.keys(r).sort().join(',')==='label,number,text'))
-    console.log('Fullscreen 3D orb multi-turn chat, retreat transition, mock model, citation validation and quote navigation OK')
+    console.log('3D orb is pure visual decoration; ask UI removed OK')
     await reopen()
     assert.ok(current().topics.includes('新进展'))
   } finally {globalThis.fetch=originalFetch}
