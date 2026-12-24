@@ -207,7 +207,11 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
       if($('#ask-panel').scrollWidth>$('#ask-panel').clientWidth+2) throw Error('Question overflow')
       await wait('#ask-content','找到了这条原话')
       if($('#ask-content').textContent.includes('无效引用内容'))throw Error('Invalid source')
-      const chatH=$('.chat-orb-stage').getBoundingClientRect().height
+      // 隐藏窗口下 CSS 过渡不推进，临时禁用过渡量最终布局高度
+      const stage=$('.chat-orb-stage')
+      stage.style.transition='none'
+      const chatH=stage.getBoundingClientRect().height
+      stage.style.transition=''
       if(chatH>=idleH)throw Error('Orb stage did not retreat while chatting: '+idleH+' -> '+chatH)
       input.value='还有呢？'
       $('#ask-form').requestSubmit()

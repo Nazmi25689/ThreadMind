@@ -32,6 +32,7 @@ const makeStubEl = () => ({
   hidden: true, scrollTop: 0, clientWidth: 0, clientHeight: 0, innerHTML: '', textContent: '', className: '',
   style: { setProperty() {}, removeProperty() {}, transform: '' },
   dataset: {},
+  children: [],
   classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
   setAttribute() {}, removeAttribute() {},
   append() {}, replaceChildren() {}, querySelector: () => null, querySelectorAll: () => [],
@@ -761,7 +762,7 @@ function searchUI(found) {
       '<div class="block">没有匹配的想法或原话</div>'
   }
   const hits = new Set(v.query.trim() ? found.map(m=>m.id) : [])
-  for (const b of nodes.children) {
+  for (const b of nodes?.children || []) {
     b.classList.toggle('match', hits.has(b.dataset.id))
   }
 }

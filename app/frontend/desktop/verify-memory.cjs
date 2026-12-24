@@ -34,7 +34,11 @@ module.exports=async function verifyMemory(run,read,reopen,dir){
   assert.equal(card().refs.length,1)
   await run("click('menu');click('redo')")
   await reopen()
-  const open="click('card:"+id+"');"
+  const needle=(String(card().title||'')||'界面').slice(0,4)
+  const open="const q=$('#tm-q');q.focus();q.value="+JSON.stringify(needle)+";q.dispatchEvent(new Event('input',{bubbles:true}));"+
+    "const hitEl=[...document.querySelectorAll('#tm-results [data-a]')].find(e=>e.dataset.a.indexOf('hit:"+id+":')===0);"+
+    "if(!hitEl)throw Error('Search hit missing: '+$('#tm-results').innerText.slice(0,160));"+
+    "hitEl.click();"
   await run(open+"click('decision');$('.keep-ref').checked=false;$('#tm-decision').value='已确认';$('#tm-locked').checked=true;click('saveDecision')")
   assert.equal(card().state,'已确认')
   assert.equal(card().locked,true)
