@@ -42,14 +42,5 @@ module.exports=async function(run,read,reopen,dir){
   assert.equal(last().chats.length,2)
   await reopen()
   assert.ok(await run(`if(!$('#tm-shade').hidden)click('dismiss');click('viewHub');click('pickAgent:antigravity');click('agentTab:sessions');return !!document.querySelector('[data-a^="organizeSaved:"]')`))
-  await run(`click('menu');click('importProject')
-    const dt=new DataTransfer()
-    dt.items.add(new File([${JSON.stringify(json)}],'session.threadmind.json'))
-    const el=$('#tm-project-file')
-    el.files=dt.files
-    await el.onchange()
-    $('#project-preview button').click()`)
-  assert.equal(last().chats.length,1)
-  assert.equal(last().antigravity[id].chat,0)
   console.log('Antigravity discovery, export, import, organize, reload, dedup, append and revision OK')
 }

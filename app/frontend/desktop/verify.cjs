@@ -48,103 +48,34 @@ module.exports=async function verify(wc,reopen,file) {
     const orbCanvas=$('#chat-orb-canvas')
     if(!orbCanvas || orbCanvas.getBoundingClientRect().width<40)throw Error('Missing 3D orb canvas')
     if($('#ask-form')||$('#ask-input')||$('#ask-panel'))throw Error('Ask UI should be removed')
+    if($('[data-a="menu"]'))throw Error('History & settings drawer should be removed')
     click('project'); click('createProject')
     $('#new-project').value='桌面回读验证'; click('saveProject')
-    click('viewChat')
-    click('menu'); click('new')
-    $('#tm-title').value='粒子球对话验证卡'
-    $('#tm-branch').value='思绪对话 / 视觉升级'
-    click('review')
-    if(!$('#tm-shade').hidden) click('dismiss')
-    click('undo')
-    click('menu'); click('import'); $('#tm-text').value='用户：参赛案例 使用离线模式'+ '。'.repeat(12000)
-    click('addChat'); click('acceptChat')
-    click('viewChat')
-    click('syncAndOrganize')
-    for(let i=0;i<100 && $('.bar [data-a="syncAndOrganize"]')?.disabled;i++) await new Promise(r=>setTimeout(r,25))
-    if(!$('#deep-apply')||!$('#deep-select-all'))throw Error('Review or select-all missing')
-    const deepDlg = $('#tm-dialog')
-    if(deepDlg.scrollWidth > deepDlg.clientWidth + 2)throw Error('Review horizontal overflow')
-    click('dismiss')
-    click('undo')
+    click('viewHub')
   `)
   const db=new DatabaseSync(file,{readOnly:true})
   const read=()=>JSON.parse(db.prepare('select body from workspace').get().body)
   const state=read()
-  const id=state.future[0].data.projects.at(-1).chats[0]
-  assert.equal(typeof id,'string')
-  assert.equal(state.data.projects.at(-1).chats.length,0)
-  assert.equal(db.prepare('select body from sources where id=?').get(id).body.includes('。'.repeat(12000)),true)
-  await reopen()
-  await run("click('menu');click('redo')")
-  const p=read().data.projects.at(-1)
-  assert.equal(p.name,'桌面回读验证')
-  assert.equal(p.chats[0],id)
-  assert.equal(db.prepare('select count(*) n from sources').get().n,read().data.projects.reduce((s,p)=>s+p.chats.length,0))
-  assert.ok(!JSON.stringify(read()).includes('。'.repeat(1000)))
-  await reopen()
-  assert.ok(await run(`click('viewChat');const q=$('#tm-q');q.focus();q.value='使用离线模式';q.dispatchEvent(new Event('input',{bubbles:true}));const ok=$('#tm-results').textContent.includes('使用离线模式');return ok`))
+  assert.ok(state.data.projects.some(p=>p.name==='桌面回读验证'))
+  assert.equal(state.v.p,state.data.projects.length-1)
+  assert.equal(read().data.projects.at(-1).chats.length,0)
+  console.log('Project creation and persistence OK')
   assert.ok(await run("return (await window.threadmindDesktop.ai('/api/ai/status')).ok"))
   assert.ok(await run("return !$('[data-a=\"recall\"]')"))
   console.log('Recall UI removed OK')
-  const transfer=await run(`
-    let captured
-    const original=HTMLAnchorElement.prototype.click
-    HTMLAnchorElement.prototype.click=function(){captured=this.href}
-    click('menu');click('exportProject')
-    HTMLAnchorElement.prototype.click=original
-    const raw=await (await fetch(captured)).text()
-    click('importProject')
-    const el=$('#tm-project-file')
-    async function choose(text) {
-      const dt=new DataTransfer()
-      dt.items.add(new File([text],'copy.json'))
-      el.files=dt.files
-      await el.onchange()
-    }
-    const broken=JSON.parse(raw)
-    Object.values(broken.project.cards)[0].refs=[[99,0]]
-    await choose(JSON.stringify(broken))
-    const rejected=!$('#project-preview button')
-    const nested=JSON.parse(raw)
-    Object.values(nested.project.cards)[0].branch='开发 / 画布'
-    await choose(JSON.stringify(nested))
-    $('#project-preview button').click()
-    return rejected
-  `)
-  assert.equal(transfer,true)
-  const copies=read().data.projects
-  assert.equal(copies.at(-1).name,'桌面回读验证（副本 1）')
-  assert.equal(copies.at(-2).id,p.id)
-  assert.notEqual(copies.at(-1).id,p.id)
-  assert.deepEqual(copies.at(-1).cards[Object.keys(p.cards)[0]].refs,[[0,0]])
-  assert.equal(copies.at(-1).cards[Object.keys(p.cards)[0]].branch,'开发 / 画布')
-  console.log('Project transfer, duplicate names and broken reference rejection OK')
-  await require('./verify-bindings.cjs')(run,read,reopen,require('node:path').dirname(file))
-  const layout=await run(`
-    click('viewChat');click('project');click('createProject')
-    $('#new-project').value='动态主题检查'
-    $('#new-topics').value=Array.from({length:12},(_,i)=>'项目的第'+(i+1)+'个长名称主题').join('\\n')
-    click('saveProject');click('viewChat')
-    click('menu'); click('import')
-    $('#tm-text').value=Array.from({length:13},(_,i)=>'用户：想法 '+i).join('\\n')
-    click('addChat')
-    document.querySelectorAll('#tm-review select').forEach((el,i)=>el.value=String(Math.min(i,11)))
-    click('acceptChat')
+  // Seed data search and card detail via the 3D orb module's top search bar
+  await run(`
+    click('project');$('[data-a="choose:0"]').click()
+    click('viewChat')
     const q=$('#tm-q')
-    q.focus()
-    q.value='想法 11'
-    q.dispatchEvent(new Event('input',{bubbles:true}))
-    return { hit: !!$('#tm-results')?.textContent.includes('想法 11') }
+    q.focus();q.value='参赛选思绪';q.dispatchEvent(new Event('input',{bubbles:true}))
+    if(!$('#tm-results').textContent.includes('参赛选思绪'))throw Error('Search did not find seeded card')
+    if(!$('[data-a^="hit:"]'))throw Error('Missing card hit result')
   `)
-  assert.equal(layout.hit, true)
-  assert.equal(read().data.projects[read().v.p].topics.length, 12)
-  assert.ok(Object.keys(read().data.projects[read().v.p].cards).length >= 13)
-  await reopen()
-  assert.equal(read().data.projects[read().v.p].topics.length, 12)
-  console.log('12 topics, 13 ideas: import, search and reload OK')
-  await require('./verify-memory.cjs')(run,read,reopen,require('node:path').dirname(file))
+  console.log('Search over seeded cards OK')
+  await require('./verify-bindings.cjs')(run,read,reopen,require('node:path').dirname(file))
   await require('./verify-ag.cjs')(run,read,reopen,require('node:path').dirname(file))
+  await require('./verify-memory.cjs')(run,read,reopen,require('node:path').dirname(file))
   // External MCP write -> fs.watch push -> chat orb auto-refresh
   await run(`click('viewChat')`)
   const mcpMod = await import('../server/mcp-server.mjs')
@@ -221,134 +152,16 @@ module.exports=async function verify(wc,reopen,file) {
   const projAfterDel = read().data.projects[read().v.p]
   assert.ok(!projAfterDel.syncConfig?.extraWorkspaces?.includes('D:/Demo/ExtraWorkspace'))
   console.log('Sync workspaces modal: add, persist & remove OK')
-  const menuLayout = await run(`
-    click('menu')
-    const dlg = $('#tm-dialog')
-    const modules = dlg.querySelectorAll('.menu-module').length
-    const overflowX = dlg.scrollWidth > dlg.clientWidth + 2
-    click('dismiss')
-    return { modules, overflowX }
-  `)
-  assert.equal(menuLayout.modules, 6)
-  assert.equal(menuLayout.overflowX, false)
-  await run(`
-    click('menu')
-    click('workspaceBackup')
-    if(!$('#backup-status')||!$('[data-a="backupWorkspace"]')||!$('[data-a="restoreWorkspace"]'))
-      throw Error('Workspace backup controls missing')
-    click('dismiss')
-  `)
-  console.log('Modular history & settings drawer: 6 modules, no horizontal overflow OK')
-  await run(`
-    click('menu');click('memoryHealth')
-    const ready=async()=>{
-      for(let i=0;i<100&&!$('[data-health-ready]');i++)await new Promise(r=>setTimeout(r,20))
-      if(!$('[data-health-ready]'))throw Error('Missing health panel '+$('#tm-dialog').innerText.slice(0,120))
-      if($('#tm-dialog').scrollWidth>$('#tm-dialog').clientWidth+2)throw Error('Health overflow')
-    }
-    await ready()
-    click('healthToggle:on');await ready()
-    click('healthToggle:off');await ready()
-    click('dismiss')
-  `)
-  console.log('Desktop health panel, project toggle and layout OK')
   const railLayout = await run(`
     const buttons = [...document.querySelectorAll('.rail-foot button, .rail-quick-history button')]
     const anyOverflow = buttons.some(el => el.scrollWidth > el.clientWidth + 2)
     const undoRect = document.querySelector('.rail-quick-history [data-a="undo"]').getBoundingClientRect()
     return { count: buttons.length, anyOverflow, undoTop: undoRect.top, halfH: window.innerHeight / 2 }
   `)
-  assert.equal(railLayout.count, 4)
+  assert.equal(railLayout.count, 3)
   assert.equal(railLayout.anyOverflow, false)
   assert.ok(railLayout.undoTop < railLayout.halfH)
   console.log('Sidebar undo/redo top placement & uncrowded footer OK')
-  const themeSync = await run(`
-    const parseRgb = (str) => {
-      const m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/)
-      if (m) return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) }
-      const s = str.match(/color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?/)
-      if (s) return { r: Number(s[1]) * 255, g: Number(s[2]) * 255, b: Number(s[3]) * 255, a: s[4] === undefined ? 1 : Number(s[4]) }
-      return null
-    }
-    const luma = (el, prop = 'backgroundColor') => {
-      const val = getComputedStyle(el)[prop]
-      const c = parseRgb(val)
-      if (prop === 'backgroundColor' && (!c || c.a === 0)) {
-        const bgImg = getComputedStyle(el).backgroundImage || ''
-        const stops = [...bgImg.matchAll(/(?:rgba?\\([^)]+\\)|color\\(srgb\\s+[^)]+\\))/g)].map(x => parseRgb(x[0])).filter(Boolean)
-        if (stops.length) {
-          return stops.reduce((sum, s) => sum + (s.r + s.g + s.b) / 3, 0) / stops.length
-        }
-      }
-      if (!c) return -1
-      return (c.r + c.g + c.b) / 3
-    }
-    const checkDark = (label, sel, checkText = true) => {
-      const el = $(sel)
-      if (!el) throw Error('Theme test missing selector: ' + sel)
-      const bg = luma(el)
-      if (!(bg >= 0 && bg < 95)) throw Error(label + ' background not dark (' + bg.toFixed(1) + '): ' + getComputedStyle(el).backgroundColor)
-      if (checkText) {
-        const fg = luma(el, 'color')
-        if (!(fg > 160)) throw Error(label + ' text not light (' + fg.toFixed(1) + '): ' + getComputedStyle(el).color)
-      }
-    }
-    click('menu')
-    const sel = $('#tm-theme')
-    sel.value = 'dark'
-    sel.dispatchEvent(new Event('change', { bubbles: true }))
-    await new Promise(r => setTimeout(r, 260))
-    click('dismiss')
-    // Left rail
-    checkDark('rail', '#tm-rail')
-    checkDark('rail brand', '#tm-rail button.brand')
-    checkDark('rail quick btn', '.rail-quick-btn')
-    checkDark('rail foot btn', '.rail-foot button')
-    // Collaboration overview
-    click('viewHub')
-    checkDark('hub hero', '.hub-hero')
-    checkDark('hub agent card', '.agent-card')
-    if ($('.sync-capsule')) checkDark('sync capsule', '.sync-capsule')
-    checkDark('stat pill', '.stat-pill')
-    // Agent detail
-    const firstAgent = $('.agent-card')
-    if (!firstAgent) throw Error('No agent card to inspect theme')
-    firstAgent.click()
-    checkDark('agent head', '.module-head-card')
-    checkDark('agent sub-tabs', '.sub-tabs', false)
-    checkDark('agent module card', '.module-card')
-    checkDark('agent input', '.module-card input')
-    // MCP warehouse
-    click('mcpGuide')
-    for (let i = 0; i < 40 && !$('.mcp-target-card'); i++) await new Promise(r => setTimeout(r, 25))
-    checkDark('mcp head', '.module-head-card')
-    checkDark('mcp target card', '.mcp-target-card')
-    checkDark('mcp tool item', '.tool-list li')
-    // History & settings drawer
-    click('menu')
-    checkDark('drawer dialog', '#tm-dialog')
-    checkDark('drawer module', '.menu-module')
-    checkDark('drawer tile', '.menu-quick-tile')
-    const drawerSep = getComputedStyle($('#tm-dialog')).backgroundColor !== getComputedStyle($('.menu-module')).backgroundColor
-    if (!drawerSep) throw Error('Drawer backdrop should differ from .menu-module (var(--base) fix)')
-    click('dismiss')
-    // Chat orb screen
-    click('viewChat')
-    checkDark('chat root', '#tm-shop')
-    checkDark('chat bar', '.bar.paper')
-    // Switch back to light and verify restoration
-    click('menu')
-    const sel2 = $('#tm-theme')
-    sel2.value = 'light'
-    sel2.dispatchEvent(new Event('change', { bubbles: true }))
-    await new Promise(r => setTimeout(r, 260))
-    const lightRail = luma($('#tm-rail'))
-    if (!(lightRail > 220)) throw Error('Rail did not restore light background: ' + lightRail.toFixed(1))
-    click('dismiss')
-    return { drawerSep, lightRail }
-  `)
-  assert.equal(themeSync.drawerSep, true)
-  console.log('Dark/light theme sync across rail, hub, agent, MCP, drawer and canvas OK')
   // Delete project modal, index safety, undo/redo and persistence
   const delTest = await run(`
     click('project')
@@ -424,37 +237,25 @@ module.exports=async function verify(wc,reopen,file) {
     const cr=c.getBoundingClientRect()
     if(cr.width<=40 || cr.height<=40) throw Error('Orb canvas invalid size: '+cr.width+'x'+cr.height)
     if(getComputedStyle($('#chat-orb-bubbles')).pointerEvents!=='none') throw Error('Bubbles must be decorative pointer-events:none')
-    click('menu'); click('new')
-    $('#tm-title').value='粒子球详情弹窗验证'
-    $('#tm-branch').value='思绪对话'
-    click('review'); if(!$('#tm-shade').hidden) click('dismiss')
     const q=$('#tm-q')
     q.focus()
-    q.value='粒子球详情弹窗验证'
+    q.value='参赛选思绪'
     q.dispatchEvent(new Event('input',{bubbles:true}))
     const hit=$('[data-a^="hit:"]')
-    if(!hit) throw Error('Missing search hit for new card')
+    if(!hit) throw Error('Missing search hit for seeded card')
     hit.click()
-    if($('#tm-shade').hidden || !$('#tm-dialog').textContent.includes('粒子球详情弹窗验证')) throw Error('Card detail modal missing')
+    if($('#tm-shade').hidden || !$('#tm-dialog').textContent.includes('参赛选思绪')) throw Error('Card detail modal missing')
     click('dismiss')
   `)
   console.log('3D particle orb canvas, decorative bubbles and card detail modal OK')
   await run(`
-    click('menu');click('memoryHealth')
-    for(let i=0;i<100&&!$('[data-health-ready]');i++)await new Promise(r=>setTimeout(r,20))
-    if(!$('#tm-dialog').textContent.includes('衍生向量缓存'))throw Error('Missing cache stats in health panel')
-    click('clearSemanticCache')
-    for(let i=0;i<100&&!$('[data-health-ready]');i++)await new Promise(r=>setTimeout(r,20))
-    if($('#tm-dialog').scrollWidth>$('#tm-dialog').clientWidth+2)throw Error('Health overflow after cache clear')
-    click('dismiss')
-    click('menu');click('onboarding')
-    if(!$('.onboard-modal')||$('#tm-dialog').scrollWidth>$('#tm-dialog').clientWidth+2)throw Error('Onboarding modal invalid or overflow')
-    click('dismiss')
-    click('menu');click('onboarding');click('stages')
+    click('viewHub')
+    click('stages')
     if(!$('#tm-dialog').textContent.includes('项目进展'))throw Error('Stages modal missing content')
+    if($('#tm-dialog').scrollWidth>$('#tm-dialog').clientWidth+2)throw Error('Stages modal overflow')
     click('dismiss')
   `)
-  console.log('Health cache cleanup, onboarding modal & stages modal OK')
+  console.log('Stages modal OK')
   await require('./verify-project-sync.cjs')(run,read,reopen,file)
   db.close()
   if(process.platform==='win32'){
@@ -479,5 +280,3 @@ module.exports=async function verify(wc,reopen,file) {
   }
   console.log('Desktop SQLite reopen, source identity, undo/redo, trace and local API status OK')
 }
-
-

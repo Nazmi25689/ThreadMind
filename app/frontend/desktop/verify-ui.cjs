@@ -6,28 +6,19 @@ module.exports=async function verifyUI(wc,run,folder) {
   const size=win.getContentSize()
   if(folder)fs.mkdirSync(folder,{recursive:true})
   const pages=[
-    ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],['settings','menu'],
-    ['onboard','onboarding'],['stages','stages'],['inbox','inbox'],['health','memoryHealth'],
+    ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],
+    ['stages','stages'],['inbox','inbox'],
     ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['agent-memory','agentTab:memory'],['mcp','mcpGuide'],['chat','viewChat'],
-    ['organize','syncAndOrganize'],['model','aiConfig'],['backup','workspaceBackup']
+    ['organize','syncAndOrganize'],['model','aiConfig']
   ]
   const problems=[]
   try{
     for(const width of [1280,960,1440]) {
-      if (width===1440) await run(`
-        click('menu')
-        const theme=$('#tm-theme')
-        theme.value='dark'
-        theme.dispatchEvent(new Event('change',{bubbles:true}))
-        click('dismiss')
-        if($('#tm-shop').dataset.theme!=='dark')throw Error('Theme switch failed')
-      `)
       win.setContentSize(width,width===960?680:800)
       for(const [name,action] of pages) {
         const result=await run(`
           const delay=ms=>new Promise(r=>setTimeout(r,ms))
           if(!$('#tm-shade').hidden) click('dismiss')
-          if(['onboarding','inbox','memoryHealth','workspaceBackup'].includes('${action}')) click('menu')
           click('${action}')
           await delay(170)
           if (['pickAgent:antigravity','mcpGuide'].includes('${action}') && $('#tm-hub').scrollTop>1) throw Error('Unexpected scroll on ${action}')
@@ -69,12 +60,8 @@ module.exports=async function verifyUI(wc,run,folder) {
       await run("if(!$('#tm-shade').hidden)click('dismiss'); click('viewHub')")
     }
     await run(`
-      click('menu')
-      const theme=$('#tm-theme')
-      theme.value='light'
-      theme.dispatchEvent(new Event('change',{bubbles:true}))
-      click('dismiss')
-      const open=$('[data-a="menu"]')
+      click('viewHub')
+      const open=$('[data-a="inbox"]')
       open.focus();open.click()
       if(!$('.tm-layout').inert)throw Error('Background not inert')
       const buttons=[...$('#tm-dialog').querySelectorAll('button,input,textarea,select,a[href],[tabindex]')].filter(el=>el.tabIndex>=0&&!el.disabled&&el.getClientRects().length)
@@ -85,12 +72,10 @@ module.exports=async function verifyUI(wc,run,folder) {
       if(document.activeElement!==buttons.at(-1))throw Error('Reverse tab escape')
       key('Escape')
       if(document.activeElement!==open || $('.tm-layout').inert)throw Error('Return focus')
-      click('menu');click('onboarding');$('#tm-dialog [data-a="viewChat"]').click()
-      if(!$('#tm-shade').hidden || $('#tm-chat').hidden)throw Error('Guide chat')
       click('viewHub')
     `)
     await run(`
-      click('menu');click('inbox')
+      click('viewHub');click('inbox')
       const input=$('#inbox-filter-input')
       input.value='yan'
       input.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}))
@@ -106,6 +91,6 @@ module.exports=async function verifyUI(wc,run,folder) {
       click('viewHub')
     `)
     assert.deepEqual(problems,[])
-    console.log('UI audit OK:',pages.length,'surfaces at 1280 and 960 light, 1440 dark, clipping, focus, IME, keyboard and guide navigation')
+    console.log('UI audit OK:',pages.length,'surfaces at 1280, 960, 1440 light, clipping, focus, IME and keyboard navigation')
   } finally {win.setContentSize(...size)}
 }

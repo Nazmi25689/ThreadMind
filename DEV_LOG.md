@@ -348,3 +348,11 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
   - `initialize` 返回 `instructions` 自动接手包，覆盖没有钩子的 MCP 客户端；
   - `mcp-installer` 一键接入同时写入 `~/.gemini/config/hooks.json`、`$CODEX_HOME/hooks.json`、`~/.codebuddy/settings.json`（保留原配置并备份 `.threadmind.bak`），卸载同步清理；`resolveNodePath` 优先稳定系统 Node，避免落到其他应用版本化运行时。本机三端钩子已启用。
 - **验证**：typecheck 通过；`verify:desktop` 全绿（UI audit 16 surfaces、粒子球纯视觉、无询问 UI 等）；`verify-hooks`（新增）、`verify-mcp`、`verify-mcp-installer`、`verify-mcp-budget`、`verify-custom-agents` 通过；用真实库副本冒烟验证「盐城比赛」自动接手包输出正确。未重打发行包。
+
+## 2026-12-24 · 移除「历史记录与设置」抽屉（全面做减法）
+
+- 删除整个「历史记录与设置」抽屉与侧栏入口：撤销/重做面板、核对与资料入口、项目版本与恢复、当前项目管理（记忆健康与用量、管理主题、导入文字对话、新建想法卡片、仅本地保护、绑定文件与增量同步、导入/导出项目、导出 Markdown 摘要）、显示（外观/字号）、项目对话列表、最近改动、工作区备份与恢复、新手指引、恢复默认示例。
+- 同步下线底层：`memory-health.js/.css`、`menu()`、健康/版本/文件绑定/导入导出/主题字号切换/引导/示例等动作分支与主进程 IPC（`tm:folder`、`tm:pick`、`tm:file`、`tm:memoryReport`、`tm:clearSemanticCache`、`tm:workspaceBackup`、`files.cjs`）；`acceptChat` 仅保留已存对话整理路径。
+- 保留其他入口已有能力：侧栏撤销/重做按钮与快捷键、协作总览「核对与资料」、项目切换/删除、MCP 仓库、自动增量同步、协作总览、3D 粒子球、卡片详情、Agent 详情、已存对话整理。
+- 自测同步精简并全部通过：`npm run typecheck`、`npm run build:web`、`npm run verify:desktop`（UI audit 12 面、Project creation、AI config/vault、Antigravity import、Inbox quickState、实时 MCP 同步、同步目录、项目删除、自定义 Agent、3D 粒子球、Stages、跨项目撤销、离线恢复）；独立 `verify-*.mjs` 除需外部入参的 `verify-antigravity`/`verify-holdout`/`verify-local-model` 外全部通过。
+- 未重新打包 Windows 发行包。

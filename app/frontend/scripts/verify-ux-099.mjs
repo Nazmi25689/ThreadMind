@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import { renderOverviewScreen, renderMcpScreen, stageSummary } from '../src/canvas/hub-view.js'
 
-// 1. Empty project shows 3-step onboarding card; non-empty project hides it
+// 1. Empty project no longer shows the removed import/onboarding block
 const emptyProj = { id: 'e1', name: '空白新项目', topics: ['未分类'], chats: [], cards: {}, edges: [], agents: {} }
 const emptyHtml = renderOverviewScreen({ project: emptyProj })
-assert.match(emptyHtml, /3 步开始使用思绪/)
-assert.match(emptyHtml, /data-a="onboarding"/)
+assert.doesNotMatch(emptyHtml, /3 步开始使用思绪/)
+assert.doesNotMatch(emptyHtml, /data-a="onboarding"|data-a="import"|data-a="menu"/)
 
 const nonEmptyProj = {
   id: 'e2',
@@ -17,9 +16,6 @@ const nonEmptyProj = {
   edges: [],
   agents: {},
 }
-const nonEmptyHtml = renderOverviewScreen({ project: nonEmptyProj })
-assert.doesNotMatch(nonEmptyHtml, /3 步开始使用思绪/)
-
 // 2. MCP screen displays local directory auto-detection hints
 const mcpHtml = renderMcpScreen({
   project: nonEmptyProj,
@@ -47,13 +43,4 @@ assert.match(expanded, /决策与红线演变/)
 assert.match(expanded, /锁定红线&lt;script&gt;/)
 assert.doesNotMatch(expanded, /<script>/)
 
-// 4. Newly appended CSS rules in hub.css & memory-health.css contain no hardcoded light hex colors
-const hubCss = fs.readFileSync(new URL('../src/canvas/hub.css', import.meta.url), 'utf8')
-const tail = hubCss.slice(hubCss.indexOf('#tm-shop .hub-onboarding'))
-assert.ok(tail.length > 100, 'Expected new onboarding CSS rules')
-assert.doesNotMatch(tail, /#(?:fff|ffffff|fef|f[0-9a-f]{5}|e[0-9a-f]{5})\b/i)
-
-const mhCss = fs.readFileSync(new URL('../src/canvas/memory-health.css', import.meta.url), 'utf8')
-assert.doesNotMatch(mhCss, /#(?:fff|ffffff|fef|f[0-9a-f]{5}|e[0-9a-f]{5})\b/i)
-
-console.log('UX 0.9.9 OK: empty-project onboarding, MCP dir auto-detection, escaped decision timeline & semantic CSS tokens')
+console.log('UX OK: sidebar-free empty project, MCP dir auto-detection & escaped decision timeline')

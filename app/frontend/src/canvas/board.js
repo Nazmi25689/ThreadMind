@@ -1,5 +1,4 @@
 import { frameOwner, historyIndex, restoreFrame } from './project-history.js'
-import {renderHealth} from './memory-health.js'
 import { projectPaths,orderBranches,branchRelations,decisionSections,technical } from './project-overview.js'
 import { buildTree, arrangeTree } from './tree-layout.js'
 import {materials,ensureMaterialCard} from './materials.js'
@@ -100,7 +99,6 @@ const btn = (a, t, cls = '', attrs = '') =>
   t +
   '</button>'
 const ib = (a, k, label) => btn(a, ico(k), '', 'aria-label="' + label + '"')
-$('[data-a=menu]').innerHTML = ico('menu') + '<span>历史记录与设置</span>'
 $('[data-a=undo]').innerHTML =
   ico('undo') + '<span class="undo-text">撤销</span>'
 $('[data-a=redo]').innerHTML =
@@ -1860,190 +1858,6 @@ const pick = (key, list, val) =>
   '</select>'
 const end = (act, text, first = '') =>
   '<div class="row end">' + first + btn(act, text, 'solid') + '</div>'
-let healthRequest=0,healthGroups=[]
-async function memoryHealth(enabled){
-  const owner=project(),seq=++healthRequest
-  modal('memoryHealth','记忆健康与用量','<p role="status">正在读取本机统计…</p>')
-  try{
-    const report=await desktop.memoryReport(owner.id||owner.name,enabled)
-    if(seq!==healthRequest||dialog!=='memoryHealth'||project()!==owner)return
-    healthGroups=report.issues
-    modal('memoryHealth','记忆健康与用量',renderHealth(report,owner,esc,btn))
-  }catch{
-    if(seq===healthRequest&&dialog==='memoryHealth')modal('memoryHealth','记忆健康与用量','<p role="alert">无法读取本机统计，请检查项目是否已保存、名称是否唯一。</p>'+btn('menu','返回设置','outline'))
-  }
-}
-
-function menu() {
-  const p = project()
-  const pendingCount = decisionSections(p)[0].length
-  const topicCount = Array.isArray(p.topics) ? p.topics.length : 0
-  const boundCount = (Array.isArray(p.bindings) ? p.bindings.length : 0) + (Array.isArray(p.folders) ? p.folders.length : 0)
-  const milestoneCount = Array.isArray(milestones) ? milestones.filter((m) => m?.data?.projects?.[m.v?.p]?.id === p.id || m?.data?.projects?.[m.v?.p]?.name === p.name).length : 0
-
-  const regularChats = []
-  const excerptChats = []
-  ;(p.chats || []).forEach((chatArr, k) => {
-    const title = String(chatArr?.[0] || '对话 ' + (k + 1))
-    const msgCount = Math.max(0, (chatArr?.length || 1) - 1)
-    const isExcerpt = /(?:提议|交接摘录)\s*·/.test(title)
-    const item = { k, title, msgCount }
-    if (isExcerpt) excerptChats.push(item)
-    else regularChats.push(item)
-  })
-  const renderChatRow = ({ k, title, msgCount }) =>
-    '<button type="button" class="menu-chat-row" data-a="chat:' + k + '" title="' + esc(title) + '">' +
-      ico('chat') +
-      '<span class="menu-chat-title">' + esc(title) + '</span>' +
-      '<span class="menu-chat-count">' + msgCount + '</span>' +
-    '</button>'
-
-  const mainChats = regularChats.slice(0, 6)
-  const moreChats = regularChats.slice(6)
-
-  const recentChanges = past.filter(f=>!frameOwner(f)||frameOwner(f)===p.id).reverse()
-  const mainChanges = recentChanges.slice(0, 5)
-  const moreChanges = recentChanges.slice(5)
-  const renderChange = (s) =>
-    '<div class="menu-timeline-item">' +
-      '<i class="menu-tl-dot"></i>' +
-      '<div class="menu-tl-body">' +
-        '<div class="menu-tl-title">' + esc(s.label) + '</div>' +
-        '<div class="menu-tl-sub">' + esc(frameOwner(s)?p.name:'工作区') + '</div>' +
-      '</div>' +
-    '</div>'
-
-  modal(
-    'menu',
-    '历史记录与设置',
-    '<div class="menu-stack">' +
-      '<section class="menu-module">' +
-        '<p class="dim history-hint">'+esc(historyAction(past,'撤销'))+'<br>'+esc(historyAction(future,'重做'))+'</p>'+
-        '<div class="menu-undo-bar">' +
-          btn('undo', ico('undo') + '<span>撤销</span>', 'outline menu-undo-btn', historyIndex(past,p.id)>=0 ? '' : 'disabled') +
-          btn('redo', '<span>重做</span>', 'outline menu-undo-btn', historyIndex(future,p.id)>=0 ? '' : 'disabled') +
-        '</div>' +
-        '<div class="menu-quick-grid">' +
-          '<button type="button" class="menu-quick-tile ' + (pendingCount ? 'is-pending' : '') + '" data-a="inbox">' +
-            '<span class="menu-tile-title">核对与资料</span>' +
-            '<span class="menu-tile-sub">' + (pendingCount ? pendingCount+' 项需要你决定' : '查看项目记录与摘录') + '</span>' +
-          '</button>' +
-          '<button type="button" class="menu-quick-tile" data-a="versions">' +
-            '<span class="menu-kpi">' + milestoneCount + '</span>' +
-            '<span class="menu-tile-title">项目版本与恢复</span>' +
-            '<span class="menu-tile-sub">查看快照里程碑</span>' +
-          '</button>' +
-        '</div>' +
-      '</section>' +
-
-      '<section class="menu-module">' +
-        '<div class="menu-mod-head"><span>当前项目管理</span><span class="menu-mod-badge">' + esc(p.name) + '</span></div>' +
-        '<div class="menu-list">' +
-          (desktop?.memoryReport?'<button type="button" class="menu-row" data-a="memoryHealth"><span class="menu-row-main">记忆健康与用量</span><span class="menu-row-meta">核对建议与检索设置</span><span class="menu-row-arrow">›</span></button>':'') +
-          '<button type="button" class="menu-row" data-a="topics">' +
-            '<span class="menu-row-main">管理当前主题</span>' +
-            '<span class="menu-row-meta">' + topicCount + ' 个板块</span>' +
-            '<span class="menu-row-arrow">›</span>' +
-          '</button>' +
-          '<button type="button" class="menu-row" data-a="import">' +
-            '<span class="menu-row-main">导入文字对话</span>' +
-            '<span class="menu-row-meta">粘贴或导入本地记录</span>' +
-            '<span class="menu-row-arrow">›</span>' +
-          '</button>' +
-          '<button type="button" class="menu-row" data-a="new">' +
-            '<span class="menu-row-main">新建想法卡片</span>' +
-            '<span class="menu-row-meta">手动添加单条记忆</span>' +
-            '<span class="menu-row-arrow">›</span>' +
-          '</button>' +
-          '<button type="button" class="menu-row" data-a="projectPrivacy">' +
-            '<span class="menu-row-main">' + (p.localOnly ? '仅本地 · 管理保护' : '设置仅本地保护') + '</span>' +
-            '<span class="menu-pill ' + (p.localOnly ? 'is-safe' : '') + '">' + (p.localOnly ? '已开启' : '未开启') + '</span>' +
-            '<span class="menu-row-arrow">›</span>' +
-          '</button>' +
-          (desktop
-            ? '<button type="button" class="menu-row" data-a="sources">' +
-                '<span class="menu-row-main">绑定文件与增量同步</span>' +
-                '<span class="menu-row-meta">' + (boundCount ? boundCount + ' 项绑定' : '未绑定') + '</span>' +
-                '<span class="menu-row-arrow">›</span>' +
-              '</button>'
-            : '') +
-        '</div>' +
-        '<div class="menu-io-grid">' +
-          btn('importProject', '导入项目副本', 'menu-io-btn') +
-          btn('exportProject', '导出当前项目（含原文）', 'menu-io-btn') +
-          btn('exportNotes', '导出 Markdown 摘要', 'menu-io-btn menu-io-wide') +
-        '</div>' +
-        btn(
-          'askDeleteProject:' + v.p,
-          ico('trash') + '<span>删除当前项目</span>',
-          'menu-danger-btn',
-          data.projects.length <= 1 ? 'disabled title="至少保留一个项目"' : '',
-        ) +
-      '</section>' +
-
-      '<section class="menu-module">' +
-        '<div class="menu-mod-head"><span>显示</span></div>' +
-        '<div class="menu-display-grid">' +
-          field(
-            '外观',
-            pick(
-              'theme',
-              [
-                ['system', '跟随系统'],
-                ['light', '浅色'],
-                ['dark', '暖灰深色'],
-              ],
-              data.theme,
-            ),
-          ) +
-          field(
-            '界面与字号',
-            pick(
-              'mode',
-              [
-                ['normal', '跟随系统'],
-                ['large', '大字'],
-                ['small', '紧凑'],
-              ],
-              data.mode,
-            ),
-          ) +
-        '</div>' +
-      '</section>' +
-
-      '<section class="menu-module">' +
-        '<div class="menu-mod-head"><span>项目对话</span><span class="menu-mod-badge">' + (p.chats?.length || 0) + ' 段</span></div>' +
-        (mainChats.length
-          ? '<div class="menu-chat-list">' + mainChats.map(renderChatRow).join('') + '</div>'
-          : '<div class="menu-empty">暂无对话记录</div>') +
-        (moreChats.length
-          ? '<details class="menu-subfold"><summary>更多对话（' + moreChats.length + '）</summary><div class="menu-chat-list">' + moreChats.map(renderChatRow).join('') + '</div></details>'
-          : '') +
-        (excerptChats.length
-          ? '<details class="menu-subfold"><summary>MCP 提议与交接摘录（' + excerptChats.length + '）</summary><div class="menu-chat-list">' + excerptChats.map(renderChatRow).join('') + '</div></details>'
-          : '') +
-      '</section>' +
-
-      '<section class="menu-module">' +
-        '<div class="menu-mod-head"><span>最近改动</span><span class="menu-mod-badge">' + recentChanges.length + '</span></div>' +
-        (mainChanges.length
-          ? '<div class="menu-timeline">' + mainChanges.map(renderChange).join('') + '</div>'
-          : '<div class="menu-empty">还没有改动</div>') +
-        (moreChanges.length
-          ? '<details class="menu-subfold"><summary>展开更早改动（' + moreChanges.length + '）</summary><div class="menu-timeline">' + moreChanges.map(renderChange).join('') + '</div></details>'
-          : '') +
-      '</section>' +
-
-      '<section class="menu-module menu-foot-module">' +
-        (desktop?.workspaceBackup ? btn('workspaceBackup','工作区备份与恢复','outline') : '') +
-        btn('onboarding', '<span>新手指引（3 分钟上手）</span>' + ico('right'), 'outline menu-guide-btn') +
-        btn('guide', '<span>从半句原话找回想法</span>' + ico('right'), 'green menu-guide-btn') +
-        btn('resetDemo', '恢复默认示例', 'outline menu-reset-btn') +
-      '</section>' +
-    '</div>',
-    'drawer',
-  )
-}
 function chat(k) {
   const [name, ...texts] = project().chats[k]
   modal(
@@ -2076,7 +1890,6 @@ function chat(k) {
       '</div>' +
       '<div class="chat-sticky-footer">' +
       (texts.length?btn('organizeSaved:'+k,'提取想法','solid'):'')+
-      btn('menu', ico('left') + '返回全部对话', 'outline') +
       '</div>',
   )
 }
@@ -2208,16 +2021,6 @@ function applyEdit() {
     v = keepCanvas(v.p, v.screen)
   })
 }
-function exportProject(){
-  const {name,chats,meta,cards,edges,limits}=project()
-  const safeAgents = {}
-  for (const [k, a] of Object.entries(project().agents || {})) {
-    safeAgents[k] = { ...a, workspacePath: '' }
-  }
-  const safeHandoffs = (Array.isArray(project().handoffs) ? project().handoffs : []).map((h) => ({ ...h, workspacePath: '' }))
-  const p = {name,chats,meta,cards,edges,topics,antigravity:project().antigravity,codex:project().codex,workbuddy:project().workbuddy,customSessions:project().customSessions,organized:project().organized,agents:safeAgents,handoffs:safeHandoffs,localOnly:!!project().localOnly,limits:limits || defaultLimits[v.p] || []}
-  downloadText(JSON.stringify({format:'threadmind-project-v1',project:p}),'.threadmind.json','application/json')
-}
 function downloadText(text,extension,type,base=project().name) {
   const url=URL.createObjectURL(new Blob([text],{type}))
   const a=document.createElement('a')
@@ -2225,20 +2028,6 @@ function downloadText(text,extension,type,base=project().name) {
   a.download=base.replace(/[\\/:*?"<>|]/g,'_')+extension
   a.click()
   setTimeout(()=>URL.revokeObjectURL(url),30000)
-}
-function exportNotes(){
-  const clean=s=>String(s).replace(/[\r\n]+/g,' ').replace(/[<>&]/g,x=>({'<':'&lt;','>':'&gt;','&':'&amp;'})[x])
-  const p=project()
-  const text=['# '+clean(p.name),'','项目摘要 · '+new Date().toLocaleString('zh-CN'),'']
-  for(const [index,name] of topics.entries()){
-    text.push('## '+clean(name),'')
-    for(const [id,c] of Object.entries(cards())){
-      if(c.c!==index)continue
-      text.push('### '+clean(c.title),'',clean(c.type)+' · '+(c.state||'未核对')+(c.locked?' · 已锁定':''),'',clean(c.summary),'')
-      if(c.refs.length) text.push('出处 · '+refs(id).map(([name])=>clean(name)).join('、'),'')
-    }
-  }
-  downloadText(text.join('\n'),'.md','text/markdown;charset=utf-8')
 }
 let inboxExpanded=false,inboxGroup=0,inboxPage=0,inboxFilter='',inboxProject=''
 function reviewInbox(group,page=0){
@@ -2299,63 +2088,6 @@ function reviewInbox(group,page=0){
     }
   }
 }
-function checkProject(raw){
-  const {format,project:p} = JSON.parse(raw)
-  const strings = a => Array.isArray(a) && a.every(t=>typeof t==='string')
-  if (format!=='threadmind-project-v1' || typeof p.name!=='string' || !p.name.trim() ||
-      !strings(p.topics) || !p.topics.length || !p.topics.every(t=>t.trim()) ||
-      !Array.isArray(p.chats) || !p.chats.every(c=>strings(c)&&c.length) ||
-      !Array.isArray(p.edges) || !p.cards || Array.isArray(p.cards) || typeof p.cards!=='object' ||
-      !strings(p.limits || [])) throw Error('项目格式不受支持')
-  const cards = {}
-  for (const [id,c] of Object.entries(p.cards)) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(id) || id in cards || /^(hub|t\d+)$/.test(id) ||
-        !Number.isInteger(c.c) || !p.topics[c.c] || !strings([c.title,c.summary,c.type]) ||
-        !Array.isArray(c.refs) || !c.refs.every(([k,i])=>Number.isInteger(k)&&Number.isInteger(i)&&i>=0&&typeof p.chats[k]?.[i+1]==='string'))
-      throw Error('想法或原话引用无效')
-    const normState = normalizeCardState(c.state) || undefined
-    cards[id]={...idea(c.c,c.type,c.title,c.summary,c.refs),...(typeof c.branch==='string' && c.branch.trim()?{branch:c.branch.trim()}:{}),...(c.materialIndex===true?{materialIndex:true}:{}),origin:typeof c.origin==='string'&&c.origin.trim()?c.origin:'import',locked:c.locked===true,state:normState}
-  }
-  const valid = id=>Object.hasOwn(cards,id) || isTopic(id,p.topics)
-  if (!p.edges.every(e=>strings(e)&&e.length===3&&valid(e[0])&&valid(e[1]))) throw Error('关系引用无效')
-  const meta = p.meta && Object.values(p.meta).every(strings) ? p.meta : {}
-  const antigravity={}
-  for(const [id,item] of Object.entries(p.antigravity||{})){
-    if(/^[a-f0-9-]{36}$/i.test(id)&&Number.isInteger(item?.chat)&&p.chats[item.chat]&&Array.isArray(meta[item.chat])) antigravity[id]={chat:item.chat}
-  }
-  const agents = p.agents && typeof p.agents === 'object' ? p.agents : {}
-  for(const a of Object.values(agents)){
-    if(a.tasks!==undefined&&(!Array.isArray(a.tasks)||a.tasks.some(t=>!t||typeof t.taskName!=='string'||!t.taskName||t.taskName.length>64||typeof t.currentTask!=='string'||(t.nextSteps!==undefined&&!strings(t.nextSteps)))))throw Error('任务分支格式无效')
-  }
-  const handoffs = Array.isArray(p.handoffs) ? p.handoffs : []
-  const organized = p.organized && typeof p.organized === 'object' ? p.organized : {}
-  const syncConfig = { ...defaultSyncConfig(p), enabled: false }
-  return {id:crypto.randomUUID(),name:p.name,antigravity,codex:p.codex||{},workbuddy:p.workbuddy||{},customSessions:p.customSessions||{},agents,handoffs,organized,syncConfig,localOnly:p.localOnly===true,topics:p.topics,chats:p.chats,meta,cards,edges:p.edges,limits:p.limits||[],history:[],pos:{}}
-}
-function importProject(){
-  modal('importProject','从项目文件新建副本',
-    field('选择 .threadmind.json 文件','<input id="tm-project-file" type="file" accept=".json">')+
-    '<p class="dim">迁移原文、卡片、主题、关系与红线。布局重新排列，不迁移历史版本或密钥。</p><div id="project-preview"></div>')
-  const el=$('#tm-project-file'), preview=$('#project-preview')
-  el.onchange=async()=>{
-    const file=el.files[0]
-    preview.replaceChildren()
-    if (!file) return
-    try {
-      const p=checkProject(await file.text())
-      if (!el.isConnected || el.files[0]!==file) return
-      const base=p.name
-      let i=1
-      while (data.projects.some(q=>q.name===p.name)) p.name=base+'（副本 '+i+++'）'
-      preview.innerHTML='<p>'+esc(p.name)+' · '+p.chats.length+' 个对话 · '+Object.keys(p.cards).length+' 个想法</p><button type="button" class="solid">导入为新项目</button>'
-      preview.querySelector('button').onclick=()=>commit('导入项目',()=>{
-        data.projects.push(p)
-        v=initial(data.projects.length-1)
-      })
-    } catch { preview.textContent='无法导入，请检查文件格式和原话引用。现有项目未变动。' }
-  }
-}
-
 async function agentSessions(defaultProvider = 'codex'){
   if (desktop?.customAgents && !customAgentsLoaded) {
     try {
@@ -2554,251 +2286,6 @@ function organizeSaved(k){
   range.onchange()
 }
 
-function sourcesPanel(message='') {
-  const list=project().bindings || []
-  modal('sources','绑定本地文件',
-    (desktop?.antigravity?btn('agents','从 Antigravity 导入或导出','entry'):'')+
-    '<p class="dim">仅在手动检查时读取文件。解除绑定保留已导入的原话与卡片。</p>'+
-    btn('bindFiles','＋ 选择对话文件','solid')+btn('bindFolder','＋ 绑定目录','outline')+
-    (project().folders||[]).map((folder,i)=>'<div class="block"><b>'+esc(folder.name)+'</b>'+
-      '<p class="dim">'+esc(folder.path)+'</p>'+btn('listFolder:'+i,'选择文件','green')+
-      btn('unbindFolder:'+i,'解除目录绑定','outline')+'</div>').join('')+
-    '<p id="binding-status" role="status">'+esc(message)+'</p>'+
-    list.map((b,i)=>'<div class="block"><b>'+esc(b.name)+'</b>'+
-      '<p class="dim" style="overflow-wrap:anywhere">'+esc(b.path)+'</p>'+
-      '<p>'+esc(b.updated?'最近同步 '+b.updated:'未同步')+'</p>'+
-      btn('syncFile:'+i,'检查变化','green')+btn('unbindFile:'+i,'解除绑定','outline')+'</div>').join('')+
-    btn('import','粘贴或单次导入','outline'))
-}
-async function bindFolder(){
-  const owner=project(),status=$('#binding-status')
-  try {
-    const folder=await desktop.folder()
-    if(!folder || !status.isConnected || owner!==project()) return
-    if(owner.folders?.some(f=>f.id===folder.id)) return sourcesPanel('目录已绑定')
-    commit('绑定资料目录',()=>{(owner.folders??=[]).push(folder)})
-    sourcesPanel('目录已绑定，请选择需要整理的文件。')
-  } catch {status.textContent='无法选择目录'}
-}
-async function listFolder(i){
-  const owner=project(),folder=owner.folders[i],status=$('#binding-status')
-  try {
-    const entries=await desktop.folder(folder.id)
-    if(!status.isConnected || owner!==project()) return
-    const bound=new Set((owner.bindings||[]).map(b=>b.path))
-    const available=entries.filter(e=>!bound.has(e.path))
-    modal('folder',folder.name,
-      '<p class="dim">只列出本层未绑定的 TXT、MD、JSON、JSONL 文件。勾选后再逐个检查变化。</p>'+
-      available.map((e,j)=>'<label class="block"><input type="checkbox" class="folder-choice" value="'+j+'"> '+esc(e.name)+'</label>').join('')+
-      (available.length?'<button type="button" id="choose-files" class="solid">绑定所选文件</button>':'<p>没有新的可选文件</p>')+
-      btn('sources','返回','outline'))
-    const button=$('#choose-files')
-    if(!button)return
-    button.onclick=async()=>{
-      const names=[...dlg.querySelectorAll('.folder-choice:checked')].map(el=>available[el.value].name)
-      if(!names.length) return notify('请先勾选文件')
-      try {
-        const files=await desktop.folder(folder.id,names)
-        if(!button.isConnected || owner!==project()) return
-        if(files.length!==names.length) return sourcesPanel('目录已变化，请重新选择')
-        commit('绑定目录内文件',()=>{(owner.bindings??=[]).push(...files.map(f=>({...f,chunks:[]})))})
-        sourcesPanel('已添加 '+files.length+' 个文件')
-      } catch {sourcesPanel('无法读取目录，请检查路径')}
-    }
-  } catch {status.textContent='目录不可用，请检查路径'}
-}
-function versionList(){
-  const owner=project()
-  const entries=[]
-  const key=p=>p.id || '示例/'+p.name
-  for(const frame of [...milestones,...past].sort((a,b)=>(b.time||0)-(a.time||0))){
-    const p=frame.data.projects.find(p=>key(p)===key(owner))
-    if(!p || (!frame.named && (frame.syncProjectId ? frame.syncProjectId!==p.id : frame.data.projects[frame.v.p]!==p))) continue
-    entries.push({p,label:(frame.named?'★ ':'变更前 · ')+frame.label+' · '+(frame.time?new Date(frame.time).toLocaleString('zh-CN'):'旧记录')})
-  }
-  return entries
-}
-function markVersion(label){
-  const p=snapshot({projects:[project()]}).projects[0]
-  delete p.bindings
-  delete p.folders
-  milestones.push({named:true,label,time:Date.now(),data:{projects:[p]}})
-}
-function versions(){
-  const entries=versionList()
-  modal('versions','项目版本 · '+project().name,
-    field('命名当前版本','<input id="version-name" maxlength="50" placeholder="例如：第一次整理完成">')+
-    btn('markVersion','保存里程碑','solid')+
-    '<p class="dim">显示手动里程碑和最近操作前的快照。恢复前会保存当前状态，只改变本项目，不改动源文件。</p>'+
-    (entries.map((e,i)=>btn('compareVersion:'+i,esc(e.label)+' · '+Object.keys(e.p.cards).length+' 张卡片','entry')).join('')||'<p>还没有版本</p>'))
-}
-function compareVersion(index){
-  const entry=versionList()[index], old=project(), next=entry.p
-  const list=[]
-  const describe=(card,p)=>card? [card.title,card.type,p.topics?.[card.c]||topics[card.c],card.state,
-    card.locked?'已锁定':'',card.refs.length+' 段来源',card.summary].filter(Boolean).join(' · '):'无'
-  for(const id of new Set([...Object.keys(old.cards),...Object.keys(next.cards)])){
-    const a=old.cards[id],b=next.cards[id]
-    if(JSON.stringify(a)!==JSON.stringify(b))
-      list.push('<div class="block">'+esc(describe(a,old))+'<br>→ '+esc(describe(b,next))+'</div>')
-  }
-  modal('compare','当前 → '+entry.label,
-    '<p>对话 '+old.chats.length+' → '+next.chats.length+' · 关系 '+old.edges.length+' → '+next.edges.length+
-    ' · 卡片变化 '+list.length+'</p><p>目标主题：'+esc((next.topics||topics).join('、'))+'</p>'+
-    '<p class="dim">恢复卡片、主题、原话、关系和布局。保留当前绑定，重置文件同步位置，下次检查需核对重复项。</p>'+
-    end('restoreVersion:'+index,'保存当前并恢复',btn('versions','返回','outline'))+list.join(''))
-}
-function restoreVersion(index){
-  const target=versionList()[index]
-  const next=snapshot({projects:[target.p]}).projects[0]
-  next.localOnly=!!(next.localOnly || project().localOnly)
-  next.folders=project().folders||[]
-  next.bindings=(project().bindings||[]).map(({id,name,path})=>({id,name,path,chunks:[]}))
-  markVersion('恢复前 · '+project().name)
-  commit('恢复项目版本',()=>{data.projects[v.p]=next;v=initial(v.p)})
-}
-
-async function bindFiles(){
-  const owner=project(), status=$('#binding-status')
-  try {
-    const files=await desktop.pickFiles()
-    if (!status.isConnected || owner!==project() || !files.length) return
-    const ids=new Set((owner.bindings || []).map(b=>b.id))
-    const fresh=files.filter(f=>!ids.has(f.id) && ids.add(f.id))
-    if (!fresh.length) {status.textContent='文件已绑定到当前项目';return}
-    commit('绑定来源',()=>{
-      owner.bindings=[...(owner.bindings||[]),...fresh.map(f=>({...f,chunks:[]}))]
-    })
-    sourcesPanel('已绑定 '+fresh.length+' 个文件。点击检查变化预览原文。')
-  } catch { status.textContent='选择失败，请选择本机 TXT、MD、JSON 或 JSONL 文件。' }
-}
-async function syncFile(index,choice) {
-  const owner=project(), binding=owner.bindings[index],status=$('#binding-status')
-  status.textContent='正在本机检查 '+binding.name
-  try {
-    const result=await desktop.readFile(binding.id)
-    if (!status.isConnected || owner!==project()) return
-    if (result.error) throw Error(result.error)
-    const threads=conversations(binding.name,result.text)
-    if(threads.length>1 && choice===undefined) {
-      modal('selectSource','选择会话',
-        '<p class="dim">每次只整理所选会话，分别记录同步位置。仅提取当前分支用户和助手的文字。</p>'+
-        threads.map((t,i)=>btn('thread:'+index+':'+i,esc(t.name)+' · '+t.text.split('\n').length+' 行','entry')).join(''))
-      dlg.querySelectorAll('[data-a^="thread:"]').forEach((el,i)=>{
-        el.onclick=event=>{
-          event.stopPropagation()
-          sourcesPanel()
-          syncFile(index,threads[i].id || threads[i].name)
-        }
-      })
-      return
-    }
-    const found=choice===undefined?threads:threads.filter(t=>(t.id||t.name)===choice)
-    if(found.length!==1) throw Error('无法唯一定位会话，请使用单会话文件')
-    const thread=found[0]
-    const threadKey=thread.id || (threads.length>1 || binding.sessions?.length?thread.name:'')
-    const saved=threadKey?binding.sessions?.find(t=>t.key===threadKey):binding
-    const plan=changes(owner.chats,saved || {chunks:[]},thread.text)
-    if (plan.kind==='same') {
-      status.textContent=thread.name+(saved?.updated?' · 无变化':' · 文件为空')
-      return
-    }
-    const rewrite=plan.kind==='rewrite'
-    const label={initial:'首次导入',append:'追加',rewrite:'改写'}[plan.kind]
-    const rows=plan.batch
-    draft=null
-    modal('syncFile',label+' · '+thread.name,
-      '<p>'+rows.length+' 行待处理'+(plan.remaining?'，本批后还有 '+plan.remaining+' 行，请再次检查变化':'')+'</p>'+
-      (rewrite?'<p>原文件有改动。确认后保留旧版原话与已有卡片，按新版本继续同步。请核对已失效的决定。</p>'+
-        '<details><summary>旧版减少 '+plan.removed.length+' 行</summary><pre style="white-space:pre-wrap">'+
-        esc(plan.removed.slice(0,100).map(r=>r.line+' · '+r.text).join('\n'))+'</pre>'+
-        (plan.removed.length>100?'仅显示前 100 行':'')+'</details>':'')+
-      field('本批原文（只读）','<textarea readonly rows="6" id="tm-text"></textarea>')+
-      '<p class="dim">仅保存原文也会更新同步位置。已导入的行不会再次推荐。</p>'+
-      '<div id="tm-err" role="alert" class="red"></div>'+
-      (rows.join('').trim()?btn('addChat','离线预览','outline')+
-        (isAiReady()?btn('organize','发送本批原文和主题名给 API','solid'):''):'')+
-      '<div class="row">'+btn('sources','取消','outline')+
-      btn('sourceOnly',rewrite?'仅保存新版本':'仅保存原文','green')+'</div><section id="tm-review"></section>')
-    const input=$('#tm-text')
-    input.value=rows.join('\n')
-    input.syncPlan={binding,plan,owner,label,threadKey,threadName:thread.name}
-    if(sensitiveLines(plan.stored).length) $('#tm-err').textContent='可能包含联系方式或密钥，请先检查源文件。'
-  } catch(error){status.textContent=error.message}
-}
-function acceptSync(sync,selected,ai,names) {
-  const {binding,plan,owner,label,threadKey,threadName}=sync
-  if (owner!==project() || !owner.bindings.includes(binding)) return
-  const name=threadName+' · '+label+' · '+(plan.start+1)+' 行起 · '+new Date().toLocaleString('zh-CN')
-  commit(label+'对话',()=>{
-    if(names) owner.topics=names
-    const k=owner.chats.push([name,...plan.stored])-1
-    let target=binding
-    if(threadKey){
-      binding.sessions??=[]
-      target=binding.sessions.find(t=>t.key===threadKey)
-      if(!target) {
-        target={key:threadKey,chunks:[]}
-        binding.sessions.push(target)
-      }
-    }
-    target.chunks=plan.kind==='rewrite'?[k]:[...target.chunks,k]
-    binding.updated=target.updated=new Date().toLocaleString('zh-CN')
-    addIdeas(owner,selected,k,ai,plan.indices)
-    if(selected.length) v={...keepCanvas(v.p, 'canvas'),topic:selected[0].topic}
-    draft=null
-  })
-}
-
-function importChat() {
-  const ai = isAiReady()
-  modal('import','导入并整理对话',
-    (desktop?.antigravity?btn('agents','从 Antigravity 导入或导出','entry'):'')+
-    (desktop ? btn('sources','绑定文件与增量同步','green') : '')+
-    field('来源名称','<input id="tm-name" maxlength="80" placeholder="例如：产品讨论">') +
-    field('对话文件（TXT、MD、JSON、JSONL）','<input type="file" id="tm-file" accept=".md,.txt,.json,.jsonl">') +
-    '<div id="tm-threads"></div>'+
-    field('对话原文 · 建议保留发言人','<textarea id="tm-text" rows="6" placeholder="粘贴对话，每行一条"></textarea>') +
-    '<p class="dim">'+storageLabel+'。每次最多 1000 行、24000 字。请先移除敏感信息。</p>' +
-    btn('example','填入示例','green') +
-    '<p id="tm-count" class="dim"></p><div id="tm-err" class="red" role="alert"></div>' +
-    '<div class="row">' + btn('addChat','离线预览','outline') +
-    (ai ? btn('organize','发送全文与主题名给 API 整理','solid') : '<span class="dim">可在 AI 接入中启用整理</span>') +
-    '</div><section id="tm-review"></section>')
-  const input = $('#tm-text')
-  input.oninput = () => {
-    draft = null
-    $('#tm-review').replaceChildren()
-    $('#tm-err').textContent = ''
-    const flagged=sensitiveLines(input.value.split('\n'))
-    if(flagged.length) $('#tm-err').textContent='疑似敏感内容，建议脱敏。行号 '+flagged.slice(0,12).join('、')
-    $('#tm-count').textContent = input.value.split('\n').filter(s=>s.trim()).length + ' 行非空文字 · ' + input.value.length + ' 字'
-  }
-  $('#tm-file').onchange = async e => {
-    const file = e.target.files[0]
-    if (!file) return
-    try {
-      $('#tm-threads').replaceChildren()
-      input.value=''
-      input.oninput()
-      if (file.size > 8*1024*1024) throw Error('文件超过 8 MiB，请分段导入')
-      const threads=conversations(file.name,await file.text())
-      if (!input.isConnected || e.target.files[0]!==file) return
-      const choose=i=>{
-        input.value=threads[i].text
-        $('#tm-name').value=threads[i].name
-        input.oninput()
-      }
-      if(threads.length>1) {
-        $('#tm-threads').innerHTML=field('选择会话（仅当前分支的用户和助手文字）',pick('thread',threads.map((t,i)=>[i,t.name]),0))
-        $('#tm-thread').onchange=ev=>choose(+ev.target.value)
-      }
-      choose(0)
-    } catch (err) {
-      if (input.isConnected) $('#tm-err').textContent = err.message
-    }
-  }
-}
 function matchOptions(item,i) {
   if(!item.matches.length) return ''
   const choices=[['new','新建独立卡片']]
@@ -3421,7 +2908,6 @@ function acceptChat() {
       draft=null
     })
   }
-  if (draft.sync) return acceptSync(draft.sync,selected,ai,names)
   const name = $('#tm-name').value.trim() || '新增对话 '+(project().chats.length+1)
   commit('导入对话',()=>{
     project().topics=names
@@ -3462,102 +2948,6 @@ function act(action) {
       return grow(false)
     case 'merge':
       return grow(true)
-    case 'workspaceBackup':
-      return modal('workspaceBackup','工作区备份与恢复',
-        '<p>备份全部已保存项目、原始对话、操作历史和里程碑。文件未加密，可能包含私人信息和本机路径，请妥善保管。</p>'+
-        btn('backupWorkspace','另存备份','solid')+
-        '<p>恢复将替换整个工作区。确认前可查看备份时间和项目数量。恢复后自动同步暂停，跨电脑使用需重新绑定文件。</p>'+
-        btn('restoreWorkspace','选择备份并预览','outline')+
-        '<p role="status" id="backup-status"></p>')
-    case 'backupWorkspace':
-    case 'restoreWorkspace': {
-      if (syncingIncremental) return notify('请等当前同步完成后再试')
-      const status=$('#backup-status')
-      if (!status) return
-      status.textContent='正在检查工作区…'
-      return desktop.workspaceBackup(action==='backupWorkspace'?'save':'restore')
-        .then(message=>{status.textContent=message})
-        .catch(()=>{status.textContent='操作中断，请检查工作区和备份文件。'})
-    }
-    case 'memoryHealth':return memoryHealth()
-    case 'healthToggle':return memoryHealth(b==='on')
-    case 'clearSemanticCache':{
-      if(!desktop?.clearSemanticCache)return notify('桌面版才支持清理向量缓存')
-      return desktop.clearSemanticCache().then(res=>{
-        const kb=((Number(res?.freedBytes)||0)/1024).toFixed(1)
-        notify(`已清理 ${res?.removedCount||0} 个向量缓存文件（释放 ${kb} KB），项目记忆完好`)
-        return memoryHealth()
-      }).catch(()=>notify('清理缓存失败，请稍后重试'))
-    }
-    case 'healthMergeDup':{
-      const group=healthGroups[+b]
-      if(!group||group.kind!=='重复'||group.ids.length<2)return notify('该分组已变化，请刷新')
-      const liveIds=group.ids.filter(id=>Object.hasOwn(cards(),id))
-      if(liveIds.length<2)return notify('重复副本已处理，请刷新')
-      const rank=id=>{
-        const c=cards()[id]
-        if(c.locked)return 3
-        if(/^(已确认|执行中|已完成)$/.test(c.state||''))return 2
-        return 1
-      }
-      const sorted=[...liveIds].sort((x,y)=>rank(y)-rank(x))
-      const keepId=sorted[0]
-      const dropIds=sorted.slice(1).filter(id=>!cards()[id].locked)
-      if(!dropIds.length)return notify('其余副本已锁定，请先回画布解锁')
-      commit('合并重复副本',()=>{
-        const keep=cards()[keepId]
-        const refs=[...(keep.refs||[])]
-        for(const did of dropIds){
-          const d=cards()[did]
-          for(const r of d.refs||[])if(!refs.some(x=>x[0]===r[0]&&x[1]===r[1]))refs.push(r)
-          d.state='已替代'
-          d.reviewReason='已在记忆健康面板合并至「'+(keep.title||keepId)+'」，保留全部原话出处。'
-        }
-        keep.refs=refs
-      })
-      notify(`已合并 ${dropIds.length} 张重复副本并保留全部出处（可撤销）`)
-      return memoryHealth()
-    }
-    case 'onboarding':
-      return modal('onboarding','新手指引 · 3 分钟上手思绪',
-        '<div class="onboard-modal">'+
-          '<p class="dim">不需要任何技术背景。按这 4 步，你可以快速看清任意项目的脉络、红线和最新进度。</p>'+
-          '<div class="onboard-modal-list">'+
-            '<div class="onboard-modal-card"><b>① 先看项目进展与红线</b><p>打开首页即可看到当前停点、下一步和「需要你决定」的事项；点「项目历程」可查看锁定红线与决策演变。</p>'+btn('stages','查看项目历程','outline')+'</div>'+
-            '<div class="onboard-modal-card"><b>② 用半句原话定位依据</b><p>记不清某个决定是怎么定下来的？在画布顶部搜索框输入半句原话，就能直接跳到对应的想法和聊天记录。</p>'+btn('guide','试一试原话找回','outline')+'</div>'+
-            '<div class="onboard-modal-card"><b>③ 看看 3D 粒子球</b><p>在「3D 粒子球」里，旋转的粒子球会浮现项目真实想法气泡；纯视觉展示，不消耗模型额度，记忆读写由本机 Agent 通过 MCP 自动完成。</p>'+btn('viewChat','打开 3D 粒子球','outline')+'</div>'+
-            '<div class="onboard-modal-card"><b>④ 一键接入本机 AI</b><p>在「MCP 仓库」把本机 Codex、Antigravity 或 WorkBuddy 接上后，新对话会自动读取同一份红线与进度，换窗口不丢记忆。</p>'+btn('mcpGuide','前往 MCP 仓库','outline')+'</div>'+
-          '</div>'+
-          '<div class="row end">'+btn('dismiss','开始使用','solid')+'</div>'+
-        '</div>')
-    case 'inboxExpand':
-      inboxExpanded=!inboxExpanded
-      return reviewInbox(inboxGroup,0)
-    case 'inboxClearFilter':{
-      inboxFilter=''
-      return reviewInbox(inboxGroup,0)
-    }
-    case 'inboxBatchConfirm':
-    case 'inboxBatchReject':{
-      const box=dlg.querySelector('[data-batch-ids]')
-      const ids=(box?.dataset.batchIds||'').split(',').filter(id=>Object.hasOwn(cards(),id)&&!cards()[id].locked)
-      if(!ids.length)return notify('本页没有可批量处理的记录')
-      const nextState=a==='inboxBatchConfirm'?'已确认':'已否决'
-      commit(`批量标记为${nextState}（${ids.length} 项）`,()=>{
-        for(const id of ids)cards()[id].state=nextState
-      })
-      notify(`已批量标记 ${ids.length} 项为${nextState}（可撤销）`)
-      return reviewInbox(inboxGroup,inboxPage)
-    }
-    case 'healthCard':{
-      const id=healthGroups[+b]?.ids[+i]
-      if(!id||!Object.hasOwn(cards(),id))return notify('这张卡片已变更，请刷新')
-      closeDialog()
-      v.screen='canvas'
-      return focus(id,0)
-    }
-    case 'menu':
-      return menu()
     case 'project': {
       const canDelete = data.projects.length > 1
       return modal(
@@ -3588,9 +2978,6 @@ function act(action) {
     }
     case 'stages': return modal('stages','项目历程',stageSummary(project(),true))
     case 'inbox': return reviewInbox(b==null?undefined:+b,+i||0)
-    case 'exportNotes': return exportNotes()
-    case 'exportProject': return exportProject()
-    case 'importProject': return importProject()
     case 'previewTopic': {
       const input=$('#preview-topic')
       const name=cleanName(input.value)
@@ -3599,35 +2986,6 @@ function act(action) {
       dlg.querySelectorAll('#tm-review select').forEach(select=>select.add(new Option('＋ '+name,index)))
       input.value=''
       return notify('已加入选项，请为相关想法选择新主题')
-    }
-    case 'projectPrivacy':
-      return modal('privacy','项目数据范围',
-        '<p>仅本地模式阻止本项目的模型调用，所有原文、摘要和主题均受保护。手动导出仍包含原文。</p>'+
-        '<label class="rule-check"><input type="checkbox" id="project-local" '+(project().localOnly?'checked':'')+'>仅本地处理</label>'+
-        end('savePrivacy','保存'))
-    case 'savePrivacy': {
-      const local=$('#project-local').checked
-      project().localOnly=local
-      for(const frame of [...past,...future]){
-        const p=frame.data.projects[v.p]
-        if(p && (project().id?p.id===project().id:p.name===project().name)) p.localOnly=local
-      }
-      closeDialog()
-      draw()
-      if(save()!==false) notify(local?'本项目仅在本地处理':'可在发送时手动选择 API')
-      return
-    }
-    case 'topics':
-      return modal('topics','管理当前主题',
-        topics.map((t,i)=>field('主题 '+(i+1),'<input class="tm-topic-edit" maxlength="24" value="'+esc(t)+'">')).join('')+
-        field('追加主题（每行一个）','<textarea id="extra-topics" rows="3"></textarea>')+
-        end('saveTopics','保存主题'))
-    case 'saveTopics': {
-      const names=[...dlg.querySelectorAll('.tm-topic-edit')].map(el=>cleanName(el.value))
-      names.push(...$('#extra-topics').value.split('\n').map(cleanName).filter(Boolean))
-      if (names.some(n=>!n || n.length>24) || new Set(names.map(topicKey)).size!==names.length)
-        return notify('主题不能为空或重复，每个最多 24 字')
-      return commit('更新主题',()=>{project().topics=names})
     }
     case 'createProject':
       return modal('createProject','新建项目',
@@ -3760,12 +3118,6 @@ function act(action) {
       })
     case 'toggleRefs':
       return go({ showAllRefs: !v.showAllRefs }, false)
-    case 'resetDemo':
-      return commit('恢复默认示例', () => {
-        const examples = seed().projects
-        data.projects.splice(0, examples.length, ...examples)
-        v = initial(0)
-      })
     case 'addLimit': {
       const inp = $('#new-limit-input')
       const val = inp?.value.trim()
@@ -3776,7 +3128,7 @@ function act(action) {
       })
     }
     case 'aiConfig':
-      if(project().localOnly) return act('projectPrivacy')
+      if(project().localOnly) return notify('本项目已设为仅本地处理，无法配置 AI')
       return openAiConfig()
     case 'saveAiConfig':
       return applyAiConfig(true)
@@ -3794,15 +3146,6 @@ function act(action) {
       return openCardDetailModal(b, +i)
     case 'card':
       return openCardDetailModal(b)
-    case 'guide':
-      closeDialog()
-      go({
-        ...keepCanvas(v.p, 'canvas'),
-        search: true,
-        query: ['所有操作都要可以撤回', '不能传到网上', '会员号'][v.p],
-      })
-      q.focus({ preventScroll: true })
-      return
     case 'next':
     case 'prev': {
       const len = refs(v.id).length
@@ -3897,8 +3240,6 @@ function act(action) {
     case 'edit':
       if (cards()[v.id]?.locked) return notify('请先解除锁定')
       return editor(v.id)
-    case 'new':
-      return editor()
     case 'staff':
       $('#tm-title').value = '店员核对照片'
       $('#tm-summary').value = '小票看不清时，由店员在店内核对。'
@@ -4208,41 +3549,6 @@ function act(action) {
       }
     case 'agents': return agentSessions(b || 'codex')
     case 'organizeSaved': return organizeSaved(+b)
-    case 'sources': return sourcesPanel()
-    case 'versions': return versions()
-    case 'markVersion': {
-      const label=$('#version-name').value.trim()
-      if(!label)return notify('请填写里程碑名称')
-      markVersion(label)
-      if(save()===false){milestones.pop();return}
-      return versions()
-    }
-    case 'compareVersion': return compareVersion(+b)
-    case 'restoreVersion': return restoreVersion(+b)
-    case 'bindFolder': return bindFolder()
-    case 'listFolder': return listFolder(+b)
-    case 'unbindFolder':
-      commit('解除目录绑定',()=>project().folders.splice(+b,1))
-      return sourcesPanel('目录已解除，单独选取的文件仍保持绑定。')
-    case 'bindFiles': return bindFiles()
-    case 'syncFile': return syncFile(+b)
-    case 'sourceOnly': return acceptSync($('#tm-text').syncPlan,[],false)
-    case 'unbindFile':
-      commit('解除文件绑定',()=>project().bindings.splice(+b,1))
-      return sourcesPanel('已解除绑定，原话与想法仍然保留。')
-    case 'import':
-      draft = null
-      return importChat()
-    case 'example':
-      $('#tm-name').value = v.p === 0 ? '演示排练（模拟）' : '店员访谈'
-      $('#tm-text').value =
-        v.p === 0
-          ? '先搜索一句原话，再在画布中展开来源。'
-          : '模糊小票提醒重拍。' +
-            String.fromCharCode(10) +
-            '打烊后同步当天的汇总金额。'
-      $('#tm-text').oninput()
-      return
     case 'addChat':
       return previewChat(false)
     case 'organize':
@@ -4252,13 +3558,6 @@ function act(action) {
 
   }
 }
-root.addEventListener('change', (e) => {
-  if (!['tm-mode', 'tm-theme'].includes(e.target.id)) return
-  const k = e.target.id.slice(3),
-    val = e.target.value
-  commit(k === 'mode' ? '调节字号' : '切换外观', () => (data[k] = val))
-  menu()
-})
 q.addEventListener('focus', () => {
   if (!v.search)
     go({ ...v, id: '', topic: -1, detail: '', query: q.value, search: true })

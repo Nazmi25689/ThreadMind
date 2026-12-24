@@ -212,14 +212,6 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
           <button type="button" class="green push" data-a="inbox:0">查看并处理 →</button></div>
         ${decisions.slice(0,3).map(d=>`<p><b>${esc(d.reason)}</b> ${esc(String(d.card.title||d.card.summary||'查看详情').slice(0,84))}</p>`).join('')}
       </section>`:''}
-      ${!allCards.length&&!totalChats&&!(project.handoffs?.length)?`<section class="hub-onboarding" aria-label="开始使用思绪">
-        <div class="row"><strong>3 步开始使用思绪</strong><button type="button" class="green push" data-a="onboarding">查看新手指引 →</button></div>
-        <div class="onboard-grid">
-          <button type="button" class="onboard-step" data-a="import"><b>1. 导入对话</b><span>粘贴文字或导入本地对话，自动提取要点与原话依据。</span></button>
-          <button type="button" class="onboard-step" data-a="mcpGuide"><b>2. 连接本机 AI</b><span>一键接入 Codex、Antigravity 或 WorkBuddy，换窗口不丢记忆。</span></button>
-          <button type="button" class="onboard-step" data-a="viewChat"><b>3. 打开 3D 粒子球</b><span>纯视觉展示：项目真实想法化作浮动气泡，不耗模型额度。</span></button>
-        </div>
-      </section>`:''}
       ${desktop?.scanBound&&(scanError||syncCfg.lastError)?`<section class="hub-decisions" role="alert">
         <strong>同步未完成</strong><p>${esc(String(scanError||syncCfg.lastError).slice(0,160))}</p>
         <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental?'disabled':''}>重新同步</button>

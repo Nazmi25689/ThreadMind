@@ -42,7 +42,7 @@ async function start(){
   })
   const file = path.join(app.getPath('userData'),'memory.db')
   process.env.THREADMIND_DB=file
-  const { trackedRead,memoryReport,clearSemanticCache,migrateLocalProjectKeys } = await import('../server/mcp-server.mjs')
+  const { trackedRead,migrateLocalProjectKeys } = await import('../server/mcp-server.mjs')
   let store = openStore(file)
   const win = new BrowserWindow({
     show:false,width:1320,height:860,autoHideMenuBar:true,
@@ -53,20 +53,6 @@ async function start(){
   wc.on('will-navigate',e=>e.preventDefault())
   wc.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_,cb)=>cb({cancel:true}))
   const trusted = e => e.senderFrame === wc.mainFrame && e.sender === wc
-  const files = require('./files.cjs').fileAccess(dialog,win,()=>store)
-  ipcMain.handle('tm:folder',(e,id,names)=>{
-    if (!trusted(e)) throw Error('非法来源')
-    if (id===undefined) return files.pickFolder()
-    return names ? files.select(id,names) : files.list(id)
-  })
-  ipcMain.handle('tm:pick',e=>{
-    if (!trusted(e)) throw Error('非法来源')
-    return files.pick()
-  })
-  ipcMain.handle('tm:file',(e,id)=>{
-    if (!trusted(e) || typeof id!=='string') throw Error('非法来源')
-    return files.read(id)
-  })
   const ag=require('./antigravity.cjs')
   const agRoot=path.join(app.getPath(testing?'userData':'home'),'.gemini','antigravity')
   ipcMain.handle('tm:antigravity',async(e,location,ids)=>{
@@ -302,26 +288,7 @@ async function start(){
     return {changed:Boolean(fp && fp!==lastFp)}
   })
   let failed = false
-  let managingBackup=false, reloadingWorkspace=false
-  ipcMain.handle('tm:workspaceBackup',async(e,mode)=>{
-    if(!trusted(e)||!['save','restore'].includes(mode))throw Error('非法请求')
-    if(managingBackup||reloadingWorkspace||failed)return '工作区忙或读取异常，暂时无法操作'
-    managingBackup=true
-    try {
-      return await require('./backup.cjs').manageBackup({
-        dialog,win,store,mode,expected:lastFp,folder:path.join(app.getPath('userData'),'backups'),
-        onRestore:fp=>{
-          reloadingWorkspace=true
-          lastFp=fp
-          wc.reload()
-        }
-      })
-    } catch(err) {
-      if(err.code==='EEXIST')return '该文件已存在，请使用新文件名'
-      if(err.code==='TM_CONFLICT')return '其他 Agent 已写入新进度，恢复已取消，请刷新后重试'
-      return '操作失败：'+(err instanceof SyntaxError?'备份格式错误':err.message)
-    } finally { managingBackup=false }
-  })
+  let reloadingWorkspace=false
   ipcMain.on('tm:theme',(e,theme)=>{
     if (!trusted(e)) return
     if (['light','dark','system'].includes(theme)) nativeTheme.themeSource = theme
@@ -356,17 +323,6 @@ async function start(){
       if (err && err.code === 'TM_CONFLICT') e.returnValue='conflict'
       else e.returnValue=false
     }
-  })
-  ipcMain.handle('tm:clearSemanticCache',e=>{
-    if(!trusted(e))throw Error('非法来源')
-    return clearSemanticCache(path.dirname(file))
-  })
-  ipcMain.handle('tm:memoryReport',(e,project,enabled)=>{
-    if(!trusted(e)||typeof project!=='string')throw Error('非法来源')
-    const {DatabaseSync}=require('node:sqlite')
-    const db=new DatabaseSync(file,{readOnly:true})
-    try{return memoryReport(db,project,path.dirname(file),enabled)}
-    finally{db.close()}
   })
   ipcMain.handle('tm:recall',async(e,project,task)=>{
     if(!trusted(e)) throw Error('非法来源')
