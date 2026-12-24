@@ -8,8 +8,8 @@ module.exports=async function verify(wc,reopen,file) {
       if(!button)throw Error('Missing action '+a)
       button.click()
     }
-    for(let i=0;!$('#tm-area') && i<100;i++) await new Promise(r=>setTimeout(r,40))
-    if(!$('#tm-area')) throw Error(document.body.innerText.slice(0,150))
+    for(let i=0;!$('#tm-chat') && i<100;i++) await new Promise(r=>setTimeout(r,40))
+    if(!$('#tm-chat')) throw Error(document.body.innerText.slice(0,150))
     ${code}
   })()`)
   await require('./verify-ui.cjs')(wc,run,process.env.THREADMIND_UI_AUDIT)
@@ -43,56 +43,29 @@ module.exports=async function verify(wc,reopen,file) {
     click('undo');click('undo')
     click('setAgentStatus:antigravity:active')
     click('undo')
-    click('viewCanvas')
-    if($('.hub-node').offsetLeft >= $('[data-a="topic:1"]').offsetLeft)throw Error('Default root must be left of topics')
-    click('treeDirection')
-    if($('.hub-node').offsetTop >= $('[data-a="topic:1"]').offsetTop)throw Error('Vertical layout')
-    click('treeDirection')
-    if([...document.querySelectorAll('#tm-lines .edge-path:not(.is-trunk-edge),#tm-labels .rel')].some(el=>getComputedStyle(el).display!=='none'))throw Error('Idle canvas shows secondary links')
-    const link=$('#tm-lines .edge-path:not(.is-trunk-edge):not(.is-topic-edge)')
-    if(link){
-      const id=[link.dataset.b,link.dataset.a].find(k=>$('[data-a="card:'+k+'"]'))
-      click('card:'+id)
-      if(![...document.querySelectorAll('#tm-lines .is-edge-active:not(.is-trunk-edge)')].some(el=>getComputedStyle(el).display!=='none'&&(el.dataset.a===id||el.dataset.b===id)))throw Error('Missing selection links')
-      click('closeSource')
-    }
+    click('viewChat')
+    if($('#tm-chat').hidden)throw Error('Chat module hidden')
+    const orbCanvas=$('#chat-orb-canvas')
+    if(!orbCanvas || orbCanvas.getBoundingClientRect().width<40)throw Error('Missing 3D orb canvas')
+    if($('#tm-chat').classList.contains('is-chatting'))throw Error('Expected idle orb state')
+    if(document.querySelectorAll('[data-example]').length<5)throw Error('Missing chat example chips')
     click('project'); click('createProject')
     $('#new-project').value='桌面回读验证'; click('saveProject')
-    click('viewCanvas')
-    if($('[data-a=materials]'))throw Error('Leaked materials')
+    click('viewChat')
     click('menu'); click('new')
-    $('#tm-title').value='分支逐层展开'
-    $('#tm-branch').value='记忆画布 / 层级布局'
+    $('#tm-title').value='粒子球对话验证卡'
+    $('#tm-branch').value='思绪对话 / 视觉升级'
     click('review')
-    click('closeSource')
-    const branches=[...document.querySelectorAll('.tree-branch')]
-    if(branches.length!==2 || branches[0].offsetLeft>=branches[1].offsetLeft)throw Error('Missing nested branches')
-    const fold=$('[data-a^="treeFold:"]').dataset.a
-    click(fold)
-    if($('.node[data-state]'))throw Error('Collapsed branch still shows descendants')
-    click(fold)
-    if(!$('.node[data-state]'))throw Error('Cannot reopen nested branch')
-    $('.tree-branch').click()
-    if($('.hub-node') || !$('.tree-path').textContent.includes('记忆画布'))throw Error('Subtree focus')
-    click('treeOverview')
+    if(!$('#tm-shade').hidden) click('dismiss')
     click('undo')
     click('menu'); click('import'); $('#tm-text').value='用户：参赛案例 使用离线模式'+ '。'.repeat(12000)
     click('addChat'); click('acceptChat')
-    click('card:material_index')
-    if(!$('#tm-source #material-list')?.textContent.includes('使用离线模式'))throw Error('Missing automatic collection')
-    click('closeSource')
-    if(!$('.cluster-zone')||!$('.node[data-state]'))throw Error('Missing branch or state')
-    const key=$('#color-key')
-    const card=$('.node[data-state-group]')
-    const swatch=key.querySelector('[data-state-group="'+card.dataset.stateGroup+'"]')
-    if(key.querySelectorAll('[data-state-group]').length!==5)throw Error('Expected 5 idea state legend items')
-    if(!swatch||getComputedStyle(swatch,'::before').backgroundColor!==getComputedStyle(card.querySelector('.tag')).backgroundColor)throw Error('Incorrect state legend')
-    const rect=key.getBoundingClientRect()
-    if(rect.height<=0||rect.top<0||rect.right>innerWidth||rect.bottom>$('.zoom').getBoundingClientRect().top)throw Error('Legend out of bounds')
+    click('viewChat')
     click('syncAndOrganize')
-    if(!$('#deep-apply')||!$('#deep-select-all'))throw Error('Canvas review or select-all missing')
+    for(let i=0;i<100 && $('.bar [data-a="syncAndOrganize"]')?.disabled;i++) await new Promise(r=>setTimeout(r,25))
+    if(!$('#deep-apply')||!$('#deep-select-all'))throw Error('Review or select-all missing')
     const deepDlg = $('#tm-dialog')
-    if(deepDlg.scrollWidth > deepDlg.clientWidth + 2)throw Error('Canvas review horizontal overflow')
+    if(deepDlg.scrollWidth > deepDlg.clientWidth + 2)throw Error('Review horizontal overflow')
     click('dismiss')
     click('undo')
   `)
@@ -111,7 +84,7 @@ module.exports=async function verify(wc,reopen,file) {
   assert.equal(db.prepare('select count(*) n from sources').get().n,read().data.projects.reduce((s,p)=>s+p.chats.length,0))
   assert.ok(!JSON.stringify(read()).includes('。'.repeat(1000)))
   await reopen()
-  assert.ok(await run(`click('card:${Object.keys(p.cards)[0]}');click('trace');return $('#tm-source').textContent.includes('。'.repeat(12000))`))
+  assert.ok(await run(`click('viewChat');const q=$('#tm-q');q.focus();q.value='使用离线模式';q.dispatchEvent(new Event('input',{bubbles:true}));const ok=$('#tm-results').textContent.includes('使用离线模式');return ok`))
   assert.ok(await run("return (await window.threadmindDesktop.ai('/api/ai/status')).ok"))
   assert.ok(await run("return !$('[data-a=\"recall\"]')"))
   console.log('Recall UI removed OK')
@@ -150,35 +123,31 @@ module.exports=async function verify(wc,reopen,file) {
   console.log('Project transfer, duplicate names and broken reference rejection OK')
   await require('./verify-bindings.cjs')(run,read,reopen,require('node:path').dirname(file))
   const layout=await run(`
-    click('viewCanvas');click('project');click('createProject')
+    click('viewChat');click('project');click('createProject')
     $('#new-project').value='动态主题检查'
     $('#new-topics').value=Array.from({length:12},(_,i)=>'项目的第'+(i+1)+'个长名称主题').join('\\n')
-    click('saveProject');click('viewCanvas')
+    click('saveProject');click('viewChat')
     click('menu'); click('import')
     $('#tm-text').value=Array.from({length:13},(_,i)=>'用户：想法 '+i).join('\\n')
     click('addChat')
     document.querySelectorAll('#tm-review select').forEach((el,i)=>el.value=String(Math.min(i,11)))
     click('acceptChat')
-    click('fold:11');click('fold:11');click('topic:11')
-    const boxes=[...document.querySelectorAll('#tm-nodes .node')].map(el=>el.getBoundingClientRect())
-    const overlaps=boxes.some((a,i)=>boxes.slice(i+1).some(b=>a.x<b.right && b.x<a.right && a.y<b.bottom && b.y<a.bottom))
-    return {overlaps,count:boxes.length}
+    const q=$('#tm-q')
+    q.focus()
+    q.value='想法 11'
+    q.dispatchEvent(new Event('input',{bubbles:true}))
+    return { hit: !!$('#tm-results')?.textContent.includes('想法 11') }
   `)
-  assert.deepEqual(layout,{overlaps:false,count:26})
-  assert.equal(read().v.topic,11)
+  assert.equal(layout.hit, true)
+  assert.equal(read().data.projects[read().v.p].topics.length, 12)
+  assert.ok(Object.keys(read().data.projects[read().v.p].cards).length >= 13)
   await reopen()
-  assert.equal(await run("return document.querySelectorAll('#tm-nodes .topic').length"),12)
-  console.log('12 topics, 13 ideas: layout bounds, fold, select and reload OK')
+  assert.equal(read().data.projects[read().v.p].topics.length, 12)
+  console.log('12 topics, 13 ideas: import, search and reload OK')
   await require('./verify-memory.cjs')(run,read,reopen,require('node:path').dirname(file))
   await require('./verify-ag.cjs')(run,read,reopen,require('node:path').dirname(file))
-  // External MCP write -> fs.watch push -> canvas auto-refresh preserves zoom/pan view
-  await run(`
-    click('viewCanvas')
-    click('plus')
-    if (!$('#tm-scale').textContent.includes('120%')) {
-      for (let i = 0; i < 4 && $('#tm-scale').textContent !== '120%'; i++) click('plus')
-    }
-  `)
+  // External MCP write -> fs.watch push -> chat orb auto-refresh
+  await run(`click('viewChat')`)
   const mcpMod = await import('../server/mcp-server.mjs')
   const extDb = new DatabaseSync(file)
   try {
@@ -188,35 +157,38 @@ module.exports=async function verify(wc,reopen,file) {
       agent: 'codex',
       type: '决策',
       title: '外部实时同步验证卡',
-      summary: '通过 MCP 直接写入数据库后画布自动出现',
+      summary: '通过 MCP 直接写入数据库后自动刷新',
     })
     assert.ok(!extRes.isError, extRes.content[0].text)
   } finally {
     extDb.close()
   }
   const syncObserved = await run(`
+    const q=$('#tm-q')
+    q.focus()
+    q.value='外部实时同步验证卡'
     for (let i = 0; i < 80; i++) {
-      if ([...document.querySelectorAll('#tm-nodes .node strong')].some(el => el.textContent.includes('外部实时同步验证卡'))) {
-        return { scale: $('#tm-scale').textContent, canvasVisible: !$('#tm-area').hidden }
+      q.dispatchEvent(new Event('input',{bubbles:true}))
+      if ($('#tm-results')?.textContent.includes('外部实时同步验证卡')) {
+        return { chatVisible: !$('#tm-chat').hidden }
       }
       await new Promise(r => setTimeout(r, 50))
     }
-    throw Error('Canvas did not auto-refresh after external MCP write')
+    throw Error('Chat module did not auto-refresh after external MCP write')
   `)
-  assert.equal(syncObserved.canvasVisible, true)
-  assert.equal(syncObserved.scale, '120%')
-  console.log('Realtime external MCP write -> watcher push -> canvas auto-refresh OK')
-  // Canvas unified syncAndOrganize button regression
-  const canvasSync = await run(`
+  assert.equal(syncObserved.chatVisible, true)
+  console.log('Realtime external MCP write -> watcher push -> chat orb auto-refresh OK')
+  // Unified syncAndOrganize button regression
+  const chatSync = await run(`
     const sync = $('.bar [data-a="syncAndOrganize"]')
     if (!sync?.offsetWidth || sync.textContent !== '同步并整理') return false
     sync.click()
     for (let i = 0; i < 100 && sync.disabled; i++) await new Promise(r => setTimeout(r, 25))
     const hasReview = !$('#tm-shade').hidden
     if (hasReview) click('dismiss')
-    return !sync.disabled && !$('#tm-area').hidden && hasReview
+    return !sync.disabled && !$('#tm-chat').hidden && hasReview
   `)
-  assert.equal(canvasSync, true)
+  assert.equal(chatSync, true)
   // Sync workspaces manager modal E2E regression
   const wsAdd = await run(`
     click('viewHub')
@@ -361,11 +333,11 @@ module.exports=async function verify(wc,reopen,file) {
     const drawerSep = getComputedStyle($('#tm-dialog')).backgroundColor !== getComputedStyle($('.menu-module')).backgroundColor
     if (!drawerSep) throw Error('Drawer backdrop should differ from .menu-module (var(--base) fix)')
     click('dismiss')
-    // Canvas
-    click('viewCanvas')
-    checkDark('canvas root', '#tm-shop')
-    checkDark('canvas bar', '.bar.paper')
-    checkDark('color key', '#color-key')
+    // Chat orb screen
+    click('viewChat')
+    checkDark('chat root', '#tm-shop')
+    checkDark('chat bar', '.bar.paper')
+    checkDark('chat form', '#ask-form')
     // Switch back to light and verify restoration
     click('menu')
     const sel2 = $('#tm-theme')
@@ -449,89 +421,26 @@ module.exports=async function verify(wc,reopen,file) {
   assert.deepEqual(customUi, { filledName: 'Claude Code', overflowX: false, hasBadge: true, installedOk: true, removedOk: true })
   console.log('Custom Agent modal, presets, dynamic MCP install & delete OK')
   await run(`
-    click('viewCanvas');click('project');click('createProject')
-    $('#new-project').value='盐城比赛 · 画布示例'
-    $('#new-topics').value=['产品定位','产品开发','比赛准备'].join('\\n')
-    click('saveProject');click('viewCanvas')
-    const addIdea=(topic,branch,title)=>{
-      click('menu'); click('new')
-      $('#tm-title').value=title
-      $('#tm-topic').value=String(topic)
-      $('#tm-branch').value=branch
-      click('review');click('closeSource')
-    }
-    for(let i=0;i<9;i++)addIdea(0,'','定位想法 '+i)
-    for(const title of ['答辩','路演','计划书'])addIdea(2,'',title)
-    addIdea(1,'Agent 接入','读取历史对话')
-    addIdea(1,'自动同步','工作区匹配')
-    addIdea(1,'记忆画布 / 交互设计','双击聚焦板块')
-    for(const title of ['想法归属不清','分支逐层展开','新想法自动归类'])addIdea(1,'记忆画布 / 层级布局',title)
-    for(const el of [...document.querySelectorAll('.tree-branch')]){
-      if(['Agent 接入','自动同步','交互设计'].includes(el.textContent))
-        click(el.dataset.a.replace('treeFocus','treeFold'))
-    }
-    if(document.querySelectorAll('.node[data-state]').length!==3)throw Error('Unexpected leaf count')
-    $('#tm-stage').style.transition='none'
-    $('#tm-toast').textContent=''
-    const bounds=$('#tm-area').getBoundingClientRect()
-    for(const direction of ['左右','上下']){
-      if(!$('[data-a="treeDirection"]').textContent.startsWith(direction))throw Error('Wrong direction')
-      const boxes=[]
-      for(const el of document.querySelectorAll('#tm-nodes .node,#tm-nodes .fold-toggle')){
-        const r=el.getBoundingClientRect()
-        if(r.left<bounds.left||r.right>bounds.right||r.top<bounds.top||r.bottom>bounds.bottom)
-          throw Error('Outside tree viewport: '+el.textContent)
-        if(boxes.some(b=>r.left<b.right && r.right>b.left && r.top<b.bottom && r.bottom>b.top))
-          throw Error('Tree controls overlap: '+el.textContent)
-        boxes.push(r)
-      }
-      click('treeDirection')
-    }
-  `)
-  await run(`
-    click('fold:0')
-    click('treePage:t0')
-    if(!$('#tm-nodes').textContent.includes('定位想法 8'))throw Error('Missing second page')
-    click('treePage:t0')
-    if(!$('#tm-nodes').textContent.includes('定位想法 0'))throw Error('Missing first page')
-  `)
-  await run(`
-    click('fold:0')
+    click('viewChat')
+    const c=$('#chat-orb-canvas')
+    const cr=c.getBoundingClientRect()
+    if(cr.width<=40 || cr.height<=40) throw Error('Orb canvas invalid size: '+cr.width+'x'+cr.height)
+    if(getComputedStyle($('#chat-orb-bubbles')).pointerEvents!=='none') throw Error('Bubbles must be decorative pointer-events:none')
+    click('menu'); click('new')
+    $('#tm-title').value='粒子球详情弹窗验证'
+    $('#tm-branch').value='思绪对话'
+    click('review'); if(!$('#tm-shade').hidden) click('dismiss')
     const q=$('#tm-q')
-    const search=text=>{
-      q.focus()
-      q.value=text
-      q.dispatchEvent(new Event('input',{bubbles:true}))
-    }
-    search('层级布局')
-    if(document.querySelectorAll('.node.match').length!==3)throw Error('Branch search')
-    search('定位想法 8')
-    if(!$('.node.match')?.textContent.includes('定位想法 8'))throw Error('Hidden search result')
-    $('[data-a^="hit:"]').click()
-    if(!$('.node.active')?.textContent.includes('定位想法 8'))throw Error('Missing search selection')
-    click('treePage:t0')
-    if(!$('#tm-nodes').textContent.includes('定位想法 0'))throw Error('Page collapsed after search')
+    q.focus()
+    q.value='粒子球详情弹窗验证'
+    q.dispatchEvent(new Event('input',{bubbles:true}))
+    const hit=$('[data-a^="hit:"]')
+    if(!hit) throw Error('Missing search hit for new card')
+    hit.click()
+    if($('#tm-shade').hidden || !$('#tm-dialog').textContent.includes('粒子球详情弹窗验证')) throw Error('Card detail modal missing')
+    click('dismiss')
   `)
-  const zoomMs=await run(`
-    click('home')
-    const node=$('.hub-node')
-    const area=$('#tm-area')
-    const started=performance.now()
-    for(let i=0;i<200;i++)area.dispatchEvent(new WheelEvent('wheel',{
-      clientX:350,clientY:300,deltaY:-1,bubbles:true,cancelable:true
-    }))
-    const elapsed=performance.now()-started
-    if(!node.isConnected || $('#tm-scale').textContent!=='120%')throw Error('Continuous zoom')
-    return elapsed
-  `)
-  await new Promise(resolve=>setTimeout(resolve,500))
-  assert.equal(read().v.z,120)
-  await run(`
-    click('back')
-    if($('#tm-scale').textContent!=='100%')throw Error('Wheel gesture history')
-  `)
-  console.log('200 fine wheel events, no node replacement, delayed save and back OK, dispatch ms:',zoomMs)
-  console.log('Five-level tree, fold, paging, focus, orientation and viewport OK')
+  console.log('3D particle orb canvas, decorative bubbles and card detail modal OK')
   await run(`
     click('menu');click('memoryHealth')
     for(let i=0;i<100&&!$('[data-health-ready]');i++)await new Promise(r=>setTimeout(r,20))

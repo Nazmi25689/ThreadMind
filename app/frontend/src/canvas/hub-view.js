@@ -202,7 +202,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
           ${desktop?.scanBound?syncIndicator(syncCfg,bound,syncingIncremental,scanError||syncCfg.lastError):''}
         </div>
         <div class="module-actions">
-          <button type="button" class="solid" data-a="viewCanvas">进入画布</button>
+          <button type="button" class="solid" data-a="viewChat">进入思绪对话</button>
           <button type="button" class="outline" data-a="copyHandoff">复制接手包</button>
         </div>
       </header>
@@ -217,7 +217,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
         <div class="onboard-grid">
           <button type="button" class="onboard-step" data-a="import"><b>1. 导入对话</b><span>粘贴文字或导入本地对话，自动提取要点与原话依据。</span></button>
           <button type="button" class="onboard-step" data-a="mcpGuide"><b>2. 连接本机 AI</b><span>一键接入 Codex、Antigravity 或 WorkBuddy，换窗口不丢记忆。</span></button>
-          <button type="button" class="onboard-step" data-a="viewCanvas"><b>3. 打开记忆画布</b><span>查看主题分支、锁定重要红线，随时回溯半句原话。</span></button>
+          <button type="button" class="onboard-step" data-a="viewChat"><b>3. 进入思绪对话</b><span>通过 3D 记忆球直接提问，追溯每条决定与原话依据。</span></button>
         </div>
       </section>`:''}
       ${desktop?.scanBound&&(scanError||syncCfg.lastError)?`<section class="hub-decisions" role="alert">
@@ -405,11 +405,11 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
                       <div class="list-title">${esc(c.title)}</div>
                       <div class="dim">${esc(c.type)}${c.locked ? ' · 已锁定' : c.state ? ' · ' + esc(c.state) : ''}</div>
                     </div>
-                    <span class="agent-more">在画布中定位 →</span>
+                    <span class="agent-more">查看详情 →</span>
                   </button>`
                 )
                 .join('')
-            : '<p class="dim">暂无专属卡片。可在「记忆画布」查看全部项目记忆。</p>'
+            : '<p class="dim">暂无专属卡片。可在「思绪对话」中提问或检索全部项目记忆。</p>'
         }
       </section>
     `

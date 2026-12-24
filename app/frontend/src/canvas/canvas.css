@@ -1,25 +1,34 @@
 #tm-shop {
-  --ink: light-dark(#272c29, #f2efe8);
-  --soft: light-dark(#686c65, #c0bfb6);
-  --base: light-dark(#faf8f2, #282723);
-  --dot: light-dark(#d9d4c8, #48473f);
-  --paper: light-dark(#fffefa, #363531);
-  --line: light-dark(#e2ddd2, #56544e);
-  --ghost: light-dark(#f3f1eb, #44423b);
-  --link: light-dark(#b4a995, #a69e8e);
-  --sage: light-dark(#3d735f, #a3d7ba);
-  --fill: light-dark(#497e6b, #9accb2);
-  --on: light-dark(#fff, #21302b);
-  --warn: light-dark(#9c483c, #ffad9d);
-  --lit: light-dark(#fff0a9, #715e27);
-  --shadow: 0 2px 4px #4432140a, 0 6px 16px #4432140c;
-  --float: 0 6px 22px #251e1321, 0 2px 4px #3322150a;
+  --ink: light-dark(#0e1a2b, #ecf4ff);
+  --soft: light-dark(#51657f, #8aa0be);
+  --base: light-dark(#eef4fa, #060a11);
+  --dot: light-dark(rgba(130, 160, 196, 0.48), rgba(38, 62, 98, 0.58));
+  --grid: light-dark(rgba(2, 132, 199, 0.055), rgba(34, 211, 238, 0.04));
+  --aura-1: light-dark(rgba(14, 165, 233, 0.13), rgba(34, 211, 238, 0.13));
+  --aura-2: light-dark(rgba(56, 189, 248, 0.08), rgba(56, 189, 248, 0.08));
+  --paper: light-dark(rgba(255, 255, 255, 0.91), rgba(12, 19, 32, 0.88));
+  --line: light-dark(#cfdceb, #1e2f49);
+  --ghost: light-dark(#e6eff8, #111b2d);
+  --link: light-dark(#8ea7c4, #5c7394);
+  --sage: light-dark(#0284c7, #22d3ee);
+  --fill: light-dark(#0284c7, #22d3ee);
+  --fill-2: light-dark(#0ea5e9, #38bdf8);
+  --on: light-dark(#ffffff, #04151f);
+  --warn: light-dark(#be123c, #fb7185);
+  --lit: light-dark(rgba(250, 204, 21, 0.34), rgba(251, 191, 36, 0.24));
+  --shadow: light-dark(0 8px 24px rgba(14, 42, 74, 0.07), 0 12px 30px rgba(0, 0, 0, 0.42));
+  --float: light-dark(0 16px 38px rgba(14, 42, 74, 0.14), 0 18px 44px rgba(0, 0, 0, 0.56));
   --sz: 1;
   --font: calc(1em * var(--sz));
   color: var(--ink);
   background-color: var(--base);
-  background-image: radial-gradient(var(--dot) 0.85px, transparent 1px);
-  background-size: 17px 17px;
+  background-image:
+    radial-gradient(ellipse 68% 42% at 58% -6%, var(--aura-1), transparent 72%),
+    radial-gradient(ellipse 46% 36% at 88% 12%, var(--aura-2), transparent 68%),
+    linear-gradient(to right, var(--grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid) 1px, transparent 1px),
+    radial-gradient(var(--dot) 0.9px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 72px 72px, 72px 72px, 18px 18px;
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -80,7 +89,8 @@
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 14px;
-  box-shadow: var(--shadow);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow), inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.95), rgba(125, 211, 252, 0.14));
 }
 #tm-shop :is(.bar, footer, #tm-nav, #tm-dialog, #tm-source, #tm-toast) {
   font-size: var(--font);
@@ -146,8 +156,9 @@
   padding-inline: 15px;
 }
 #tm-shop button.solid {
-  background: var(--fill);
+  background: linear-gradient(135deg, var(--fill), var(--fill-2));
   color: var(--on);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--fill) 28%, transparent);
 }
 #tm-shop button.solid:hover {
   background: var(--fill);
@@ -279,8 +290,8 @@
   );
   border: 1.8px solid color-mix(in srgb, var(--sage) 48%, var(--line));
   box-shadow:
-    0 0 0 6px color-mix(in srgb, var(--fill) 10%, transparent),
-    0 10px 26px #2a473a16;
+    0 0 0 6px color-mix(in srgb, var(--fill) 12%, transparent),
+    0 10px 26px color-mix(in srgb, var(--fill) 18%, transparent);
   z-index: 3;
 }
 #tm-shop .hub-badge {
@@ -369,7 +380,7 @@
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 20px;
-  box-shadow: 0 2px 3px #493b2010;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 8%, transparent);
   white-space: nowrap;
   padding: 1px 8px;
   font-size: calc(0.82em * var(--sz));
@@ -383,7 +394,7 @@
 #tm-shop .rel.is-edge-active {
   border-color: var(--sage);
   color: var(--ink);
-  box-shadow: 0 2px 8px #3d735f26;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--sage) 24%, transparent);
   opacity: 1;
 }
 #tm-shop .rel.is-edge-dimmed {
@@ -397,22 +408,22 @@
   color: var(--warn);
 }
 #tm-shop .c0 {
-  --tone: light-dark(#a65d26, #f0b980);
-  --tint: light-dark(#fbe8d6, #554032);
-  --rim: light-dark(#edc3a1, #916a49);
-  --tag: light-dark(#b76630, #e6ad7a);
+  --tone: light-dark(#b45309, #fbbf24);
+  --tint: light-dark(#fef3c7, #3d2f18);
+  --rim: light-dark(#fcd34d, #8a6421);
+  --tag: light-dark(#d97706, #f59e0b);
 }
 #tm-shop .c1 {
-  --tone: light-dark(#376b4e, #a8dcaf);
-  --tint: light-dark(#e0efe2, #354d3d);
-  --rim: light-dark(#accdb3, #62856e);
-  --tag: light-dark(#4f7d60, #9ac6a4);
+  --tone: light-dark(#047857, #34d399);
+  --tint: light-dark(#d1fae5, #183a30);
+  --rim: light-dark(#6ee7b7, #2b6e57);
+  --tag: light-dark(#059669, #10b981);
 }
 #tm-shop .c2 {
-  --tone: light-dark(#406887, #abcde4);
-  --tint: light-dark(#dfebf3, #334956);
-  --rim: light-dark(#abc7dc, #60849d);
-  --tag: light-dark(#557d9c, #a0c5e1);
+  --tone: light-dark(#0369a1, #38bdf8);
+  --tint: light-dark(#e0f2fe, #16334a);
+  --rim: light-dark(#7dd3fc, #285d82);
+  --tag: light-dark(#0284c7, #0ea5e9);
 }
 #tm-shop button.node {
   position: absolute;
@@ -423,8 +434,8 @@
   background: color-mix(in srgb, var(--paper) 92%, var(--tint));
   border-radius: 12px;
   box-shadow:
-    0 3px 4px #4432140a,
-    0 6px 12px #4432140d;
+    0 3px 6px color-mix(in srgb, var(--ink) 6%, transparent),
+    0 8px 18px color-mix(in srgb, var(--ink) 7%, transparent);
   text-align: left;
   padding: 8px 12px;
   line-height: 1.35;
@@ -443,7 +454,7 @@
 #tm-shop button.node.is-lead {
   box-shadow:
     inset 3px 0 0 var(--tone),
-    0 4px 10px #4432140f;
+    0 5px 14px color-mix(in srgb, var(--ink) 9%, transparent);
 }
 #tm-shop .card-top {
   display: flex;
@@ -666,7 +677,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #211f1926;
+  background: light-dark(rgba(14, 26, 43, 0.24), rgba(2, 6, 14, 0.62));
   padding: 12px;
 }
 #tm-shop #tm-shade.drawer {
@@ -724,7 +735,7 @@
   margin-left: auto;
 }
 #tm-shop .sheet {
-  box-shadow: 0 -4px 20px #251e1321;
+  box-shadow: 0 -6px 24px color-mix(in srgb, var(--ink) 12%, transparent);
 }
 #tm-shop #tm-source.below {
   max-height: 460px;

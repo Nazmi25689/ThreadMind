@@ -8,7 +8,7 @@ module.exports=async function verifyUI(wc,run,folder) {
   const pages=[
     ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],['settings','menu'],
     ['onboard','onboarding'],['stages','stages'],['inbox','inbox'],['health','memoryHealth'],
-    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['agent-memory','agentTab:memory'],['mcp','mcpGuide'],['canvas','viewCanvas'],
+    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['agent-memory','agentTab:memory'],['mcp','mcpGuide'],['chat','viewChat'],
     ['organize','syncAndOrganize'],['model','aiConfig'],['backup','workspaceBackup']
   ]
   const problems=[]
@@ -31,7 +31,7 @@ module.exports=async function verifyUI(wc,run,folder) {
           click('${action}')
           await delay(170)
           if (['pickAgent:antigravity','mcpGuide'].includes('${action}') && $('#tm-hub').scrollTop>1) throw Error('Unexpected scroll on ${action}')
-          if ('${name}'==='canvas' && $('#tm-area').hidden) throw Error('Missing canvas')
+          if ('${name}'==='chat' && $('#tm-chat').hidden) throw Error('Missing chat orb')
           const modal=!$('#tm-shade').hidden
           const main=modal?$('#tm-dialog'):$('#tm-hub').hidden?$('.bar'):$('#tm-hub')
           const diff=main.scrollWidth-main.clientWidth
@@ -46,27 +46,18 @@ module.exports=async function verifyUI(wc,run,folder) {
           `)
           assert.ok(info.every(c=>c.w>0 && Math.abs(c.h-224)<=2), 'Agent cards must share fixed height at '+width+': '+JSON.stringify(info))
         }
-        if (name==='canvas') {
+        if (name==='chat') {
           assert.equal(await run(`
             const actions=[...document.querySelectorAll('.bar > button')].filter(el=>el.offsetWidth)
             return actions.length===1 && actions[0].dataset.a==='syncAndOrganize'
-          `),true,'Canvas top bar must only have syncAndOrganize at '+width)
+          `),true,'Chat top bar must only have syncAndOrganize at '+width)
+          await new Promise(resolve=>setTimeout(resolve,260))
           assert.ok(await run(`
-            const right=$('#tm-nav .nav-right')
-            return !!right?.querySelector('[data-a="home"]') && !!right?.querySelector('[data-a="treeDirection"]')
-          `),'Reset view and layout toggle must be on the right side at '+width)
-          assert.ok(await run(`
-            return [...document.querySelectorAll('#tm-nodes .topic')].every(el=>!/会话\\s*$/.test(el.textContent.replace(/\\d+.*$/,'')))
-          `),'Canvas must not show Agent session pseudo-topics')
-          await new Promise(resolve=>setTimeout(resolve,500))
-          assert.ok(await run(`
-            const box=$('#tm-area').getBoundingClientRect()
-            const nodes=[...document.querySelectorAll('#tm-nodes .node')]
-            return nodes.length>0 && nodes.every(el=>{
-              const r=el.getBoundingClientRect()
-              return r.left>=box.left-1 && r.top>=box.top-1 && r.right<=box.right+1 && r.bottom<=box.bottom+1
-            })
-          `),'Canvas clipped after entering at '+width)
+            const c=$('#chat-orb-canvas')
+            const box=$('#tm-chat')
+            return !!c && c.getBoundingClientRect().width>40 && c.getBoundingClientRect().height>40 &&
+              box.scrollWidth<=box.clientWidth+2
+          `),'Chat orb canvas invalid or overflowing at '+width)
         }
         if(result.diff>2 || result.broken)problems.push([width,name,result])
         if(folder) {
@@ -94,8 +85,8 @@ module.exports=async function verifyUI(wc,run,folder) {
       if(document.activeElement!==buttons.at(-1))throw Error('Reverse tab escape')
       key('Escape')
       if(document.activeElement!==open || $('.tm-layout').inert)throw Error('Return focus')
-      click('menu');click('onboarding');$('#tm-dialog [data-a="viewCanvas"]').click()
-      if(!$('#tm-shade').hidden || $('#tm-area').hidden)throw Error('Guide canvas')
+      click('menu');click('onboarding');$('#tm-dialog [data-a="viewChat"]').click()
+      if(!$('#tm-shade').hidden || $('#tm-chat').hidden)throw Error('Guide chat')
       click('viewHub')
     `)
     await run(`

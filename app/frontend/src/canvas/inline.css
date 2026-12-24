@@ -78,10 +78,10 @@
   margin-block: 12px;
 }
 #tm-shop .tone0 {
-  --level: light-dark(#995822, #f6c495);
+  --level: light-dark(#b45309, #fbbf24);
 }
 #tm-shop .tone1 {
-  --level: light-dark(#63518a, #c6b2ef);
+  --level: light-dark(#4f46e5, #a78bfa);
 }
 #tm-shop .tone2 {
   --level: var(--sage);

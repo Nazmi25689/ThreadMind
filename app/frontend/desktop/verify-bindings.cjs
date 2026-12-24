@@ -195,15 +195,20 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
     `)
     assert.ok(sent.cards?.length)
     await run(wait+`
+      click('viewChat')
       const input=$('#ask-input')
       input.focus(); input.click()
-      if(!input.offsetWidth||document.querySelectorAll('[data-example]').length!==7)throw Error('Question entry '+[input.offsetWidth,document.querySelectorAll('[data-example]').length,document.activeElement.id,$('footer').hidden,$('#project-ask').hidden,$('#tm-area').hidden,input.closest('[inert]')?.tagName])
+      if(!input.offsetWidth||document.querySelectorAll('[data-example]').length!==7)throw Error('Question entry '+[input.offsetWidth,document.querySelectorAll('[data-example]').length,document.activeElement.id,$('#tm-chat').hidden,input.closest('[inert]')?.tagName])
+      const idleH=$('.chat-orb-stage').getBoundingClientRect().height
       input.value='只发送这一行的原话依据在哪里？'
       $('#ask-form').requestSubmit()
       if($('#ask-send')||$('#ask-sources'))throw Error('Unexpected preview step')
-      if($('#ask-panel').getBoundingClientRect().top<0 || $('#ask-panel').scrollWidth>$('#ask-panel').clientWidth+1) throw Error('Question overflow')
+      if(!$('#tm-chat').classList.contains('is-chatting'))throw Error('Expected chatting retreat state')
+      if($('#ask-panel').scrollWidth>$('#ask-panel').clientWidth+2) throw Error('Question overflow')
       await wait('#ask-content','找到了这条原话')
       if($('#ask-content').textContent.includes('无效引用内容'))throw Error('Invalid source')
+      const chatH=$('.chat-orb-stage').getBoundingClientRect().height
+      if(chatH>=idleH)throw Error('Orb stage did not retreat while chatting: '+idleH+' -> '+chatH)
       input.value='还有呢？'
       $('#ask-form').requestSubmit()
       await wait('#ask-content','第二轮回答')
@@ -219,12 +224,12 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
       if(!$('#ask-content').textContent.includes('敏感信息'))throw Error('Sensitive question')
       $('#ask-new').click()
       if($('.ask-user'))throw Error('Thread not cleared')
-      $('#ask-close').click()
+      if($('#tm-chat').classList.contains('is-chatting'))throw Error('Expected idle state after new chat')
     `)
     assert.ok(sent.sources.length<=18 && sent.sources.every(r=>Object.keys(r).sort().join(',')==='label,number,text'))
-    console.log('Canvas direct multi-turn chat, mock model, citation validation and quote navigation OK')
+    console.log('Fullscreen 3D orb multi-turn chat, retreat transition, mock model, citation validation and quote navigation OK')
     await reopen()
-    assert.ok(await run("return document.querySelector('[data-a=\"topic:1\"]').textContent.includes('新进展')"))
+    assert.ok(current().topics.includes('新进展'))
   } finally {globalThis.fetch=originalFetch}
   console.log('Mock desktop API: only new rows and topics sent')
   fs.unlinkSync(first)

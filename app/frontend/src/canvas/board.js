@@ -18,25 +18,46 @@ import { changes } from './changes.js'
 import competition from './yancheng.json'
 import shell from './shell.html?raw'
 import {stageSummary,renderRail, renderOverviewScreen, renderAgentScreen, renderMcpScreen} from './hub-view.js'
+import { createChatOrb } from './chat-orb.js'
 
 import './canvas.css'
 import './web.css'
 import './inline.css'
 import './hub.css'
+import './chat-orb.css'
 document.querySelector('#root').innerHTML = shell
 const root = document.getElementById('tm-shop'),
   $ = (s) => root.querySelector(s)
-const area = $('#tm-area'),
-  stage = $('#tm-stage'),
-  zones = $('#tm-zones'),
-  nodes = $('#tm-nodes'),
-  lines = $('#tm-lines'),
-  labels = $('#tm-labels'),
-  source = $('#tm-source'),
+const makeStubEl = () => ({
+  hidden: true, scrollTop: 0, clientWidth: 0, clientHeight: 0, innerHTML: '', textContent: '', className: '',
+  style: { setProperty() {}, removeProperty() {}, transform: '' },
+  dataset: {},
+  classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+  setAttribute() {}, removeAttribute() {},
+  append() {}, replaceChildren() {}, querySelector: () => null, querySelectorAll: () => [],
+  addEventListener() {}, removeEventListener() {}, getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+  setPointerCapture() {},
+})
+const area = $('#tm-area') || makeStubEl(),
+  stage = $('#tm-stage') || makeStubEl(),
+  zones = $('#tm-zones') || makeStubEl(),
+  nodes = $('#tm-nodes') || makeStubEl(),
+  lines = $('#tm-lines') || makeStubEl(),
+  labels = $('#tm-labels') || makeStubEl(),
+  source = $('#tm-source') || makeStubEl(),
   q = $('#tm-q'),
   results = $('#tm-results'),
   shade = $('#tm-shade'),
   dlg = $('#tm-dialog')
+const chatOrb = createChatOrb({
+  root,
+  canvas: $('#chat-orb-canvas'),
+  bubblesEl: $('#chat-orb-bubbles'),
+  titleEl: $('#chat-orb-title'),
+  subEl: $('#chat-orb-sub'),
+  compactTitleEl: $('#chat-orb-compact-title'),
+  compactStateEl: $('#chat-orb-compact-state'),
+})
 const esc = (s) =>
   String(s ?? '')
     .replaceAll('&', '&amp;')
@@ -87,8 +108,10 @@ $('[data-a=undo]').innerHTML =
 $('[data-a=redo]').innerHTML =
   ico('redo') + '<span class="undo-text">重做</span>'
 $('#tm-mag').innerHTML = ico('search')
-for (const name of ['home', 'tidy'])
-  $('[data-a=' + name + ']').innerHTML = ico(name)
+for (const name of ['home', 'tidy']) {
+  const el = $('[data-a=' + name + ']')
+  if (el) el.innerHTML = ico(name)
+}
 
 const originalTopics = ['拍照记账', '隐私保护', '账单同步']
 const projectTopics = (p,index) => p.topics || (index === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
@@ -339,7 +362,7 @@ const refs = (id) =>
     project().chats[k][i + 1],
     k,
   ])
-const capture = () => ({ ...v, scroll: source.scrollTop })
+const capture = () => ({ ...v, scroll: source?.scrollTop || 0 })
 function notify(msg) {
   clearTimeout(timer)
   $('#tm-toast').textContent = msg
@@ -537,26 +560,49 @@ const keepCanvas = (p = v.p, screen = v.screen) => initial(p, screen)
 function home() {
   go(keepCanvas(v.p, v.screen))
 }
+function openCardDetailModal(id, idx = 0) {
+  const card = cards()[id]
+  if (!card) return notify('未找到该记忆卡片')
+  v = { ...v, id, idx, search: false }
+  const refList = refs(id)
+  const relEdges = (project().edges || []).filter(([a, b]) => a === id || b === id)
+  const tName = topics[card.c] || '未分组'
+  const stateLabel = card.locked ? '已锁定' : (normalizeCardState(card.state) || '待确认')
+  const badgeTone = card.locked ? 'amber' : stateLabel === '已确认' || stateLabel === '已完成' ? 'green' : 'blue'
+  const metaParts = [tName, card.type || '想法', card.branch || ''].filter(Boolean).map(esc).join(' · ')
+  const refsHtml = refList.length
+    ? refList.slice(0, 6).map(([name, text, k], j) =>
+        `<div class="block${j === idx ? ' chosen' : ''}"><small class="dim">${esc(name)}</small><p>${esc(text)}</p>` +
+        (k != null ? `<div class="row">${btn('chat:' + k, '查看完整对话', 'outline')}</div>` : '') +
+        `</div>`
+      ).join('')
+    : '<p class="dim">暂无本地原话出处。</p>'
+  const relHtml = relEdges.length
+    ? '<div class="related">' + relEdges.slice(0, 6).map(([a, b, rel]) => {
+        const peerId = a === id ? b : a
+        const peer = cards()[peerId]
+        if (!peer) return ''
+        return `<button type="button" class="neighbor" data-a="card:${esc(peerId)}"><span>${esc(rel || '关联')}</span>${esc(peer.title)}${ico('right')}</button>`
+      }).join('') + '</div>'
+    : ''
+  return modal('cardDetail', esc(card.title || '记忆详情'),
+    `<div class="row" style="margin-bottom:8px">` +
+      `<span class="agent-badge badge-${badgeTone}">${esc(stateLabel)}</span>` +
+      `<span class="dim">${metaParts}</span>` +
+    `</div>` +
+    (card.summary ? `<p style="line-height:1.65;margin:6px 0 12px">${esc(card.summary)}</p>` : '') +
+    `<h4>本地原话依据（${refList.length}）</h4>` +
+    refsHtml +
+    (relHtml ? `<h4>直接关联</h4>${relHtml}` : '') +
+    `<div class="row end" style="margin-top:14px">` +
+      btn('decision', '核对与锁定', 'outline') +
+      (card.locked ? '' : btn('edit', '编辑卡片', 'outline')) +
+      btn('dismiss', '关闭', 'solid') +
+    `</div>`
+  )
+}
 function focus(id, idx = 0) {
-  hoverId = ''
-  go({
-    ...v,
-    ...(v.search ? {x:0,y:0,treeFocus:''} : {}),
-    id,
-    idx,
-    topic: -1,
-    detail: '',
-    panel: false,
-    showAllRefs: false,
-    original: null,
-    proposal: null,
-    preview: false,
-    selectedImpact: '',
-    picked: [id],
-    folded:(v.folded||[]).filter(i=>i!==cards()[id].c),
-    search: false,
-    query: v.search ? v.query : '',
-  })
+  return openCardDetailModal(id, idx)
 }
 let editRevision = 0
 function commit(label, change, previous = data, previousView = capture(), syncTarget = null) {
@@ -980,7 +1026,7 @@ function isTopic(id,names) {
 const horizontalTree = () => data.treeDirection !== 'down'
 let readingLayout=false
 const posKey = () => (readingLayout?'reading/':'') + (mobile ? 'm/' : 'd/') + (horizontalTree() ? 'right' : 'down')
-const branchColors=['#c28832','#34936e','#397fc0','#8557b5','#bb506f','#298996']
+const branchColors=['#0284c7','#059669','#d97706','#6366f1','#e11d48','#0891b2']
 const branchColor=i=>branchColors[i%branchColors.length]
 const stateColorGroup=state=>{
   if(state==='已确认'||state==='执行中'||state==='已完成')return 'done'
@@ -1091,6 +1137,9 @@ function draw() {
   W = root.clientWidth || 736
   topics = projectTopics(project(),v.p)
 
+  if (v.screen === 'canvas') v.screen = 'chat'
+  if (!['hub','chat','agent','mcp'].includes(v.screen)) v.screen = 'hub'
+
   const scheme = data.theme === 'system' ? 'light dark' : data.theme
   const themeChanged = root.dataset.theme !== data.theme
   if (themeChanged) root.classList.add('tm-theme-sync')
@@ -1113,25 +1162,24 @@ function draw() {
   mobile = W < Math.max(695, base * 45)
   if (v.id && !cards()[v.id]) v = keepCanvas(v.p, v.screen)
   if (v.detail === 'impact' && !v.proposal) v = keepCanvas(v.p, v.screen)
-  const isCanvas = v.screen === 'canvas'
+  const isChat = v.screen === 'chat'
   const hubEl = $('#tm-hub')
-  if (hubEl) hubEl.hidden = isCanvas
-  $('.bar').hidden = !isCanvas
+  const chatEl = $('#tm-chat')
+  if (hubEl) hubEl.hidden = isChat
+  if (chatEl) chatEl.hidden = !isChat
+  $('.bar').hidden = !isChat
   const syncButton = $('.bar [data-a="syncAndOrganize"]')
   if (syncButton) {
     syncButton.disabled = syncingIncremental===project()
     syncButton.textContent = syncingIncremental===project() ? '正在同步并整理…' : '同步并整理'
   }
-  const enteringCanvas = isCanvas && area.hidden
-  area.hidden = !isCanvas
-  $('#tm-nav').hidden = !isCanvas
-  $('footer').hidden = !isCanvas
-  projectAsk.sync(isCanvas && !v.detail)
+  projectAsk.sync(isChat)
+  chatOrb.sync(project(), isChat)
   renderRail({ railAgentsEl: $('#tm-rail-agents'), project: project(), view: v })
-  const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewCanvas]'), vm = $('[data-a=mcpGuide]')
+  const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewChat]'), vm = $('[data-a=mcpGuide]')
   if (vh) vh.classList.toggle('is-on', v.screen === 'hub')
-  if (vc) vc.classList.toggle('is-on', v.screen === 'canvas')
-  for (const [el,screen] of [[vh,'hub'],[vc,'canvas'],[vm,'mcp']]) {
+  if (vc) vc.classList.toggle('is-on', isChat)
+  for (const [el,screen] of [[vh,'hub'],[vc,'chat'],[vm,'mcp']]) {
     if (v.screen===screen) el?.setAttribute('aria-current','page')
     else el?.removeAttribute('aria-current')
   }
@@ -1144,11 +1192,12 @@ function draw() {
     ico('down')
   refreshHistoryButtons()
   updateAiButton()
-  if (!isCanvas) {
-    renderHub()
+  if (isChat) {
+    searchUI(v.search ? matches() : [])
     return
   }
-  updateZoomControls()
+  renderHub()
+  return
   // The project rail is outside the drawable viewport.
   W=area.clientWidth||W
   mobile=W<Math.max(695,base*45)
@@ -2925,6 +2974,7 @@ function renderHub() {
 }
 
 async function openMcpScreen() {
+  go({ screen: 'mcp' }, false)
   if (desktop?.info) {
     try { cachedMcpInfo = await desktop.info() } catch {}
   }
@@ -2942,7 +2992,7 @@ async function openMcpScreen() {
       if (res?.status) cachedMcpStatus = res.status
     } catch {}
   }
-  go({ screen: 'mcp' }, false)
+  if (v.screen === 'mcp') draw()
 }
 
 async function openCustomAgentModal(editId = '') {
@@ -3478,7 +3528,7 @@ function act(action) {
           '<div class="onboard-modal-list">'+
             '<div class="onboard-modal-card"><b>① 先看项目进展与红线</b><p>打开首页即可看到当前停点、下一步和「需要你决定」的事项；点「项目历程」可查看锁定红线与决策演变。</p>'+btn('stages','查看项目历程','outline')+'</div>'+
             '<div class="onboard-modal-card"><b>② 用半句原话定位依据</b><p>记不清某个决定是怎么定下来的？在画布顶部搜索框输入半句原话，就能直接跳到对应的想法和聊天记录。</p>'+btn('guide','试一试原话找回','outline')+'</div>'+
-            '<div class="onboard-modal-card"><b>③ 认识画布与颜色</b><p>画布左侧是项目主题，向右逐层展开分支；右下角图例标明了 5 组状态色（已确认 / 待确认 / 已锁定 / 已否决 / 未标记）。常用快捷键：<code>Ctrl+F</code> 搜索、<code>0</code> 居中、<code>+ / -</code> 缩放。</p>'+btn('viewCanvas','打开记忆画布','outline')+'</div>'+
+            '<div class="onboard-modal-card"><b>③ 认识 3D 记忆球对话</b><p>在「思绪对话」中，旋转的 3D 粒子球会浮现项目真实想法气泡；直接提问即可多轮追问并展开原话出处，新对话随时回到初始视角。</p>'+btn('viewChat','进入思绪对话','outline')+'</div>'+
             '<div class="onboard-modal-card"><b>④ 一键接入本机 AI</b><p>在「MCP 仓库」把本机 Codex、Antigravity 或 WorkBuddy 接上后，新对话会自动读取同一份红线与进度，换窗口不丢记忆。</p>'+btn('mcpGuide','前往 MCP 仓库','outline')+'</div>'+
           '</div>'+
           '<div class="row end">'+btn('dismiss','开始使用','solid')+'</div>'+
@@ -3743,11 +3793,10 @@ function act(action) {
       return draw()
     case 'hit':
       closeDialog()
-      v.screen='canvas'
-      return focus(b, +i)
+      v.screen='chat'
+      return openCardDetailModal(b, +i)
     case 'card':
-      if (v.multi || v.box) return togglePick(b)
-      return focus(b)
+      return openCardDetailModal(b)
     case 'guide':
       closeDialog()
       go({
@@ -3779,6 +3828,7 @@ function act(action) {
     }
     case 'closeSource':
       hoverId = ''
+      if (dialog) closeDialog()
       return go({
         ...v,
         id: '',
@@ -3884,9 +3934,10 @@ function act(action) {
     case 'discoverBranches': return openDiscoverBranches()
     case 'viewHub':
       return go({ screen: 'hub' }, false)
+    case 'viewChat':
     case 'viewCanvas':
       if (dialog) closeDialog()
-      return go({ screen: 'canvas' }, false)
+      return go({ screen: 'chat' }, false)
     case 'mcpGuide':
       if (dialog) closeDialog()
       return openMcpScreen()
@@ -3948,7 +3999,7 @@ function act(action) {
       if (b === 'overview' && v.agentId) refreshProjectRule(v.agentId)
       return
     case 'jumpCard':
-      return go({ screen: 'canvas', id: b, topic: -1, detail: '', picked: [b] })
+      return openCardDetailModal(b)
     case 'setAgentStatus':
       return commit('切换 Agent 状态', () => {
         const p = project()
@@ -4275,15 +4326,11 @@ root.addEventListener('keydown', (e) => {
     (e.ctrlKey || e.metaKey) &&
     e.key.toLowerCase() === 'f' &&
     !dialog &&
-    v.screen === 'canvas'
+    v.screen === 'chat'
   ) {
     e.preventDefault()
     q.focus()
     q.select?.()
-  } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !dialog && !typing && v.screen === 'canvas') {
-    if (e.key === '0') { e.preventDefault(); home() }
-    else if (e.key === '+' || e.key === '=') { e.preventDefault(); act('plus') }
-    else if (e.key === '-') { e.preventDefault(); act('minus') }
   }
 })
 let suppress = 0, lastTopicTap = null
@@ -5275,8 +5322,8 @@ const defaultLimits = [
   ['小票原图不得外传'],
   ['拍照前遮挡会员号'],
 ]
-const composer = $('#composer'),
-  branchText = $('#branch-text')
+const composer = $('#composer') || makeStubEl(),
+  branchText = $('#branch-text') || makeStubEl()
 const drafts = new Map()
 function contextForSelection() {
   const items = v.picked.map((id) => {
@@ -5291,6 +5338,8 @@ function contextForSelection() {
   return { items, limits }
 }
 function updateComposer() {
+  if (!$('#composer')) return
+  if (!branchText?.dataset) return
   v.picked = (v.picked || [v.id]).filter(
     (k) => cards()[k] || isTopic(k,topics),
   )
@@ -5303,7 +5352,7 @@ function updateComposer() {
     branchText.dataset.key = key
   }
   composer.hidden = !!v.detail
-  $('.tools').hidden = !!v.detail
+  if ($('.tools')) $('.tools').hidden = !!v.detail
   for (const name of ['multi', 'box'])
     $('[data-a=' + name + ']').setAttribute('aria-pressed', String(!!v[name]))
   area.classList.toggle('boxing', !!v.box)
@@ -5386,7 +5435,7 @@ function updateComposer() {
       '<div class="row limit-add-row"><input id="new-limit-input" maxlength="40" placeholder="添加自定义项目红线"><button type="button" class="outline" data-a="addLimit">添加</button></div>'
   }
 }
-$('#memory-list').addEventListener('change', (e) => {
+$('#memory-list')?.addEventListener('change', (e) => {
   const text = e.target.dataset.limitText
   if (text === undefined) return
   commit('调整项目红线', () => {
@@ -5396,7 +5445,7 @@ $('#memory-list').addEventListener('change', (e) => {
     else if (!e.target.checked && idx >= 0) limits.splice(idx, 1)
   })
 })
-$('#memory-list').addEventListener('keydown', (e) => {
+$('#memory-list')?.addEventListener('keydown', (e) => {
   if (e.target.id === 'new-limit-input' && e.key === 'Enter' && !e.isComposing) {
     e.preventDefault()
     act('addLimit')
@@ -5613,6 +5662,7 @@ async function grow(merge) {
 const projectAsk=installQuestions({
   $,esc,project,act,selected:()=>v.id,
   model:()=>isAiReady()?activeModelName():'',
+  onStateChange:(st)=>chatOrb.setState(st),
   async ask(question,evidence,history){
     if(!isAiReady()) throw Error('模型不可用')
     const response=await aiRequest('/api/ai/ask',{
