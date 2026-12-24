@@ -9,7 +9,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { autoBriefing, defaultDbPath, findProjectByPaths } from './mcp-server.mjs'
+import { autoBriefing, defaultDbPath, findProjectByPaths, openWarehouse, scanProjectAnchors } from './mcp-server.mjs'
 
 function argValue(name) {
   const i = process.argv.indexOf(name)
@@ -109,11 +109,46 @@ function sessionStartOutput(host, briefing) {
 }
 
 async function runSessionStart(payload, host, agent, dbPath, stateFile) {
-  const state = readState(dbPath)
-  if (!state) return {}
-  const project = findProjectByPaths(state, payloadPaths(payload))
-  if (!project) return {}
-  const briefing = autoBriefing(state, project, agent)
+  let state = null
+  let project = null
+  let staleCount = 0
+  let db = null
+  try {
+    if (dbPath && fs.existsSync(dbPath)) {
+      db = openWarehouse(dbPath)
+      const row = db.prepare('SELECT body FROM workspace WHERE id=1').get()
+      state = row ? JSON.parse(row.body) : null
+      if (state) {
+        project = findProjectByPaths(state, payloadPaths(payload))
+        if (project) {
+          const scan = scanProjectAnchors(db, project, { state, persist: false })
+          if (scan.staledIds.length > 0) {
+            try {
+              db.exec('BEGIN IMMEDIATE')
+              db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
+              db.exec('COMMIT')
+            } catch {
+              try { if (db.isTransaction) db.exec('ROLLBACK') } catch {}
+            }
+          }
+          staleCount = Object.values(project.cards || {}).filter((c) => c && (c.stale === true || c.state === '待复核')).length
+        }
+      }
+    }
+  } catch {
+    state = readState(dbPath)
+    project = state ? findProjectByPaths(state, payloadPaths(payload)) : null
+    if (project) {
+      staleCount = Object.values(project.cards || {}).filter((c) => c && (c.stale === true || c.state === '待复核')).length
+    }
+  } finally {
+    try { db?.close() } catch {}
+  }
+  if (!state || !project) return {}
+  let briefing = autoBriefing(state, project, agent)
+  if (staleCount > 0) {
+    briefing += `\n⚠ 代码变更检测：${staleCount} 张关联代码文件的记忆已标为「待复核 (stale)」，已从默认热召回过滤。`
+  }
   const hookState = loadHookState(stateFile)
   hookState.sessions[sessionKey(payload, host)] = {
     startedAt: new Date().toISOString(),

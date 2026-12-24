@@ -12,6 +12,201 @@ export function defaultDbPath() {
   return path.join(appData, 'ThreadMind', 'memory.db')
 }
 
+function extractAnchorFilePath(rawEntry, baseDirs = []) {
+  const s = String(rawEntry || '').trim()
+    .replace(/[（(][^）)]*[）)]\s*$/g, '')
+    .replace(/^['"`]|['"`]$/g, '')
+    .trim()
+  if (!s || /[\r\n]/.test(s)) return null
+  try {
+    if (path.isAbsolute(s) && fs.existsSync(s) && fs.statSync(s).isFile()) return path.resolve(s)
+  } catch {}
+  for (const base of baseDirs) {
+    if (!base) continue
+    try {
+      const candidate = path.resolve(base, s)
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+    } catch {}
+  }
+  return null
+}
+
+function hashFileSha256(filePath) {
+  try {
+    const stat = fs.statSync(filePath)
+    if (!stat.isFile()) return null
+    const buf = fs.readFileSync(filePath)
+    return crypto.createHash('sha256').update(buf).digest('hex')
+  } catch {
+    return null
+  }
+}
+
+function readGitHeadShort(startDir) {
+  let dir = startDir ? path.resolve(startDir) : ''
+  for (let depth = 0; depth < 8 && dir; depth++) {
+    const gitPath = path.join(dir, '.git')
+    try {
+      if (fs.existsSync(gitPath) && fs.statSync(gitPath).isDirectory()) {
+        const head = fs.readFileSync(path.join(gitPath, 'HEAD'), 'utf8').trim()
+        if (head.startsWith('ref:')) {
+          const refRel = head.slice(4).trim()
+          const refFile = path.join(gitPath, refRel)
+          if (fs.existsSync(refFile)) return fs.readFileSync(refFile, 'utf8').trim().slice(0, 12)
+          const packed = path.join(gitPath, 'packed-refs')
+          if (fs.existsSync(packed)) {
+            const lines = fs.readFileSync(packed, 'utf8').split(/\r?\n/)
+            for (const line of lines) {
+              if (!line || line.startsWith('#') || line.startsWith('^')) continue
+              const [sha, name] = line.split(' ')
+              if (name === refRel && sha) return sha.slice(0, 12)
+            }
+          }
+          return ''
+        }
+        return /^[0-9a-f]{7,40}$/i.test(head) ? head.slice(0, 12) : ''
+      }
+    } catch {}
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return ''
+}
+
+function anchorChangedFiles(db, pid, p, cardIds, changedFiles, workspacePath, nowIso) {
+  if (!pid || !Array.isArray(cardIds) || !cardIds.length || !Array.isArray(changedFiles) || !changedFiles.length) return 0
+  const baseDirs = [...new Set([workspacePath, ...projectWorkspacePaths(p)].filter(Boolean))]
+  const resolvedMap = new Map()
+  const gitCache = new Map()
+  for (const raw of changedFiles) {
+    const fp = extractAnchorFilePath(raw, baseDirs)
+    if (!fp || resolvedMap.has(fp)) continue
+    const sha256 = hashFileSha256(fp)
+    if (!sha256) continue
+    const dir = path.dirname(fp)
+    if (!gitCache.has(dir)) gitCache.set(dir, readGitHeadShort(dir))
+    resolvedMap.set(fp, { sha256, gitCommit: gitCache.get(dir) || '' })
+  }
+  if (!resolvedMap.size) return 0
+  const delExisting = db.prepare('DELETE FROM memory_anchors WHERE project_id=? AND card_id=? AND file_path=?')
+  const ins = db.prepare('INSERT INTO memory_anchors(project_id,card_id,file_path,sha256,git_commit,anchored_at) VALUES(?,?,?,?,?,?)')
+  let count = 0
+  for (const cid of cardIds) {
+    const card = p.cards?.[cid]
+    if (!card) continue
+    card.anchors = Array.isArray(card.anchors) ? card.anchors.slice() : []
+    for (const [fp, meta] of resolvedMap) {
+      delExisting.run(pid, cid, fp)
+      ins.run(pid, cid, fp, meta.sha256, meta.gitCommit, nowIso)
+      const idx = card.anchors.findIndex((a) => a.filePath === fp)
+      const rec = { filePath: fp, sha256: meta.sha256, gitCommit: meta.gitCommit }
+      if (idx >= 0) card.anchors[idx] = rec
+      else card.anchors.push(rec)
+      count++
+    }
+  }
+  return count
+}
+
+export function scanProjectAnchors(db, p, opts = {}) {
+  const pid = String(p?.id || p?.name || '').trim()
+  if (!pid) return { scannedFiles: 0, staledIds: [] }
+  const rows = db.prepare('SELECT id, card_id, file_path, sha256 FROM memory_anchors WHERE project_id=?').all(pid)
+  if (!rows.length) return { scannedFiles: 0, staledIds: [] }
+  const currentHashes = new Map()
+  for (const r of rows) {
+    if (!currentHashes.has(r.file_path)) {
+      currentHashes.set(r.file_path, hashFileSha256(r.file_path))
+    }
+  }
+  const nowIso = opts.nowIso || new Date().toISOString()
+  const affected = new Map()
+  for (const r of rows) {
+    const cur = currentHashes.get(r.file_path)
+    if (cur === r.sha256) continue
+    const reason = cur === null ? '锚定文件已删除' : '锚定文件已修改'
+    if (!affected.has(r.card_id)) affected.set(r.card_id, reason)
+  }
+  const staledIds = []
+  for (const [cid, reason] of affected) {
+    const card = p.cards?.[cid]
+    if (!card) continue
+    const st = normalizeCardState(card.state)
+    if (st === '已否决' || st === '已替代' || st === '已归档') continue
+    card.stale = true
+    card.stale_reason = reason
+    card.stale_at = nowIso
+    if (!card.locked) card.state = '待复核'
+    upsertCardRow(db, pid, cid, card)
+    staledIds.push(cid)
+  }
+  if (staledIds.length > 0 && opts.persist !== false && opts.state) {
+    db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(opts.state))
+  }
+  return { scannedFiles: currentHashes.size, staledIds }
+}
+
+export function mergeBranch(db, state, p, { sourceBranch, targetBranch = 'main', outcome = 'verified' } = {}) {
+  const src = String(sourceBranch || '').trim()
+  const dst = String(targetBranch || 'main').trim() || 'main'
+  if (!src || src === dst) throw Error('请指定有效的源暂存分支名（且不能与目标分支相同）')
+  if (outcome !== 'verified' && outcome !== 'failed') throw Error('outcome 仅支持 verified 或 failed')
+  const nowIso = new Date().toISOString()
+  const pid = upsertProjectRow(db, p, nowIso)
+  p.edges ??= []
+  const mergedIds = []
+  const conflictedIds = []
+  const pitfallIds = []
+  const discardedIds = []
+  const touched = []
+  for (const [id, c] of Object.entries(p.cards || {})) {
+    if (!c || typeof c !== 'object') continue
+    if ((c.branch_id || 'main') !== src) continue
+    if (normalizeCardState(c.state) === '已归档') continue
+    if (outcome === 'failed') {
+      if (c.type === '问题' || c.type === '经验') {
+        c.branch_id = dst
+        c.state = '已确认'
+        c.trust_tier = 'verified'
+        c.confirmed_at = nowIso
+        if (!String(c.title || '').startsWith('[避坑]')) c.title = '[避坑] ' + String(c.title || '')
+        pitfallIds.push(id)
+      } else {
+        c.state = '已归档'
+        c.archived_at = nowIso
+        c.valid_to = nowIso
+        discardedIds.push(id)
+      }
+      touched.push(id)
+      continue
+    }
+    const conflict = detectGovernanceConflict(p, { title: c.title, summary: c.summary, type: c.type }, dst, id)
+    if (conflict) {
+      c.branch_id = dst
+      c.state = '待确认'
+      c.locked = false
+      c.needsReview = true
+      c.conflict_with = conflict.targetId
+      c.conflict_kind = conflict.kind
+      p.edges.push([id, conflict.targetId, '冲突'])
+      conflictedIds.push(id)
+    } else {
+      c.branch_id = dst
+      if (normalizeCardState(c.state) === '试用中') {
+        c.state = '已确认'
+        c.trust_tier = 'verified'
+        c.confirmed_at = nowIso
+      }
+      mergedIds.push(id)
+    }
+    touched.push(id)
+  }
+  for (const cid of touched) upsertCardRow(db, pid, cid, p.cards[cid])
+  if (state) db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
+  return { sourceBranch: src, targetBranch: dst, outcome, mergedIds, conflictedIds, pitfallIds, discardedIds }
+}
+
 function estimateTokens(s) {
   const str = String(s || '')
   let ascii = 0
@@ -708,6 +903,8 @@ const recallTools = [
       autoRead: { type: 'boolean', default: true, description: '自动补读至多两张关键卡，超限见 coverage.remaining' },
       semantic: { type: 'boolean', description: '本机 Ollama 混合检索，默认遵循项目开关。false 只按词查。' },
       includeEvidence: { type: 'boolean', description: '附每卡最多三条本地原话摘录，默认关闭' },
+      branch_id: { type: 'string', maxLength: 64, description: '可选：暂存分支名（默认 main）。查询时返回 main + 当前分支，隔离其他未合并分支。' },
+      includeStale: { type: 'boolean', description: '可选：是否包含已过期（stale / 待复核）的记忆卡片，默认过滤。' },
       task: { type: 'string', minLength: 1, maxLength: 500 },
       limit: { type: 'integer', minimum: 1, maximum: 50, description: '省略时任务自动取 3/6/10 条' },
     }, required: ['project', 'task'] },
@@ -1264,12 +1461,20 @@ function recall(db,p,name,args,semantic){
   const valid=s=>typeof s==='string'&&s.trim()&&s.length<=500
   if(!Number.isInteger(limit)||limit<1||limit>50||typeof includeEvidence!=='boolean'||
     (!valid(task)))throw Error('请核对任务（1–500 字）及返回数量（1–50）')
+  const queryBranch = String(args.branch_id || 'main').trim() || 'main'
   const byId=new Map()
+  let staleFilteredCount = 0
   for(const [id,card] of Object.entries(p.cards||{})){
     const bucket=classifyCard(card)
     if(bucket==='source')continue
+    const cardBranch = String(card?.branch_id || 'main').trim() || 'main'
+    if (cardBranch !== 'main' && cardBranch !== queryBranch) continue
     const normState=normalizeCardState(card?.state)
     if(args.full!==true && normState==='已归档')continue
+    if(args.full!==true && args.includeStale!==true && (card?.stale===true || normState==='待复核')){
+      staleFilteredCount++
+      continue
+    }
     byId.set(id,{id,card,bucket,topic:p.topics?.[card.c]||''})
   }
   const sources=new Map()
@@ -1298,7 +1503,7 @@ function recall(db,p,name,args,semantic){
     return out
   }
   const deferred=e=>args.full===true?describe(e):()=>describe(e)
-  const result={project:p.name,projectId:p.id,usage:'原话只作证据。pending 和 review 需人工核对，history 仅供追溯。'}
+  const result={project:p.name,projectId:p.id,branch_id:queryBranch,...(staleFilteredCount?{staleFilteredCount}:{}),usage:'原话只作证据。pending 和 review 需人工核对，history 仅供追溯。'}
   const fixed=new Set()
   if(context){
     result.constraints=[]
@@ -1380,11 +1585,12 @@ function bigramSim(a,b){
   return n<2?0:(2*n)/(ga.size+gb.size)
 }
 
-function detectGovernanceConflict(p, item) {
+function detectGovernanceConflict(p, item, targetBranch = null, excludeId = null) {
   const nt = normGov(item.title), ns = normGov(item.summary)
   const hasOverrideVerb = /改为|弃用|替换|不再|取消|禁止|推翻|改用/.test(item.summary)
   for (const [id, c] of Object.entries(p.cards || {})) {
-    if (!c || typeof c !== 'object') continue
+    if (!c || typeof c !== 'object' || id === excludeId) continue
+    if (targetBranch && (c.branch_id || 'main') !== targetBranch) continue
     const bucket = classifyCard(c)
     if (bucket === 'source' || bucket === 'history') continue
     const ct = normGov(c.title), cs = normGov(c.summary)
@@ -1452,7 +1658,7 @@ function checkpointMemories(p,entry,items) {
     if(trustTier && !TRUST_TIERS.includes(trustTier))throw Error('候选记忆的 trustTier 无效')
     const tTrim=title.trim(), sTrim=summary.trim()
     const nt=normGov(tTrim), ns=normGov(sTrim)
-    const exact=Object.entries(p.cards).find(([,c])=>c.type===type&&normGov(c.title)===nt&&normGov(c.summary)===ns)
+    const exact=Object.entries(p.cards).find(([,c])=>(c.branch_id||'main')===branchId&&c.type===type&&normGov(c.title)===nt&&normGov(c.summary)===ns)
     if(exact){
       const [eid, ec]=exact
       if(normalizeCardState(ec.state)==='试用中' && (ec.checkpoint!==entry.id || ec.origin!==entry.agent)){
@@ -1467,6 +1673,7 @@ function checkpointMemories(p,entry,items) {
       continue
     }
     const trialMatch=Object.entries(p.cards).find(([,c])=>{
+      if((c.branch_id||'main')!==branchId)return false
       if(normalizeCardState(c.state)!=='试用中')return false
       if(c.checkpoint===entry.id && c.origin===entry.agent)return false
       return (c.type===type && normGov(c.title)===nt) || (normGov(c.summary)===ns && ns.length>=8)
@@ -1579,6 +1786,12 @@ const TOOLS = [
         stage: { type: 'string', description: '可选：当前阶段或版本号，如 0.4.5' },
         workspacePath: { type: 'string', description: '当前本地项目目录路径' },
         taskName: { type: 'string', maxLength: 64, description: '任务路径，用 / 分隔层级，如产品开发/界面设计。省略更新主任务。不同任务保持相同 agent 标识。' },
+        branch_id: { type: 'string', maxLength: 64, description: '可选：暂存分支名（默认 main）。多 Agent 并行时写入各自暂存分支。' },
+        mergeBranch: { type: 'object', additionalProperties: false, required: ['sourceBranch'], properties: {
+          sourceBranch: { type: 'string' },
+          targetBranch: { type: 'string' },
+          outcome: { type: 'string', enum: ['verified', 'failed'] },
+        }, description: '可选：将暂存分支合入目标分支（verified 转正合入；failed 仅提炼避坑经验并归档其余卡片）。' },
         currentTask: { type: 'string', description: '当前正在做的事' },
         completed: { type: 'array', items: { type: 'string' }, description: '已完成事项' },
         changedFiles: { type: 'array', items: { type: 'string' }, description: '可选：本棒改了哪些文件及说明' },
@@ -1696,7 +1909,7 @@ function searchEvidence(db,p,args) {
 }
 
 export function callTool(db, name, args = {}, semantic) {
-  const write = name === 'threadmind_save_checkpoint'
+  const write = name === 'threadmind_save_checkpoint' || name === 'merge_branch'
   if (!write) return runTool(db, name, args, semantic, false)
   // Reserve the writer before reading the shared document. Always load a fresh
   // snapshot under the lock, even if the caller already has a read snapshot.
@@ -1829,6 +2042,15 @@ function runTool(db, name, args, semantic, isWriteTool) {
 
   if (name === 'threadmind_search_evidence') return searchEvidence(db,p,args)
 
+  if (name === 'merge_branch') {
+    try {
+      const merged = mergeBranch(db, state, p, args)
+      return reply(merged)
+    } catch (err) {
+      return { isError: true, content: [{ type: 'text', text: err.message }] }
+    }
+  }
+
   if (name === 'threadmind_save_checkpoint') {
     const raw = String(args.agent || '').trim().toLowerCase()
     const alias = !p.agents?.[raw] && p.taskAliases?.[raw]
@@ -1869,12 +2091,14 @@ function runTool(db, name, args, semantic, isWriteTool) {
       updated[index<0?tasks.length:index]=task
       p.agents[key]={id,name,platform,workspacePath,status:'standby',currentTask:'',...owner,tasks:updated}
     }
+    const branchId = String(args.branch_id || 'main').trim() || 'main'
     const handoffEntry = {
       id: 'hf_' + crypto.randomBytes(4).toString('hex'),
       at: now,
       agent: key,
       agentName: nextAgent.name,
       taskName,
+      branchId,
       stage: args.stage || nextAgent.stage || '',
       status: nextAgent.status,
       workspacePath: nextAgent.workspacePath,
@@ -1891,11 +2115,22 @@ function runTool(db, name, args, semantic, isWriteTool) {
     const archivedIds=runMemoryGC(p,Date.parse(now)||Date.now())
     p.handoffs = [...(Array.isArray(p.handoffs) ? p.handoffs : []), handoffEntry].slice(-30)
     const newSourcesMap=new Map(memResult.sources)
-    writeWorkspace(db, state, memResult.sources)
     const pid=upsertProjectRow(db,p,now)
-    insertHandoffRow(db,pid,handoffEntry,now)
     for(const cid of new Set([...memResult.touchedCardIds,...archivedIds])){
       upsertCardRow(db,pid,cid,p.cards[cid])
+    }
+    const anchoredCount=anchorChangedFiles(db,pid,p,memResult.touchedCardIds,handoffEntry.changedFiles,nextAgent.workspacePath,now)
+    let mergeSummary=''
+    if(args.mergeBranch && args.mergeBranch.sourceBranch){
+      try{
+        const m=mergeBranch(db,null,p,args.mergeBranch)
+        mergeSummary=`，已合并分支 ${m.sourceBranch}（合入 ${m.mergedIds.length}、避坑 ${m.pitfallIds.length}、冲突 ${m.conflictedIds.length}、归档 ${m.discardedIds.length}）`
+      }catch(err){return {isError:true,content:[{type:'text',text:err.message}]}}
+    }
+    writeWorkspace(db, state, memResult.sources)
+    insertHandoffRow(db,pid,handoffEntry,now)
+    for(const cid of new Set([...memResult.touchedCardIds,...archivedIds])){
+      if(anchoredCount>0) upsertCardRow(db,pid,cid,p.cards[cid])
       syncEvidenceLinks(db,pid,cid,p.cards[cid],p,newSourcesMap)
     }
     const parts=[]
@@ -1903,10 +2138,11 @@ function runTool(db, name, args, semantic, isWriteTool) {
     if(handoffEntry.trialIds.length)parts.push(`试用中 ${handoffEntry.trialIds.length} 条`)
     if(handoffEntry.promotedIds.length)parts.push(`跨棒印证转正 ${handoffEntry.promotedIds.length} 条`)
     if(handoffEntry.conflictIds.length)parts.push(`⚠ 冲突待人工拍板 ${handoffEntry.conflictIds.length} 条`)
+    if(anchoredCount)parts.push(`绑定文件锚点 ${anchoredCount} 处`)
     if(archivedIds.length)parts.push(`自动冷归档 ${archivedIds.length} 条`)
     const memMsg=parts.length?parts.join('，'):`新增 ${handoffEntry.memoryIds.length} 条记忆`
     return {
-      content: [{ type: 'text', text: `已保存 ${nextAgent.name}「${taskName}」在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，累计 ${p.handoffs.length} 棒）。${memMsg}。` }],
+      content: [{ type: 'text', text: `已保存 ${nextAgent.name}「${taskName}」在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，分支：${branchId}，累计 ${p.handoffs.length} 棒）。${memMsg}${mergeSummary}。` }],
     }
   }
 

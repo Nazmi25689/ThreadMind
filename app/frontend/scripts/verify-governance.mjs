@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
-import { openWarehouse, callTool, runMemoryGC } from '../server/mcp-server.mjs'
+import { openWarehouse, callTool, runMemoryGC, scanProjectAnchors } from '../server/mcp-server.mjs'
+import { markStaleCardsByHash } from '../src/canvas/project-sync.js'
 
 const require = createRequire(import.meta.url)
 const { openStore } = require('../desktop/store.cjs')
@@ -207,7 +209,123 @@ try {
   assert.equal(snap.state.data.projects[0].name, '治理测试项目')
   store.close()
 
-  console.log('Governance P0 OK: migration+.bak, WAL, FTS5, auto-confirm/trial, GC, cross-agent promotion, conflict gating, dual-agent concurrency')
+  // 7. P1-1: Code file SHA256 anchoring + single-pass stale scanner + hook warning + markStaleCardsByHash
+  const anchorDir = path.join(tmpDir, 'repo')
+  fs.mkdirSync(anchorDir, { recursive: true })
+  const demoFile = path.join(anchorDir, 'demo.js')
+  const demoV1 = 'export const answer = 42;\n'
+  fs.writeFileSync(demoFile, demoV1, 'utf8')
+  const expectedSha1 = crypto.createHash('sha256').update(Buffer.from(demoV1, 'utf8')).digest('hex')
+
+  const p1Db = openWarehouse(dbPath)
+  const anchorSave = callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'codex',
+    workspacePath: anchorDir,
+    currentTask: '锚定 demo.js 决定',
+    changedFiles: ['demo.js（初始常量）'],
+    verified: ['unit'],
+    memories: [
+      { type: '决策', title: 'demo 答案常量设计', summary: 'demo.js 暴露 answer=42 作为基准输出' },
+    ],
+  })
+  assert.equal(anchorSave.isError, undefined, anchorSave.content?.[0]?.text)
+  assert.ok(anchorSave.content[0].text.includes('绑定文件锚点 1 处'), anchorSave.content[0].text)
+  const anchorRow = p1Db.prepare('SELECT card_id, file_path, sha256 FROM memory_anchors WHERE file_path=?').get(path.resolve(demoFile))
+  assert.ok(anchorRow, 'Expected memory_anchors row for demo.js')
+  assert.equal(anchorRow.sha256, expectedSha1)
+
+  // Modify demo.js on disk -> scan marks card stale & excludes from default hot recall
+  fs.writeFileSync(demoFile, 'export const answer = 99;\n', 'utf8')
+  const wsForScan = JSON.parse(p1Db.prepare('SELECT body FROM workspace WHERE id=1').get().body)
+  const scanRes = scanProjectAnchors(p1Db, wsForScan.data.projects[0], { state: wsForScan, persist: true })
+  assert.equal(scanRes.scannedFiles, 1)
+  assert.ok(scanRes.staledIds.includes(anchorRow.card_id))
+  const staleCardRow = p1Db.prepare('SELECT state, stale FROM memory_cards WHERE id=?').get(anchorRow.card_id)
+  assert.equal(staleCardRow.stale, 1)
+  assert.equal(staleCardRow.state, '待复核')
+
+  const hotCtx = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: 'demo answer 常量' }).content[0].text)
+  assert.ok(!hotCtx.matches.some((m) => m.id === anchorRow.card_id), 'Stale card must be filtered from default hot recall')
+  assert.ok(hotCtx.staleFilteredCount >= 1)
+  const staleCtx = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: 'demo answer 常量', includeStale: true }).content[0].text)
+  assert.ok(staleCtx.matches.some((m) => m.id === anchorRow.card_id), 'Stale card should appear when includeStale=true')
+
+  // Verify pure frontend markStaleCardsByHash helper
+  const frontProj = {
+    cards: {
+      x1: { state: '已确认', locked: false, anchors: [{ filePath: demoFile, sha256: expectedSha1 }] },
+    },
+  }
+  const frontScan = markStaleCardsByHash(frontProj, { [demoFile]: 'deadbeef' })
+  assert.equal(frontScan.changed, true)
+  assert.deepEqual(frontScan.staledIds, ['x1'])
+  assert.equal(frontProj.cards.x1.stale, true)
+  assert.equal(frontProj.cards.x1.state, '待复核')
+
+  // Verify session-start hook outputs stale warning
+  const hookOut = await new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, ['server/threadmind-hook.mjs', 'session-start', '--host', 'antigravity'], {
+      cwd: process.cwd(),
+      env: { ...process.env, THREADMIND_DB: dbPath },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    let out = ''
+    proc.stdout.on('data', (d) => (out += d.toString()))
+    proc.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error('hook exit ' + code))))
+    proc.stdin.end(JSON.stringify({ workspacePaths: [anchorDir] }))
+  })
+  assert.ok(hookOut.includes('待复核 (stale)'), 'Expected stale warning in session-start hook briefing: ' + hookOut)
+
+  // 8. P1-2: Staging branches isolation, verified merge & failed merge pitfall distillation
+  callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'codex',
+    branch_id: 'feat-a',
+    currentTask: '并行分支 A 试验',
+    memories: [
+      { type: '决策', title: '分支A缓存策略', summary: '在 feat-a 分支验证轻量内存 LRU 缓存方案' },
+    ],
+  })
+  callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'antigravity',
+    branch_id: 'feat-b',
+    currentTask: '并行分支 B 试验（后续失败）',
+    memories: [
+      { type: '决策', title: '分支B激进重写', summary: '在 feat-b 分支尝试完全重写解析器' },
+      { type: '经验', title: '正则回溯卡死', summary: '嵌套量词正则在长日志上导致 CPU 100%' },
+    ],
+  })
+
+  // Main does NOT see feat-a or feat-b; feat-a sees main + feat-a but NOT feat-b
+  const mainCtx = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: '分支A缓存策略 分支B激进重写 正则回溯卡死' }).content[0].text)
+  assert.ok(!mainCtx.matches.some((m) => m.title.includes('分支A缓存策略')))
+  assert.ok(!mainCtx.matches.some((m) => m.title.includes('分支B激进重写')))
+  assert.ok(!mainCtx.matches.some((m) => m.title.includes('正则回溯卡死')))
+
+  const featACtx = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', branch_id: 'feat-a', task: '分支A缓存策略 分支B激进重写' }).content[0].text)
+  assert.ok(featACtx.matches.some((m) => m.title.includes('分支A缓存策略')))
+  assert.ok(!featACtx.matches.some((m) => m.title.includes('分支B激进重写')))
+
+  // Merge feat-a (verified) -> promoted to main
+  const mergeA = JSON.parse(callTool(p1Db, 'merge_branch', { project: 'gov-proj', sourceBranch: 'feat-a', outcome: 'verified' }).content[0].text)
+  assert.equal(mergeA.mergedIds.length, 1)
+  const mainAfterA = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: '分支A缓存策略' }).content[0].text)
+  assert.ok(mainAfterA.matches.some((m) => m.title.includes('分支A缓存策略')))
+
+  // Merge feat-b (failed) -> only pitfall enters main, decision is archived
+  const mergeB = JSON.parse(callTool(p1Db, 'merge_branch', { project: 'gov-proj', sourceBranch: 'feat-b', outcome: 'failed' }).content[0].text)
+  assert.equal(mergeB.pitfallIds.length, 1)
+  assert.equal(mergeB.discardedIds.length, 1)
+  const mainAfterB = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: '分支B激进重写 正则回溯卡死' }).content[0].text)
+  assert.ok(mainAfterB.matches.some((m) => m.title.includes('[避坑] 正则回溯卡死')))
+  assert.ok(!mainAfterB.matches.some((m) => m.title.includes('分支B激进重写')))
+  const discardedRow = p1Db.prepare('SELECT state FROM memory_cards WHERE title=?').get('分支B激进重写')
+  assert.equal(discardedRow.state, '已归档')
+
+  p1Db.close()
+  console.log('Governance P0+P1 OK: migration+.bak, WAL, FTS5, auto-confirm/trial, GC, cross-agent promotion, conflict gating, dual-agent concurrency, SHA256 anchors, stale scan+hook, branch staging & merge')
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true })
 }

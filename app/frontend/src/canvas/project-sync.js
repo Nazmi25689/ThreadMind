@@ -69,3 +69,33 @@ export function savePages(id,pages,storage) {
     return true
   } catch { return false }
 }
+
+// Single-pass stale scanner for cards anchored to local code files.
+// currentHashes: Map<string, string|null> or plain object { [filePath]: sha256|null }.
+export function markStaleCardsByHash(project, currentHashes, nowIso = new Date().toISOString()) {
+  const getHash = currentHashes instanceof Map
+    ? (fp) => (currentHashes.has(fp) ? currentHashes.get(fp) : undefined)
+    : (fp) => (Object.prototype.hasOwnProperty.call(currentHashes || {}, fp) ? currentHashes[fp] : undefined)
+  const staledIds = []
+  for (const [id, card] of Object.entries(project?.cards || {})) {
+    if (!card || !Array.isArray(card.anchors) || !card.anchors.length) continue
+    if (card.state === '已否决' || card.state === '已替代' || card.state === '已归档') continue
+    let reason = ''
+    for (const anchor of card.anchors) {
+      const fp = anchor?.filePath || anchor?.file_path
+      if (!fp) continue
+      const cur = getHash(fp)
+      if (cur === undefined) continue
+      if (cur === null) { reason = '锚定文件已删除'; break }
+      if (cur !== anchor.sha256) { reason = '锚定文件已修改'; break }
+    }
+    if (!reason) continue
+    const wasStale = card.stale === true
+    card.stale = true
+    card.stale_reason = reason
+    card.stale_at = nowIso
+    if (!card.locked) card.state = '待复核'
+    if (!wasStale) staledIds.push(id)
+  }
+  return { changed: staledIds.length > 0, staledIds }
+}
