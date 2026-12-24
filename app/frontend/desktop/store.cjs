@@ -241,10 +241,17 @@ function migrateV11IfNeeded(db, dbPath) {
   }
   db.exec('BEGIN IMMEDIATE')
   try {
+    const curRow = db.prepare('PRAGMA user_version').get()
+    const curVer = curRow ? Number(curRow.user_version || 0) : 0
+    if (curVer >= 2) {
+      db.exec('COMMIT')
+      return
+    }
     initV11Schema(db)
-    if (ws?.body) {
-      const state = JSON.parse(ws.body)
-      if (ver < 2) {
+    const freshWs = db.prepare('SELECT body FROM workspace WHERE id=1').get()
+    if (freshWs?.body) {
+      const state = JSON.parse(freshWs.body)
+      if (curVer < 2) {
         autoGovernLegacyCards(state)
         db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
       }

@@ -1,6 +1,5 @@
 import { frameOwner, historyIndex, restoreFrame } from './project-history.js'
 import { projectPaths,orderBranches,branchRelations,decisionSections,technical } from './project-overview.js'
-import { buildTree, arrangeTree } from './tree-layout.js'
 import {materials,ensureMaterialCard} from './materials.js'
 import {reviewBatch,localReview,applyReview} from './review-cards.js'
 import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown,isAgentSessionTopic} from './agent-import.js'
@@ -10,7 +9,6 @@ import { classifyCard, candidates, addIdeas, states, sensitiveLines, normalizeCa
 import { assignProjectIds, syncQueue, sessionPages, savePages } from './project-sync.js'
 import { recordSync, scanWarning, syncDays, syncReport } from './sync-health.js'
 import { defaultSyncConfig, getBoundWorkspaces, runIncrementalSync } from './incremental-sync.js'
-import { discoverBranches, applyBranchProposals } from './canvas-branches.js'
 import {unassigned,cleanName,topicKey,topicIndex,prepareTopics,resolveTopics} from './topics.js'
 import { changes } from './changes.js'
 import competition from './yancheng.json'
@@ -26,26 +24,7 @@ import './chat-orb.css'
 document.querySelector('#root').innerHTML = shell
 const root = document.getElementById('tm-shop'),
   $ = (s) => root.querySelector(s)
-const makeStubEl = () => ({
-  hidden: true, scrollTop: 0, clientWidth: 0, clientHeight: 0, innerHTML: '', textContent: '', className: '',
-  style: { setProperty() {}, removeProperty() {}, transform: '' },
-  dataset: {},
-  children: [],
-  classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-  setAttribute() {}, removeAttribute() {},
-  append() {}, replaceChildren() {}, querySelector: () => null, querySelectorAll: () => [],
-  addEventListener() {}, removeEventListener() {}, getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
-  setPointerCapture() {},
-})
-const area = $('#tm-area') || makeStubEl(),
-  stage = $('#tm-stage') || makeStubEl(),
-  zones = $('#tm-zones') || makeStubEl(),
-  nodes = $('#tm-nodes') || makeStubEl(),
-  lines = $('#tm-lines') || makeStubEl(),
-  labels = $('#tm-labels') || makeStubEl(),
-  source = $('#tm-source') || makeStubEl(),
-  q = $('#tm-q'),
-  results = $('#tm-results'),
+const
   shade = $('#tm-shade'),
   dlg = $('#tm-dialog')
 const chatOrb = createChatOrb({
@@ -105,11 +84,6 @@ $('[data-a=undo]').innerHTML =
   ico('undo') + '<span class="undo-text">撤销</span>'
 $('[data-a=redo]').innerHTML =
   ico('redo') + '<span class="undo-text">重做</span>'
-$('#tm-mag').innerHTML = ico('search')
-for (const name of ['home', 'tidy']) {
-  const el = $('[data-a=' + name + ']')
-  if (el) el.innerHTML = ico(name)
-}
 
 const originalTopics = ['拍照记账', '隐私保护', '账单同步']
 const projectTopics = (p,index) => p.topics || (index === 0 ? ['比赛选题', '用户痛点', '界面决策'] : originalTopics)
@@ -285,7 +259,7 @@ const refs = (id) =>
     project().chats[k][i + 1],
     k,
   ])
-const capture = () => ({ ...v, scroll: source?.scrollTop || 0 })
+const capture = () => ({ ...v, scroll: 0 })
 function notify(msg) {
   clearTimeout(timer)
   $('#tm-toast').textContent = msg
@@ -383,7 +357,6 @@ function save() {
   if (zoomSaveTimer) {
     clearTimeout(zoomSaveTimer)
     zoomSaveTimer = 0
-    area.classList.remove('fine-zoom')
   }
   if (readFailed) return false
   try {
@@ -412,7 +385,7 @@ function scheduleViewSave(delay = 600, syncDb = false) {
   if (syncDb) {
     clearTimeout(zoomSaveTimer)
     zoomSaveTimer = setTimeout(() => {
-      if (!drag) save()
+      save()
     }, delay)
   }
 }
@@ -650,226 +623,6 @@ function matches() {
     })
     .sort((a, b) => a.rank - b.rank)
 }
-function rawResults(){
-  const term=v.query.trim().toLowerCase(), found=[]
-  if(!term) return found
-  for (const [k,chat] of project().chats.entries()){
-    for(let i=1;i<chat.length;i++){
-      const pos=chat[i].toLowerCase().indexOf(term)
-      if(pos<0) continue
-      found.push(btn('chat:'+k+':'+(i-1),esc(chat[0])+' · 第 '+i+' 行<span>'+
-        highlight(chat[i].slice(Math.max(0,pos-40),pos+term.length+80))+'</span>','entry'))
-      if(found.length===80) return found
-    }
-  }
-  return found
-}
-function searchUI(found) {
-  results.hidden = !v.search
-  if(v.search){
-    if(!v.query.trim()){
-      results.textContent='输入关键词查找想法或原话'
-      return
-    }
-    const raw=rawResults()
-    results.innerHTML=found.map(({id,i,line})=>btn('hit:'+id+':'+i,
-      highlight(cards()[id].title)+'<span>'+highlight(line)+'</span>','entry')).join('')+
-      (raw.length?'<h4>原始对话'+(raw.length===80?' · 前 80 条':'')+'</h4>'+raw.join(''):'') ||
-      '<div class="block">没有匹配的想法或原话</div>'
-  }
-  const hits = new Set(v.query.trim() ? found.map(m=>m.id) : [])
-  for (const b of nodes?.children || []) {
-    b.classList.toggle('match', hits.has(b.dataset.id))
-  }
-}
-function pop() {
-  source.hidden = !(v.id || v.topic >= 0)
-  source.removeAttribute('style')
-  source.className = ''
-  source.innerHTML = ''
-  if (!v.id && v.topic >= 0 && topics[v.topic]) {
-    const tIdx = v.topic
-    const tName = topics[tIdx]
-    const topic=tree?.all?.get('t'+tIdx)
-    if (!topic) { source.hidden = true; return }
-    source.className = mobile ? 'detail-drawer sheet topic-drawer' : 'detail-drawer topic-drawer'
-    const branches=topic.children.filter(n=>n.kind==='branch')
-    const direct=topic.children.filter(n=>n.kind==='card'&&!technical(n.title))
-    const rows=branches.map(n=>{
-      const children=n.children.filter(c=>c.kind==='branch')
-      const brief=children.length?children.slice(0,3).map(c=>c.title).join(' · '):n.children[0]?.title
-      return btn('treeFocus:'+n.id,'<span><b>'+esc(n.title)+'</b><br>'+esc((brief||'').slice(0,36))+'</span><small>展开 →</small>','branch-card-btn')
-    })
-    const cardsHtml=direct.slice(0,5).map(n=>btn('card:'+n.id,esc(n.title),'branch-card-btn')).join('')
-    const topicPeers=branchRelations(topic,tree,project()).slice(0,3)
-    const peersHtml=topicPeers.length
-      ? '<h4>平行关联</h4>'+topicPeers.map(({peer,label,count,direct:isDirect,from,to,outgoing})=>{
-          const tip=isDirect
-            ? (cards()[from]?.title||'')+' → '+label+' → '+(cards()[to]?.title||'')
-            : '同一段对话涉及两个板块，未推断依赖'
-          const body=isDirect
-            ? '<span>'+esc(label)+(outgoing?' → ':' ← ')+esc(peer.title)+'</span><small>定位</small>'
-            : '<span>'+esc(peer.title)+'</span><small>共同对话 '+count+'</small>'
-          return btn('treeFocus:'+peer.id,body,'branch-card-btn','title="'+esc(tip)+'"')
-        }).join('')
-      : ''
-    source.innerHTML='<div class="headline"><b>'+esc(tName)+'</b>'+ib('closeSource','close','关闭')+'</div>'+
-      '<h4>子分支与独立进度</h4>'+
-      (topic.grouped?'<p class="dim">已按内容分组，原始归属保持不变。</p>':'')+
-      rows.slice(0,6).join('')+(rows.length>6?'<details><summary>更多分支</summary>'+rows.slice(6).join('')+'</details>':'')+
-      cardsHtml+peersHtml+btn('treeFocus:'+topic.id,'展开板块 →','green')
-    return
-  }
-  if (!v.id) return
-  if (v.detail) return showInline()
-  const r = refs(v.id),
-    c = cards()[v.id],
-    edges = project().edges.filter(
-      ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
-    ),
-    near = edges.filter(([a, b]) => a === v.id || b === v.id)
-  v.idx = clamp(v.idx, 0, Math.max(0, r.length - 1))
-  const [name, quote, k] = r[v.idx] || ['手动添加', '这条想法还没有对话来源。']
-  source.className = mobile ? 'detail-drawer sheet' : 'detail-drawer'
-  const top =
-    '<div class="headline">' +
-    '<span class="tag c' +
-    (topics.length===3 ? c.c : 1) +
-    '">' +
-    esc(c.type) +
-    '</span>' +
-    '<span class="detail-title">' +
-    esc(c.title) +
-    '</span>' +
-    (c.locked?'':btn('edit', ico('edit') + '编辑', 'green push')) +
-    ib('closeSource', 'close', '关闭') +
-    '</div>'
-  const mark = (t) =>
-    highlight(
-      t,
-      v.query && t.includes(v.query)
-        ? v.query
-        : v.p === 0
-          ? [
-              '找很久很久',
-              '太多会话',
-              '所有操作都要可以撤回',
-              '纯2d',
-              '还有鼠标滚轮缩放',
-              '就确定这个了',
-              '3d有必要吗',
-            ].find((s) => t.includes(s)) || ''
-          : '不能传到网上',
-    )
-  const summaryHtml =
-    '<div class="detail-summary">' +
-    esc(c.summary || '暂无补充说明') +
-    '</div>'
-  const actionsHtml =
-    '<div class="inline-actions drawer-actions">' +
-    (c.origin==='antigravity'&&r.length?btn('organizeSaved:'+k,'提取想法','green'):'')+
-    btn('decision', (c.locked?'已锁定 · ':'')+(c.state || '核对状态'),'green') +
-    btn('trace', ico('undo') + '回溯过去', '', '') +
-    btn('trial', ico('edit') + '推演未来', 'green', 'hidden') +
-    '</div>'
-  let quotesHtml = ''
-  if (r.length) {
-    if (v.showAllRefs) {
-      quotesHtml =
-        '<div class="row detail-sec-head"><h4>原话出处 · ' +
-        r.length +
-        ' 段</h4>' +
-        btn('toggleRefs', '收起', 'green push') +
-        '</div>' +
-        r
-          .map(
-            ([n, t, chat], i) =>
-              '<div class="block ' +
-              (v.idx === i ? 'chosen' : '') +
-              '"><b>' +
-              esc(n) +
-              '</b><p>“' +
-              mark(t) +
-              '”</p>' +
-              btn('chat:' + chat+':'+c.refs[i][1], '查看对话 ' + ico('right'), 'green') +
-              '</div>',
-          )
-          .join('')
-    } else {
-      quotesHtml =
-        '<div class="row detail-sec-head"><h4>原话出处 · ' +
-        esc(name) +
-        '</h4>' +
-        (r.length > 1
-          ? btn('toggleRefs', '展开全部 (' + r.length + ')', 'green push')
-          : '') +
-        '</div>' +
-        '<div class="quote quote-card">“' +
-        mark(quote) +
-        '”</div>' +
-        '<div class="row">' +
-        (r.length > 1
-          ? ib('prev', 'left', '上一条来源') +
-            '<span class="dim">' +
-            (v.idx + 1) +
-            ' / ' +
-            r.length +
-            '</span>' +
-            ib('next', 'right', '下一条来源')
-          : '') +
-        btn('chat:' + k, '查看原对话 ' + ico('right'), 'push green') +
-        '</div>'
-    }
-  } else {
-    quotesHtml =
-      '<h4>原话出处</h4><div class="dim">这条想法为手动添加，暂无对话摘录。</div>'
-  }
-  const neighborsHtml = near.length
-    ? '<h4>关联想法 · ' +
-      near.length +
-      '</h4><div class="related">' +
-      near
-        .map(([a, b, label]) => {
-          const other = v.id === a ? b : a
-          const relation = v.id === a ? '→ ' + label : '← ' + label
-          const targetCard = cards()[other]
-          const cIdx = targetCard?.c ?? +other.slice(1)
-          return btn(
-            targetCard ? 'card:' + other : 'topic:' + cIdx,
-            '<span>' +
-              esc(relation) +
-              '</span>' +
-              esc(targetCard?.title || topics[cIdx]) +
-              ico('right'),
-            'neighbor c' + (topics.length===3 ? cIdx : 1),
-          )
-        })
-        .join('') +
-      '</div>'
-    : ''
-  let contextHtml = ''
-  if (c.context) {
-    contextHtml =
-      '<details class="local-context"><summary>本地草稿 · 查看分支依据</summary>' +
-      c.context.items
-        .map((o) => '<p><b>' + esc(o.title) + '</b> ' + esc(o.summary) + '</p>')
-        .join('') +
-      '<p>红线 · ' +
-      esc(c.context.limits.join('、') || '未选择') +
-      '</p><p>' +
-      esc(c.context.conflictNote || '仅拼接所选内容，尚未检查冲突。') +
-      '</p></details>'
-  }
-  source.innerHTML =
-    top +
-    summaryHtml +
-    (c.materialIndex?materialSources():'') +
-    actionsHtml +
-    (c.materialIndex?'':quotesHtml) +
-    neighborsHtml +
-    contextHtml
-  source.scrollTop = v.scroll || 0
-}
 const visible = new Map()
 const at = (id) => visible.get(id)
 function isTopic(id,names) {
@@ -953,38 +706,6 @@ function canvasTopicView(p, projectIdx) {
   )
   return { topics: kept, cards: filteredCards, edges: validEdges }
 }
-function updateZoomControls() {
-  $('[data-a=minus]').disabled = v.z <= 60
-  $('[data-a=plus]').disabled = v.z >= 160
-  const label = $('#tm-scale')
-  const value = Math.round(v.z) + '%'
-  if (label.textContent !== value) label.textContent = value
-}
-let paintRaf = 0, lastMacro = null
-function paintStage() {
-  stage.style.transform = 'translate('+stageTx+'px,'+stageTy+'px) scale('+stageScale+')'
-  const macro = stageScale < 0.72
-  if (macro !== lastMacro) {
-    lastMacro = macro
-    area.classList.toggle('is-macro', macro)
-  }
-}
-function schedulePaint() {
-  paintStage()
-}
-// The layout has a fixed screen origin until the next full draw.
-function zoomAt(z, x = zoomOriginX + v.x, y = zoomOriginY + v.y) {
-  const ratio = z / v.z
-  v.x += (x - zoomOriginX - v.x) * (1 - ratio)
-  v.y += (y - zoomOriginY - v.y) * (1 - ratio)
-  stageTx += (x - stageTx) * (1 - ratio)
-  stageTy += (y - stageTy) * (1 - ratio)
-  stageScale *= ratio
-  v.z = z
-  paintStage()
-  updateZoomControls()
-  if (!$('#tm-nav [data-a=back]')) ensureBackButton()
-}
 function draw() {
   W = root.clientWidth || 736
   topics = projectTopics(project(),v.p)
@@ -1010,7 +731,6 @@ function draw() {
   unit = data.mode === 'large' ? 1.22 : data.mode === 'small' ? 0.9 : 1
   root.style.setProperty('--sz', unit)
   base = clamp((sys > 5 ? sys : 15) * unit, 13, 21)
-  $('.bar').classList.toggle('compact', W > 815 && W < base * 54)
   mobile = W < Math.max(695, base * 45)
   if (v.id && !cards()[v.id]) v = keepCanvas(v.p, v.screen)
   if (v.detail === 'impact' && !v.proposal) v = keepCanvas(v.p, v.screen)
@@ -1019,12 +739,6 @@ function draw() {
   const chatEl = $('#tm-chat')
   if (hubEl) hubEl.hidden = isChat
   if (chatEl) chatEl.hidden = !isChat
-  $('.bar').hidden = !isChat
-  const syncButton = $('.bar [data-a="syncAndOrganize"]')
-  if (syncButton) {
-    syncButton.disabled = syncingIncremental===project()
-    syncButton.textContent = syncingIncremental===project() ? '正在同步并整理…' : '同步并整理'
-  }
   chatOrb.sync(project(), isChat)
   renderRail({ railAgentsEl: $('#tm-rail-agents'), project: project(), view: v })
   const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewChat]'), vm = $('[data-a=mcpGuide]')
@@ -1043,619 +757,8 @@ function draw() {
     ico('down')
   refreshHistoryButtons()
   updateThemeButton()
-  if (isChat) {
-    searchUI(v.search ? matches() : [])
-    return
-  }
+  if (isChat) return
   renderHub()
-  return
-  // The project rail is outside the drawable viewport.
-  W=area.clientWidth||W
-  mobile=W<Math.max(695,base*45)
-  const viewData = canvasTopicView(project(), v.p)
-  topics = viewData.topics
-  const viewCards = viewData.cards
-  $('#tm-nav').innerHTML =
-    '<div class="nav-left">' +
-      (views.length || v.id || v.topic >= 0 || v.z !== 100 || v.x || v.y || v.search ? viewButtons() : '') +
-    '</div>' +
-    '<div class="nav-right">' +
-      btn('home', '重置视角', 'paper') +
-      btn('treeDirection', horizontalTree() ? '左右布局 ⇄' : '上下布局 ⇅', 'paper', 'title="切换上下或左右布局"') +
-    '</div>'
-  if (q.value !== v.query) q.value = v.query
-  updateComposer()
-  nodes.replaceChildren()
-  zones.replaceChildren()
-  layout = []
-  shown = []
-  drawColorKey(topics)
-  const groups = topics.map((_, i) =>
-    Object.keys(viewCards)
-      .filter((k) => viewCards[k].c === i)
-      .sort((a, b) => {
-        const ba = String(viewCards[a]?.branch || '')
-        const bb = String(viewCards[b]?.branch || '')
-        if (ba && bb && ba !== bb) return ba.localeCompare(bb, 'zh-CN')
-        if (ba && !bb) return -1
-        if (!ba && bb) return 1
-        return 0
-      }),
-  )
-  const simple = false
-  const edges = viewData.edges
-  const add = (id, x, y, w, sz) => {
-    if (id === 'hub') {
-      const el = document.createElement('button')
-      el.type = 'button'
-      el.dataset.id = 'hub'
-      el.dataset.a = 'hub'
-      el.className = 'node hub-node'
-      el.style.width = w + 'px'
-      el.style.fontSize = sz + 'px'
-      el.innerHTML = '<strong class="hub-title">' + esc(project().name) + '</strong>'
-      nodes.append(el)
-      const h = el.offsetHeight || Math.ceil(sz * 4.4 + 28)
-      const n = { id, el, x, y, w, h }
-      layout.push(n)
-      return n
-    }
-    const item = cards()[id],
-      c = item ? item.c : Number(id.slice(1))
-    const el = document.createElement('button')
-    el.type = 'button'
-    el.dataset.id = id
-    el.dataset.a = (item ? 'card:' : 'topic:') + (item ? id : c)
-    el.className =
-      'node c' +
-      (topics.length===3 ? c : 1) +
-      (!item ? ' topic' : '') +
-      (item && simple ? ' is-compact' : '') +
-      (v.id === id ? ' active' : '')
-    el.style.width = w + 'px'
-    el.style.fontSize = sz + 'px'
-    if (item) {
-      el.title = item.title
-      const refCount = item.refs?.length || 0
-      const state=item.locked?'已锁定':normalizeCardState(item.state)||'未标记'
-      el.dataset.state=state
-      el.dataset.stateGroup=stateColorGroup(state)
-      if (simple) {
-        el.innerHTML =
-          '<span class="compact-dot" aria-hidden="true"></span>' +
-          '<strong class="compact-title">' + esc(item.title) + '</strong>'
-      } else {
-        el.innerHTML =
-          '<div class="card-top"><span class="tag">' +
-          esc(item.type)+' · '+esc(state) +
-          '</span>' +
-          (item.materialIndex?'<span class="card-meta">'+materials(project()).length+' 组</span>':refCount ? '<span class="card-meta">' + refCount + ' 段原话</span>' : '') +
-          '</div><strong>' +
-          esc(item.title) +
-          '</strong>'
-      }
-    } else {
-      const tNode = tree.all.get(id)
-      el.title=topics[c]+' · 双击聚焦板块'
-      el.innerHTML =
-        '<span>' +
-        esc(topics[c]) +
-        '</span><span class="topic-count">' +
-        (tNode?.totalCount != null ? tNode.totalCount : tNode?.grouped ? tNode.children.filter(n=>n.kind==='branch').length+' 支' : groups[c].length) +
-        '</span>'
-    }
-    nodes.append(el)
-    const h =
-      el.offsetHeight ||
-      Math.ceil(item ? (simple ? sz * 1.45 + 16 : sz * 2.9 + 26) : sz * 1.4 + 24)
-    const n = { id, el, x, y, w, h }
-    layout.push(n)
-    return n
-  }
-  tree = buildTree(topics, groups, viewCards, edges, projectPaths(viewCards,groups))
-  orderBranches(tree)
-  pop()
-  const horizontal = horizontalTree()
-  const viewport = area.clientHeight || 560
-  let focused = tree.all.get(v.treeFocus)
-  const reveal = new Set()
-  const revealPath = id => {
-    for (let n = tree.all.get(id); n; n = n.parent) reveal.add(n.id)
-  }
-  revealPath(v.id)
-  for (const id of v.picked) if (cards()[id]) revealPath(id)
-  const found = v.search && v.query.trim() ? matches() : []
-  if (v.search && v.query.trim()) found.slice(0,8).forEach(m => revealPath(m.id))
-  const impact = v.detail === 'impact'
-  if (impact) impactRows().forEach(r => revealPath(r.key))
-  const folded = new Set((v.folded || []).map(k => typeof k === 'number' ? 't'+k : k))
-  const opened = new Set(v.opened || [])
-  visible.clear()
-  if (impact || v.search || (v.id && !reveal.has(focused?.id))) focused = null
-  const populated = tree.root.children.filter(n => n.count)
-  const defaultTopic = populated.find(n=>n.grouped) || populated[Math.floor(populated.length/2)]
-  const links=$('#branch-links')
-  const peers=focused && !v.id && !v.detail ? branchRelations(focused,tree,project()) : []
-  links.hidden=!peers.length
-  links.innerHTML=peers.length?'<small>平行分支</small>'+peers.slice(0,3).map(({peer,label,count,direct,from,to,outgoing})=>
-    btn('treeFocus:'+peer.id,direct?esc(label)+(outgoing?' → ':' ← ')+esc(peer.title):esc(peer.title)+' · 共同对话 '+count,'green',
-      'title="'+esc(direct?cards()[from].title+' → '+label+' → '+cards()[to].title:'同一段对话涉及两个分支，未推断依赖')+'"')).join(''):''
-
-  const path = []
-  for (let n = tree.all.get(v.id)?.parent || focused || tree.all.get('t'+v.topic); n; n = n.parent) path.unshift(n)
-  const navLeft = $('#tm-nav .nav-left')
-  if (navLeft) {
-    navLeft.insertAdjacentHTML('beforeend',
-      (focused && !v.detail ? btn('treeOverview','返回全景','paper') : '') +
-      (focused && path.length ? '<span class="tree-path">'+path.map(n=>n.kind==='branch'||n.kind==='topic'?btn('treeFocus:'+n.id,esc(n.title),'green'):esc(project().name)).join('　/　')+'</span>' : ''))
-  }
-  const sz = base * (mobile ? .95 : 1)
-  function mount(item) {
-    const {id,kind,topic,title} = item
-    let n
-    if(kind==='update'){
-      const el=document.createElement('button')
-      const h=item.h
-      el.type='button'
-      el.className='node c1'
-      el.dataset.a='stages'
-      const name=h.taskName||h.agentName||'最新进展'
-      el.title=name+' · '+h.currentTask
-      const short=(s,max)=>s.length>max?s.slice(0,max)+'…':s
-      el.innerHTML='<div class="card-top"><span class="tag">交接 · '+esc(String(h.at||'').slice(0,10))+'</span></div><strong>'+
-        esc(short(name,20))+'</strong><span class="summary">'+esc(short(h.currentTask,48))+'</span>'
-      const w=Math.round(sz*21)
-      el.style.width=w+'px'
-      el.style.fontSize=sz+'px'
-      nodes.append(el)
-      n={id,el,w,h:el.offsetHeight||sz*8}
-      layout.push(n)
-    }else if (kind === 'branch' || kind === 'page' || kind === 'more') {
-      const el = document.createElement('button')
-      el.type = 'button'
-      el.className = kind === 'more' ? 'node tree-branch tree-more' : 'node tree-branch'
-      el.dataset.a = kind === 'more' ? 'treeFocus:t' + topic : kind === 'page' ? 'treePage:' + item.parent.id : 'treeFocus:' + id
-      el.textContent = title
-      el.title = kind === 'more' ? '展开该主题全部卡片' : kind === 'page' ? '切换到下一组，最后一组后返回开头' : '聚焦分支 · ' + title
-      const w = Math.round(clamp(kind === 'more' ? title.length + 2 : title.length + 4, kind === 'more' ? 7 : 8, kind === 'more' ? 11 : 15)*sz)
-      el.style.width = w+'px'
-      el.style.fontSize = sz+'px'
-      nodes.append(el)
-      n = {id,el,w,h:el.offsetHeight || (kind === 'more' ? 32 : 44)}
-      layout.push(n)
-    } else {
-      const w = kind === 'root' ? clamp(project().name.length*1.55+2,12,19) : kind === 'topic' ? clamp(title.length+6,11,17) : (!horizontal && simple ? 12.2 : 14)
-      n = add(id,0,0,Math.round(w*sz),sz*(kind === 'root' ? 1.28 : 1))
-    }
-    n.item = item
-    n.children = []
-    visible.set(id,n)
-    if (topic >= 0) n.el.style.setProperty('--branch', branchColor(topic))
-    const forced = (reveal.has(id) && !cards()[id]) || item === focused || item.children.some(c => reveal.has(c.id))
-    // Leave the central topic open on busy boards, with explicit choices taking priority.
-    const dense = !simple && !focused && !v.multi && !v.box && kind === 'topic' && tree.root.count > 6 &&
-      item.count > 2 && (item !== defaultTopic || [...opened].some(k => /^t[0-9]+$/.test(k)))
-
-    const compactBranch=!simple && kind==='branch' && (item.inferred || item.count>12) && !v.multi && !v.box
-    const closed = !forced && ((simple?(v.readFolds||[]).includes(id):folded.has(id)) || ((dense||compactBranch) && !opened.has(id)))
-    if (item.children.length && kind !== 'root' && !v.detail && !v.search) {
-      const control = document.createElement('button')
-      control.type = 'button'
-      control.className = 'fold-toggle'
-      control.dataset.a = kind === 'topic' ? 'fold:'+topic : 'treeFold:'+id
-      control.setAttribute('aria-expanded',String(!closed))
-      control.title = (closed ? '展开' : '收起') + title + '（' + item.count + ' 条）'
-      control.setAttribute('aria-label',control.title)
-      control.textContent = closed ? '+' : '−'
-      nodes.append(control)
-      n.control = control
-    }
-    let children = item.children
-    // Keep large sibling lists legible. Search, multi-select and impact review need the full set.
-    if (!closed && kind !== 'root' && children.length > 7 && (!v.search || !v.query.trim() || tree.root.count>80) && !v.detail && !v.multi && !v.box && v.picked.length <= 1) {
-      const size = 5
-      const pages = Math.ceil(children.length/size)
-      const selected = children.findIndex(c => reveal.has(c.id))
-      const page = selected < 0 ? (v.treePages?.[id] || 0) % pages : Math.floor(selected/size)
-      n.page = page
-      n.nextPage = (page+1)%pages
-      const start = page*size
-      children = children.slice(start,start+size)
-      children.push({kind:'page',topic,id:id+'//more',parent:item,children:[],
-        title:`${start+1}–${start+children.length} / ${item.children.length}　→`})
-    }
-    // Center the main nested branch without reordering cards or changing topic indexes.
-    if (kind !== 'root' && children.length >= 3 && children.every(c => c.kind === 'branch')) {
-      children = [...children]
-      const largest = children.reduce((a,b) => a.count >= b.count ? a : b)
-      children.splice(children.indexOf(largest),1)
-      children.splice(Math.floor(item.children.length/2),0,largest)
-    }
-    if (!closed) for (const child of children) {
-      shown.push([id,child.id,'','trunk',child.topic])
-      n.children.push(mount(child))
-    }
-    return n
-  }
-  const viewRoot = focused || tree.root
-  const head = mount(viewRoot)
-  arrangeTree(head,horizontal,base*(simple?(horizontal?1.05:1.1):horizontal?2.6:1.8),base*(horizontal ? 3.4 : simple ? 3.4 : 4.2),horizontal&&!simple ? viewport : 0)
-  readingLayout=simple
-  const offsets = project().pos[posKey()] || {}
-  for (const n of layout) {
-    const [dx,dy] = offsets[n.id] || [0,0]
-    n.x += dx
-    n.y += dy
-  }
-  const minX = Math.min(...layout.map(n=>Math.min(n.x-n.w/2,n.spineX!=null?n.spineX-10:Infinity)))
-  const maxX = Math.max(...layout.map(n=>n.x+n.w/2+(n.control?34:0)))
-  const minY = Math.min(...layout.map(n=>n.y-n.h/2))
-  const maxY = Math.max(...layout.map(n=>n.y+n.h/2))
-  const fit = Math.min(1,(W-52)/(maxX-minX),(viewport-132)/(maxY-minY))
-  const scale = v.z / 100
-  zoomOriginX = W/2
-  zoomOriginY = viewport/2
-  stageScale = Math.max(.12,fit)*scale
-  stageTx = W/2 - (minX+maxX)/2*stageScale + v.x
-  stageTy = viewport/2 - (minY+maxY)/2*stageScale + v.y
-  const target = visible.get(v.id) || visible.get('t'+v.topic)
-  if (target && v.id && fit < .68) {
-    zoomOriginX = W*.32
-    stageScale = .82*scale
-    stageTx = W*.32 - target.x*stageScale + v.x
-    stageTy = viewport/2 - target.y*stageScale + v.y
-  }
-  if (target && !source.hidden) {
-    const screenX = stageTx + target.x*stageScale
-    source.classList.toggle('dock-left',screenX>W/2)
-  }
-  // Do not animate from a previous project or an unmeasured hidden stage.
-  if (enteringCanvas||simple) stage.style.transition='none'
-  paintStage()
-  if (enteringCanvas||simple) {
-    void stage.offsetWidth
-    stage.style.transition=''
-  }
-  const endpoint = id => {
-    let n = tree.all.get(id)
-    while (n && !visible.has(n.id)) n = n.parent
-    return n?.id
-  }
-  const linked = new Set()
-  for (const [from,to,label] of edges) {
-    const a = endpoint(from), b = endpoint(to)
-    if (!a || !b || a === b || tree.all.get(b).parent?.id === a) continue
-    if (a !== from && b !== to) continue
-    const key = JSON.stringify([a,b,label])
-    if (linked.has(key)) continue
-    linked.add(key)
-    shown.push([a,b,label,'edge',-1])
-  }
-
-  if (v.detail === 'impact') {
-    const rows = impactRows()
-    const selected = rows.find((r) => r.key === v.selectedImpact) || rows[0]
-    const primary = at(v.id)
-    if (primary) {
-      primary.el.dataset.a = 'modify'
-      primary.el.querySelector('.tag').textContent = '试改中'
-      primary.el.querySelector('strong').textContent = v.proposal.title
-    }
-    for (const { key, level } of rows) {
-      const n = at(key)
-      if (!n) continue
-      n.el.dataset.a = 'impact:' + key
-      n.el.classList.add('tone' + level)
-      if (selected && selected.key === key) n.el.classList.add('inspected')
-      const tag = n.el.querySelector('.tag')
-      if (tag) tag.textContent = levels[level]
-      if (!shown.some(([a, b]) => (a === v.id && b === key) || (b === v.id && a === key))) {
-        shown.push([v.id, key, ['直接', '连带', '保留'][level], 'edge', -1])
-      }
-    }
-  }
-
-  renderPositions()
-  showSelection()
-  searchUI(found)
-  applySpotlight(hoverId,found)
-}
-function applySpotlight(activeHoverId = '', found) {
-  const impactSet =
-    v.detail === 'impact' ? new Set([v.id, ...impactRows().map((r) => r.key)]) : null
-  const hits = v.search && v.query.trim() ? new Set((found ?? matches()).map((m) => m.id)) : null
-
-  let mode = 'idle'
-  const crisp = new Set()
-  const neighbors = new Set()
-  const activeEdges = new Set()
-
-  if (impactSet) {
-    mode = 'impact'
-    for (const id of impactSet) crisp.add(id)
-    if (cards()[v.id]) crisp.add('t' + cards()[v.id].c)
-    shown.forEach(([a, b], idx) => {
-      if ((a === v.id && impactSet.has(b)) || (b === v.id && impactSet.has(a))) {
-        activeEdges.add(idx)
-      }
-    })
-  } else if (v.id && cards()[v.id]) {
-    mode = 'card'
-    crisp.add(v.id)
-    const ownTopic = 't' + cards()[v.id].c
-    neighbors.add(ownTopic)
-    neighbors.add('hub')
-    shown.forEach(([a, b], idx) => {
-      if (a === v.id) {
-        neighbors.add(b)
-        activeEdges.add(idx)
-      } else if (b === v.id) {
-        neighbors.add(a)
-        activeEdges.add(idx)
-      } else if (a === 'hub' && b === ownTopic) {
-        activeEdges.add(idx)
-      }
-    })
-  } else if (v.topic >= 0) {
-    mode = 'topic'
-    const tId = 't' + v.topic
-    crisp.add(tId)
-    crisp.add('hub')
-    const topicSet = new Set([tId,...layout.filter(n=>n.item.topic===v.topic).map(n=>n.id)])
-    for (const [id, c] of Object.entries(cards())) {
-      if (c.c === v.topic) topicSet.add(id)
-    }
-    shown.forEach(([a, b], idx) => {
-      if (a === 'hub' && b === tId) {
-        activeEdges.add(idx)
-      } else if (a !== 'hub' && (topicSet.has(a) || topicSet.has(b))) {
-        activeEdges.add(idx)
-        if (!topicSet.has(a)) neighbors.add(a)
-        if (!topicSet.has(b)) neighbors.add(b)
-      }
-    })
-    for (const id of topicSet) if (id !== tId) neighbors.add(id)
-  } else if (hits) {
-    mode = 'search'
-    for (const id of hits) crisp.add(id)
-  } else if (activeHoverId && cards()[activeHoverId]) {
-    mode = 'hover'
-    crisp.add(activeHoverId)
-    neighbors.add('t' + cards()[activeHoverId].c)
-    shown.forEach(([a, b], idx) => {
-      if (a === activeHoverId) {
-        neighbors.add(b)
-        activeEdges.add(idx)
-      } else if (b === activeHoverId) {
-        neighbors.add(a)
-        activeEdges.add(idx)
-      }
-    })
-  }
-
-  const byId = new Map(layout.map((n) => [n.id, n]))
-  const trunkByChild = new Map()
-  shown.forEach(([,child,,kind],i) => {
-    if (kind === 'trunk') trunkByChild.set(child,i)
-  })
-  for (const key of crisp) {
-    for (let n = tree.all.get(key); n?.parent; n = n.parent) {
-      neighbors.add(n.parent.id)
-      const edge = trunkByChild.get(n.id)
-      if (edge >= 0) activeEdges.add(edge)
-    }
-  }
-  for (const n of layout) {
-    const isCrisp = crisp.has(n.id)
-    const isNbr = neighbors.has(n.id)
-    n.el.classList.toggle('is-neighbor', isNbr && !isCrisp)
-    n.el.classList.toggle(
-      'is-dimmed',
-      (mode === 'card' || mode === 'topic' || mode === 'impact' || mode === 'search') &&
-        !isCrisp &&
-        !isNbr,
-    )
-    n.el.classList.toggle('is-hover-dim', mode === 'hover' && !isCrisp && !isNbr)
-  }
-  void byId
-
-  for (const zEl of zones.children) {
-    zEl.classList.toggle('is-zone-dimmed', mode === 'search')
-  }
-
-  const edgePaths = lines.querySelectorAll('path.edge-path')
-  const edgeLabels = labels.querySelectorAll('.rel')
-  edgePaths.forEach((p) => {
-    const idx = Number(p.dataset.edgeIdx)
-    const isAct = activeEdges.has(idx)&&!(mode==='topic'&&shown[idx][3]==='edge')
-    p.classList.toggle('is-edge-active', isAct)
-    p.classList.toggle(
-      'is-edge-dimmed',
-      (mode === 'card' || mode === 'topic' || mode === 'impact' || mode === 'search') &&
-        !isAct,
-    )
-    p.classList.toggle('is-hover-dim', mode === 'hover' && !isAct)
-  })
-  edgeLabels.forEach((lbl) => {
-    const idx = Number(lbl.dataset.edgeIdx)
-    const isAct = activeEdges.has(idx)&&mode!=='topic'
-    lbl.classList.toggle('is-edge-active', isAct)
-    lbl.classList.toggle(
-      'is-edge-dimmed',
-      (mode === 'card' || mode === 'topic' || mode === 'impact' || mode === 'search') &&
-        !isAct,
-    )
-    lbl.classList.toggle('is-hover-dim', mode === 'hover' && !isAct)
-  })
-}
-function renderPositions() {
-  const byId = new Map()
-  const membersByTopic = new Map()
-  for (const n of layout) {
-    byId.set(n.id, n)
-    n.el.style.left = n.x + 'px'
-    n.el.style.top = n.y + 'px'
-    if(n.control){
-      n.control.style.left=(n.x+n.w/2+17)+'px'
-      n.control.style.top=n.y+'px'
-    }
-    if (n.el.isConnected && n.item && n.item.kind !== 'topic' && n.item.topic >= 0) {
-      let arr = membersByTopic.get(n.item.topic)
-      if (!arr) { arr = []; membersByTopic.set(n.item.topic, arr) }
-      arr.push(n)
-    }
-  }
-  zones.replaceChildren()
-  topics.forEach((_,i)=>{
-    const members=membersByTopic.get(i)||[]
-    const color=branchColor(i)
-    const topic=byId.get('t'+i)
-    topic?.el.style.setProperty('--branch',color)
-    if(!members.length)return
-    const x=Math.min(...members.map(n=>n.x-n.w/2),topic?.spineX!=null?topic.spineX-8:Infinity)-11
-    const y=Math.min(...members.map(n=>n.y-n.h/2))-11
-    const right=Math.max(...members.map(n=>n.x+n.w/2+(n.control?32:0)))+11
-    const bottom=Math.max(...members.map(n=>n.y+n.h/2))+11
-    const zone=document.createElement('div')
-    zone.className='cluster-zone'
-    zone.style.cssText='--branch:'+color+';left:'+x+'px;top:'+y+'px;width:'+(right-x)+'px;height:'+(bottom-y)+'px'
-    zones.append(zone)
-  })
-  let svg =
-      '<defs><marker id="tm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" stroke="var(--link)" stroke-width="1.6" fill="none"/></marker></defs>',
-    chips = ''
-  const used = []
-  shown.forEach(([a, b, label, kind, colorIdx], edgeIdx) => {
-    const m = byId.get(a),
-      n = byId.get(b)
-    if (!m || !n) return
-    const isTrunk = kind === 'trunk'
-    if (isTrunk) {
-      const right = horizontalTree()
-      if (!right && m.stacked && m.spineX != null) {
-        const sx = m.x, sy = m.y + m.h / 2
-        const spineX = m.spineX
-        const ex = n.x - n.w / 2, ey = n.y
-        const dropY = sy + 10
-        const r1 = Math.min(7, Math.max(0, (sx - spineX) / 2), 6)
-        const r2 = Math.min(7, Math.max(0, (ex - spineX) / 2), Math.max(0, (ey - dropY) / 2))
-        const d = `M${sx} ${sy} L${sx} ${dropY - r1} Q${sx} ${dropY} ${sx - r1} ${dropY} L${spineX + r1} ${dropY} Q${spineX} ${dropY} ${spineX} ${dropY + r1} L${spineX} ${ey - r2} Q${spineX} ${ey} ${spineX + r2} ${ey} L${ex} ${ey}`
-        svg += `<path class="edge-path is-trunk-edge" data-edge-idx="${edgeIdx}" data-a="${esc(a)}" data-b="${esc(b)}" d="${d}" fill="none" style="stroke:${branchColor(colorIdx)};stroke-width:2.2px"/>`
-        return
-      }
-      const sx = m.x + (right ? m.w/2 + (m.control ? 30 : 0) : 0)
-      const sy = m.y + (right ? 0 : m.h/2)
-      const ex = n.x - (right ? n.w/2 : 0)
-      const ey = n.y - (right ? 0 : n.h/2)
-      const mid = right ? (sx+ex)/2 : (sy+ey)/2
-      const curve = right ? [mid,sy,mid,ey] : [sx,mid,ex,mid]
-      svg += `<path class="edge-path is-trunk-edge" data-edge-idx="${edgeIdx}" data-a="${esc(a)}" data-b="${esc(b)}" d="M${sx} ${sy} C${curve.join(' ')} ${ex} ${ey}" fill="none" style="stroke:${branchColor(colorIdx)};stroke-width:${a==='hub'?3.5:2.4}px"/>`
-      return
-    }
-    const dx = n.x - m.x,
-      dy = n.y - m.y
-    const vert =
-      Math.abs(dy) - (m.h + n.h) / 2 > 22 &&
-      (Math.abs(dx) < (m.w + n.w) / 2 + 24)
-    const sx = vert
-      ? m.x + clamp(dx * 0.22, -m.w * 0.28, m.w * 0.28)
-      : m.x + (Math.sign(dx) * m.w) / 2
-    const sy = vert
-      ? m.y + (Math.sign(dy) * m.h) / 2
-      : m.y + clamp(dy * 0.2, -m.h * 0.28, m.h * 0.28)
-    const ex = vert
-      ? n.x - clamp(dx * 0.19, -n.w * 0.26, n.w * 0.26)
-      : n.x - Math.sign(dx) * (n.w / 2 + 3)
-    const ey = vert
-      ? n.y - Math.sign(dy) * (n.h / 2 + 3)
-      : n.y - clamp(dy * 0.2, -n.h * 0.28, n.h * 0.28)
-    const mx = (sx + ex) / 2,
-      my = (sy + ey) / 2
-    const arc = Math.abs(dy)<5 ? Math.min(86,Math.abs(dx)*.18) : 0
-    const cx1 = vert ? sx + 8 : mx,
-      cy1 = vert ? my : sy + arc,
-      cx2 = vert ? ex - 8 : mx,
-      cy2 = vert ? my : ey + arc
-    const isConflict = label === '有冲突'
-    svg +=
-      '<path class="edge-path' +
-      (isConflict ? ' is-conflict' : '') +
-      '" data-edge-idx="' +
-      edgeIdx +
-      '" data-a="' +
-      esc(a) +
-      '" data-b="' +
-      esc(b) +
-      '" d="M' +
-      sx +
-      ' ' +
-      sy +
-      ' C' +
-      [cx1, cy1, cx2, cy2, ex, ey].join(' ') +
-      '" fill="none" stroke="var(--link)" stroke-width="1.5"' +
-      ' marker-end="url(#tm-arrow)"' +
-      '/>'
-    if (!label) return
-    const pad = label.length * base * 0.44 + 10
-    let lx = mx,
-      ly = my
-    const isClear = (x, y) =>
-      !layout.some(
-        (r) =>
-          Math.abs(r.x - x) < r.w / 2 + pad &&
-          Math.abs(r.y - y) < r.h / 2 + 13,
-      ) &&
-      !used.some(
-        (p) => Math.abs(p.x - x) < pad + p.pad && Math.abs(p.y - y) < 26,
-      )
-    let found = false
-    for (const f of [0.5, 0.42, 0.58, 0.34, 0.66, 0.25, 0.75, 0.18, 0.82]) {
-      const g = 1 - f,
-        x =
-          g ** 3 * sx + 3 * g * g * f * cx1 + 3 * g * f * f * cx2 + f ** 3 * ex,
-        y =
-          g ** 3 * sy + 3 * g * g * f * cy1 + 3 * g * f * f * cy2 + f ** 3 * ey
-      if (isClear(x, y)) {
-        lx = x
-        ly = y
-        found = true
-        break
-      }
-    }
-    if (!found) {
-      const len = Math.max(1, Math.hypot(ex - sx, ey - sy))
-      const nx = -(ey - sy) / len,
-        ny = (ex - sx) / len
-      for (const offset of [16, -16, 28, -28]) {
-        if (isClear(mx + nx * offset, my + ny * offset)) {
-          lx = mx + nx * offset
-          found = true
-          ly = my + ny * offset
-          break
-        }
-      }
-    }
-    if(!found)return
-    used.push({ x: lx, y: ly, pad })
-    chips +=
-      '<span class="rel' +
-      (isConflict ? ' conflict' : '') +
-      '" data-edge-idx="' +
-      edgeIdx +
-      '" data-a="' +
-      esc(a) +
-      '" data-b="' +
-      esc(b) +
-      '" style="left:' +
-      lx +
-      'px;top:' +
-      ly +
-      'px">' +
-      esc(label) +
-      '</span>'
-  })
-  lines.innerHTML = svg
-  labels.innerHTML = chips
 }
 let dialogReturn = null
 function closeDialog() {
@@ -1666,7 +769,7 @@ function closeDialog() {
   $('.tm-layout').inert = false
   const opener = dialogReturn
   dialogReturn = null
-  if (opener?.isConnected && !opener.disabled && opener!==q) opener.focus({preventScroll:true})
+  if (opener?.isConnected && !opener.disabled) opener.focus({preventScroll:true})
   if (pendingExternalSync) {
     pendingExternalSync = false
     setTimeout(() => checkExternalSync(), 0)
@@ -1674,7 +777,6 @@ function closeDialog() {
 }
 function modal(name, title, body, cls = '') {
   v.search = false
-  results.hidden = true
   if (!dialog) dialogReturn = document.activeElement?.closest?.('button,summary,a[href]')
   dialog = name
   shade.hidden = false
@@ -2517,7 +1619,7 @@ let pendingExternalSync = false
 async function checkExternalSync({ force = false } = {}) {
   if (!desktop?.checkSync || checkingSync) return
   if (!force) {
-    if (dialog || draft || drag || ['impact','trial'].includes(v.detail)) {
+    if (dialog || draft || ['impact','trial'].includes(v.detail)) {
       pendingExternalSync = true
       return
     }
@@ -2603,7 +1705,7 @@ function projectSyncLabel(p) {
   return '上次自动检查 '+stamp+' · 当日匹配 '+latest.matchedAuto+' 次'
 }
 function syncPaused() {
-  return readFailed || dialog || draft || drag || ['impact','trial'].includes(v.detail) || document.activeElement?.isContentEditable ||
+  return readFailed || dialog || draft || ['impact','trial'].includes(v.detail) || document.activeElement?.isContentEditable ||
     ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)
 }
 async function runProjectIncrementalSync({ silent = false, target = project(), priorityId } = {}) {
@@ -2748,7 +1850,7 @@ async function runProjectIncrementalSync({ silent = false, target = project(), p
     syncingIncremental = null
     if ((!silent || project()===pRef) && !syncPaused()) draw()
     else {
-      for (const button of root.querySelectorAll('[data-a="runIncrementalSync"]:disabled, [data-a="syncAndOrganize"]:disabled')) {
+      for (const button of root.querySelectorAll('[data-a="runIncrementalSync"]:disabled')) {
         button.disabled = false
         if (button.textContent==='正在同步对话…') button.textContent = '同步最近对话'
         if (button.textContent==='正在同步并整理…') button.textContent = '同步并整理'
@@ -2820,10 +1922,6 @@ function act(action) {
       return go({ picked: [], multi: false, box: false, memory: false })
     case 'unpick':
       return togglePick(b)
-    case 'branch':
-      return grow(false)
-    case 'merge':
-      return grow(true)
     case 'project': {
       const canDelete = data.projects.length > 1
       return modal(
@@ -3052,12 +2150,6 @@ function act(action) {
     case 'hub':
       hoverId = ''
       return go(initial(v.p))
-    case 'minus':
-    case 'plus':
-      views.push(capture())
-      if (views.length > 80) views.shift()
-      zoomAt(clamp(v.z + (a === 'plus' ? 20 : -20), 60, 160))
-      return save()
     case 'tidy':
       return commit('整理画布', () => {
         project().pos = {}
@@ -3136,22 +2228,6 @@ function act(action) {
       return applyEdit()
     case 'deepReview': return openDeepReview()
     case 'canvasReview': return openDeepReview(true)
-    case 'syncAndOrganize': {
-      if (syncingIncremental === project()) return notify('正在同步，请稍候')
-      if (desktop?.scanBound) {
-        const p = project()
-        const providers = ['codex', 'antigravity', 'workbuddy', ...(cachedCustomAgents || []).filter(a => a.sessionsDir).map(a => a.id)]
-        const hasBound = providers.some(id => {
-          const b = getBoundWorkspaces(p, id)
-          return b.workspacePaths.length > 0 || b.sessionIds.length > 0
-        })
-        if (hasBound) {
-          return runProjectIncrementalSync({ silent: false }).then(() => openDeepReview(true))
-        }
-      }
-      return openDeepReview(true)
-    }
-    case 'discoverBranches': return openDiscoverBranches()
     case 'viewHub':
       return go({ screen: 'hub' }, false)
     case 'viewChat':
@@ -3458,22 +2534,6 @@ function act(action) {
 
   }
 }
-q.addEventListener('focus', () => {
-  if (!v.search)
-    go({ ...v, id: '', topic: -1, detail: '', query: q.value, search: true })
-})
-q.addEventListener('input', () => {
-  v.query = q.value
-  v.search = true
-  draw()
-  save()
-})
-q.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.isComposing && v.search) {
-    results.querySelector('button')?.click()
-    q.blur()
-  }
-})
 root.addEventListener('keydown', (e) => {
   if (dlg.inert || e.isComposing) return
   if (!dialog && e.target.matches?.('.sub-tabs [role=tab]') && ['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) {
@@ -3499,7 +2559,6 @@ root.addEventListener('keydown', (e) => {
     e.preventDefault()
     if (v.memory && !dialog) go({ memory: false }, false)
     else back()
-    q.blur()
   }
   const typing = e.target?.matches?.('input,textarea,select,[contenteditable="true"]')
   if (
@@ -3518,24 +2577,11 @@ root.addEventListener('keydown', (e) => {
   ) {
     e.preventDefault()
     rewind(true)
-  } else if (
-    (e.ctrlKey || e.metaKey) &&
-    e.key.toLowerCase() === 'f' &&
-    !dialog &&
-    v.screen === 'chat'
-  ) {
-    e.preventDefault()
-    q.focus()
-    q.select?.()
   }
 })
 let suppress = 0, lastTopicTap = null
 root.addEventListener('click', (e) => {
   if (e.target === shade) return closeDialog()
-  if (v.memory && !dialog && !e.target.closest('#composer')) {
-    v.memory = false
-    updateComposer()
-  }
   const el = e.target.closest('button[data-a]')
   if (el?.dataset.a.startsWith('topic:') && !v.detail && !v.multi && !v.box && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.detail && Date.now()>suppress) {
     const id=el.dataset.a.split(':')[1]
@@ -3546,16 +2592,6 @@ root.addEventListener('click', (e) => {
     }
     lastTopicTap={id,time:now}
   }else lastTopicTap=null
-  if (
-    el?.dataset.id &&
-    el.dataset.id !== 'hub' &&
-    (e.ctrlKey || e.metaKey || e.shiftKey) &&
-    !v.detail &&
-    (!e.detail || Date.now() > suppress)
-  ) {
-    togglePick(el.dataset.id)
-    return
-  }
   if (el && (!e.detail || !el.closest('#tm-area') || Date.now() > suppress))
     act(el.dataset.a)
   else if (!el && v.search && !e.target.closest('.finder')) back()
@@ -3578,254 +2614,6 @@ root.addEventListener('click', (e) => {
     })
   }
 })
-area.addEventListener('pointerover', (e) => {
-  if (v.id || v.topic >= 0 || v.search || v.detail || drag) return
-  const card = e.target.closest?.('button.node:not(.topic):not(.hub-node)')
-  const nextHover = card?.dataset.id || ''
-  if (nextHover !== hoverId) {
-    hoverId = nextHover
-    applySpotlight(hoverId)
-  }
-})
-area.addEventListener('pointerleave', () => {
-  if (hoverId) {
-    hoverId = ''
-    applySpotlight('')
-  }
-})
-let wheelTime = -Infinity, wheelRect, wheelIdleTimer = 0
-area.addEventListener(
-  'wheel',
-  (e) => {
-    if (
-      dialog ||
-      drag ||
-      v.search ||
-      e.target.closest('#tm-source') ||
-      !e.deltaY
-    )
-      return
-    e.preventDefault()
-    const now = performance.now()
-    const delta = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 120 : 1)
-    const z = clamp(Math.round((v.z - clamp(delta / 10, -12, 12)) * 100) / 100, 60, 160)
-    if (z === v.z) return
-    if (!zoomSaveTimer || now - wheelTime > 330) {
-      views.push(capture())
-      if (views.length > 80) views.shift()
-      wheelRect = area.getBoundingClientRect()
-    }
-    wheelTime = now
-    area.classList.add('fine-zoom')
-    clearTimeout(wheelIdleTimer)
-    wheelIdleTimer = setTimeout(() => area.classList.remove('fine-zoom'), 140)
-    zoomAt(z, e.clientX - wheelRect.left, e.clientY - wheelRect.top)
-    clearTimeout(zoomSaveTimer)
-    zoomSaveTimer = setTimeout(() => { if (!drag) save() }, 350)
-  },
-  { passive: false },
-)
-const points = new Map()
-let drag = null, nodeDragRaf = 0
-const gap = (a, b) => [
-  Math.abs(a.x - b.x) - (a.w + b.w) / 2,
-  Math.abs(a.y - b.y) - (a.h + b.h) / 2,
-]
-function settle(moving) {
-  const fixed = [moving]
-  for (const n of layout) {
-    if (n === moving) continue
-    const free = (p) =>
-      fixed.every((other) => {
-        const [dx, dy] = gap(other, p)
-        return dx >= 22 || dy >= 22
-      })
-    if (!free(n)) {
-      const choices = fixed.flatMap((o) =>
-        [-1, 1].flatMap((sign) => [
-          { ...n, x: o.x + sign * ((n.w + o.w) / 2 + 23) },
-          { ...n, y: o.y + sign * ((n.h + o.h) / 2 + 23) },
-        ]),
-      )
-      const minWX = (16 - stageTx) / stageScale,
-        maxWX = (W - 16 - stageTx) / stageScale,
-        minWY = (16 - stageTy) / stageScale,
-        maxWY = ((area.clientHeight || 560) - 16 - stageTy) / stageScale
-      const cost = (p) =>
-        Math.hypot(n.x - p.x, n.y - p.y) +
-        (p.x < minWX + p.w / 2 ||
-        p.x > maxWX - p.w / 2 ||
-        p.y < minWY + p.h / 2 ||
-        p.y > maxWY - p.h / 2
-          ? W
-          : 0)
-      const best = choices.filter(free).sort((a, b) => cost(a) - cost(b))[0]
-      if (best) {
-        n.x = best.x
-        n.y = best.y
-      }
-    }
-    fixed.push(n)
-  }
-}
-const span = () => {
-  const [a, b] = Array.from(points.values())
-  return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y))
-}
-area.addEventListener('pointerdown', (e) => {
-  if (
-    e.target.closest('#tm-source,.fold-toggle,#branch-links') ||
-    e.button !== 0 ||
-    (v.detail && e.target.closest('.node'))
-  )
-    return
-  const pos = { x: e.clientX, y: e.clientY },
-    el = e.target.closest('.node')
-  points.set(e.pointerId, pos)
-  ;(el || area).setPointerCapture?.(e.pointerId)
-  if (points.size === 2) {
-    $('#selection-box').hidden = true
-    for (const key of points.keys()) area.setPointerCapture?.(key)
-    clearTimeout(drag?.timer)
-    area.classList.add('dragging')
-    drag = { span: span(), old: capture(), moved: true, rect: area.getBoundingClientRect() }
-    return
-  }
-  if (points.size > 1) return
-  if (zoomSaveTimer) {
-    clearTimeout(zoomSaveTimer)
-    zoomSaveTimer = 0
-  }
-  drag = {
-    ...pos,
-    id: el?.dataset.id,
-    old: capture(),
-    startTx: stageTx,
-    startTy: stageTy,
-    ready: e.pointerType !== 'touch',
-    coords: el ? layout.map((n) => [n.x, n.y]) : null,
-  }
-  if (!el && (v.box || e.shiftKey) && !v.detail) {
-    drag.select = true
-    moveBox(pos.x, pos.y)
-  }
-  if (drag.id && !drag.ready)
-    drag.timer = setTimeout(() => {
-      if (drag) {
-        drag.ready = true
-        el.style.borderStyle = 'dashed'
-      }
-    }, 390)
-})
-area.addEventListener('pointermove', (e) => {
-  if (!drag || !points.has(e.pointerId)) return
-  points.set(e.pointerId, { x: e.clientX, y: e.clientY })
-  if (drag.span) {
-    if (points.size === 2) {
-      const [a,b] = points.values()
-      zoomAt(clamp(drag.old.z * span() / drag.span, 60, 160),
-        (a.x+b.x)/2-drag.rect.left, (a.y+b.y)/2-drag.rect.top)
-    }
-    return
-  }
-  const dx = e.clientX - drag.x,
-    dy = e.clientY - drag.y
-  if (!drag.moved && Math.hypot(dx, dy) < 5) return
-  drag.moved = true
-  clearTimeout(drag.timer)
-  if (drag.select) {
-    moveBox(e.clientX, e.clientY)
-    return
-  }
-  if (drag.id && !drag.ready) drag.id = ''
-  area.classList.add('dragging')
-  if (drag.id) {
-    drag.pendingDx = dx
-    drag.pendingDy = dy
-    if (!nodeDragRaf) {
-      nodeDragRaf = requestAnimationFrame(() => {
-        nodeDragRaf = 0
-        if (!drag || !drag.id) return
-        const pdx = drag.pendingDx, pdy = drag.pendingDy
-        layout.forEach((n, i) => {
-          const moving = n.id === drag.id
-          n.x = drag.coords[i][0] + (moving ? pdx / stageScale : 0)
-          n.y = drag.coords[i][1] + (moving ? pdy / stageScale : 0)
-        })
-        settle(at(drag.id))
-        renderPositions()
-      })
-    }
-  } else {
-    v.x = drag.old.x + dx
-    v.y = drag.old.y + dy
-    stageTx = drag.startTx + dx
-    stageTy = drag.startTy + dy
-    schedulePaint()
-  }
-})
-function finish(e) {
-  if (!points.has(e.pointerId)) return
-  points.delete(e.pointerId)
-  if (!drag || points.size) return
-  const d = drag
-  drag = null
-  area.classList.remove('dragging')
-  clearTimeout(d.timer)
-  if (d.id && at(d.id)) at(d.id).el.style.borderStyle = ''
-  if (d.select) {
-    $('#selection-box').hidden = true
-    if (d.moved && e.type !== 'pointercancel') {
-      suppress = Date.now() + 230
-      go({ picked: d.selected, box: false, multi: false })
-    } else showSelection()
-    return
-  }
-  if (!d.moved) return
-  suppress = Date.now() + 270
-  if (e.type === 'pointercancel') {
-    v = d.old
-    draw(false)
-    return
-  }
-  if (nodeDragRaf) {
-    cancelAnimationFrame(nodeDragRaf)
-    nodeDragRaf = 0
-    if (d.id && d.coords) {
-      const pdx = d.pendingDx || 0, pdy = d.pendingDy || 0
-      layout.forEach((n, i) => {
-        const moving = n.id === d.id
-        n.x = d.coords[i][0] + (moving ? pdx / stageScale : 0)
-        n.y = d.coords[i][1] + (moving ? pdy / stageScale : 0)
-      })
-      settle(at(d.id))
-      renderPositions()
-    }
-  }
-  if (paintRaf) {
-    cancelAnimationFrame(paintRaf)
-    paintRaf = 0
-    paintStage()
-  }
-  if (!d.id) {
-    views.push(d.old)
-    if (views.length > 80) views.shift()
-    if (!$('#tm-nav [data-a=back]')) ensureBackButton()
-    clearTimeout(zoomSaveTimer)
-    zoomSaveTimer = setTimeout(() => { if (!drag) save() }, 350)
-    return
-  }
-  commit('移动卡片', () => {
-    const map = (project().pos[posKey()] ??= {})
-    layout.forEach((n, i) => {
-      const [x, y] = d.coords[i],
-        prev = map[n.id] || [0, 0]
-      map[n.id] = [prev[0] + (n.x - x), prev[1] + (n.y - y)]
-    })
-  })
-}
-area.addEventListener('pointerup', finish)
-area.addEventListener('pointercancel', finish)
 
 const questions = [
   [
@@ -3992,348 +2780,6 @@ function leaveInline() {
   v = prev || initial(v.p)
   draw()
   save()
-}
-function traceCard() {
-  const c = cards()[v.id],
-    story = v.p === 0 && questions.find(([key]) => key === v.id)
-  const links = [...c.refs].filter(([a,i],j,all)=>
-      all.findIndex(([b,k])=>a===b && i===k)===j).sort(([a,i],[b,j])=>a-b || i-j)
-  const p = project()
-  const history = (p.history || []).flatMap((e) =>
-    e.changes
-      .filter((change) => change.key === v.id)
-      .map((change) => {
-        const title = change.before
-          ? esc(change.before) + ' → ' + esc(change.after)
-          : '新增 ' + esc(change.after)
-        return (
-          '<li><small>' +
-            esc(e.time)+' · '+esc(e.label)+
-            (change.state?' · '+esc(change.previousState && change.previousState!==change.state?change.previousState+' → ':'')+esc(change.state):'')+
-            (change.locked?' · 锁定':'')+(change.refs!=null?' · '+change.refs+' 段出处':'')+
-            '</small><b>' +
-          title +
-          '</b><p>' +
-          esc(change.description) +
-          '</p></li>'
-        )
-      }),
-  )
-  const quotes = links.map(([k, i]) => {
-    const msg = p.chats[k][i + 1]
-    return (
-      '<li><small>' +
-      esc(p.meta?.[k]?.[i] || '对话摘录') +
-      '</small><p>' +
-      esc(msg) +
-      '</p>' +
-      btn('chat:' + k+':'+i, esc(p.chats[k][0]) + ico('right'), 'green') +
-      '</li>'
-    )
-  })
-  const rows = [...quotes, ...history]
-  return (
-    '<b>' +
-    esc(story ? story[1] : c.title) +
-    '</b>' +
-    (story ? '<p>' + esc(story[2]) + '</p>' : '') +
-    (rows.length
-      ? '<ol class="trail">' + rows.join('') + '</ol>'
-      : '<p>尚无来源和修改记录。</p>')
-  )
-}
-const levels = ['直接影响', '连带影响', '预计不受影响']
-function impactRows() {
-  return assess(v.id, v.proposal).flatMap((list, level) =>
-    list.map((item) => ({ ...item, level })),
-  )
-}
-function impactContents() {
-  const rows = impactRows()
-  const chosen = rows.find((item) => item.key === v.selectedImpact) || rows[0]
-  return (
-    '<div class="delta">' +
-    esc(cards()[v.id].title) +
-    ' → <b>' +
-    esc(v.proposal.title) +
-    '</b></div>' +
-    '<div class="row"><span class="dim">本地规则推演，尚未修改原卡</span></div>' +
-    (chosen
-      ? '<div class="explain tone' +
-        chosen.level +
-        '"><b>' +
-        levels[chosen.level] +
-        ' · ' +
-        esc(cards()[chosen.key].title) +
-        '</b><p>' +
-        esc(chosen.reason) +
-        '</p></div>'
-      : '<p>暂未找到可判断的关联。</p>') +
-    '<div class="impact-list">' +
-    rows
-      .map((item) =>
-        btn(
-          'impact:' + item.key,
-          esc(cards()[item.key].title),
-          'tone' + item.level + (chosen === item ? ' inspected' : ''),
-        ),
-      )
-      .join('') +
-    '</div>' +
-    '<div class="row confirm">' +
-    btn('modify', '再改改') +
-    btn('discard', '取消') +
-    btn('adopt', '确认修改', 'solid push') +
-    '</div>'
-  )
-}
-function inspectImpact(key) {
-  v.selectedImpact = key
-  const keep = source.scrollTop
-  draw()
-  source.scrollTop = keep
-  for (const n of layout) n.el.classList.toggle('inspected', n.id === key)
-  save()
-}
-function previewChange() {
-  const title = $('#tm-hypothesis').value.trim(),
-    summary = $('#tm-assumption').value.trim()
-  const proposal = { ...v.proposal, title, summary }
-  if (!title || JSON.stringify(proposal) === JSON.stringify(cards()[v.id])) {
-    $('#trial-error').textContent = title
-      ? '请先调整标题或摘要'
-      : '请先填写标题'
-    return
-  }
-  openInline('impact', proposal)
-}
-function showInline() {
-  const impact = v.detail === 'impact'
-  source.className = 'detail-drawer inplace' + (mobile ? ' sheet' : '')
-  const title = { trace: '回溯过去', trial: '试改想法', impact: '推演未来' }[
-    v.detail
-  ]
-  const header =
-    '<div class="headline">' +
-    ico(v.detail === 'trace' ? 'undo' : 'edit') +
-    '<b>' +
-    title +
-    '</b><span class="push"></span>' +
-    ib('discard', 'close', '返回卡片详情') +
-    '</div>'
-  let body
-  if (v.detail === 'trace') body = traceCard()
-  else if (impact) body = impactContents()
-  else
-    body =
-      field(
-        '试改标题',
-        '<input id="tm-hypothesis" maxlength="40" value="' +
-          esc(v.proposal.title) +
-          '">',
-      ) +
-      field(
-        '摘要',
-        '<textarea rows="3" maxlength="600" id="tm-assumption">' +
-          esc(v.proposal.summary) +
-          '</textarea>',
-      ) +
-      '<div id="trial-error" class="red" role="alert"></div>' +
-      end('preview', '在画布上看影响', btn('discard', '取消'))
-  source.innerHTML = header + body
-  source.scrollTop = v.scroll || 0
-}
-source.addEventListener('input', () => {
-  if (v.detail === 'trial') {
-    v.proposal.title = $('#tm-hypothesis').value
-    v.proposal.summary = $('#tm-assumption').value
-  }
-})
-const defaultLimits = [
-  ['所有操作都能撤回', '保留原始对话与出处', '界面简洁，照顾不同年龄的用户'],
-  ['小票原图不得外传'],
-  ['拍照前遮挡会员号'],
-]
-const composer = $('#composer') || makeStubEl(),
-  branchText = $('#branch-text') || makeStubEl()
-const drafts = new Map()
-function contextForSelection() {
-  const items = v.picked.map((id) => {
-    if (cards()[id]) {
-      const { title, summary, c } = cards()[id]
-      return { id, c, title, summary }
-    }
-    const c = Number(id.slice(1))
-    return { id, c, title: topics[c], summary: '主题名称' }
-  })
-  const limits = (project().limits || defaultLimits[v.p] || []).filter(Boolean)
-  return { items, limits }
-}
-function updateComposer() {
-  if (!$('#composer')) return
-  if (!branchText?.dataset) return
-  v.picked = (v.picked || [v.id]).filter(
-    (k) => cards()[k] || isTopic(k,topics),
-  )
-  const { items, limits } = contextForSelection()
-  const key = v.p + ':' + v.picked.join(',')
-  if (branchText.dataset.key !== key) {
-    if (branchText.dataset.key)
-      drafts.set(branchText.dataset.key, branchText.value)
-    branchText.value = drafts.get(key) || ''
-    branchText.dataset.key = key
-  }
-  composer.hidden = !!v.detail
-  if ($('.tools')) $('.tools').hidden = !!v.detail
-  for (const name of ['multi', 'box'])
-    $('[data-a=' + name + ']').setAttribute('aria-pressed', String(!!v[name]))
-  area.classList.toggle('boxing', !!v.box)
-  const count = items.length
-  const label = $('[data-a=memory]')
-  label.innerHTML =
-    ico('chat') +
-    (count
-      ? '已选 ' + count + ' 个气泡 + ' + limits.length + ' 条红线'
-      : '选择气泡 · 查看记忆范围') +
-    ico('down')
-  label.setAttribute('aria-expanded', String(!!v.memory))
-  $('[data-a=clearPick]').hidden = !count
-  $('[data-a=merge]').hidden = count !== 2
-  const branchBtn = $('[data-a=branch]')
-  branchBtn.disabled = !count
-  branchBtn.textContent = '续写'
-  branchText.disabled = !count
-  branchText.placeholder = count ? '沿所选思路续写，生成本地分支' : '点选卡片，或按住 Ctrl 多选'
-  $('#memory-list').hidden = !v.memory
-  if (v.memory) {
-    $('#memory-list').innerHTML =
-      '<p class="dim">本地预演 · 未调用模型。只取所选标题和摘要，主题仅取名称。</p>' +
-      items
-        .map(
-          (item) =>
-            '<div class="memory-item">' +
-            ib('unpick:' + item.id, 'close', '移出记忆') +
-            '<b>' +
-            esc(item.title) +
-            '</b><p>' +
-            esc(item.summary) +
-            '</p></div>',
-        )
-        .join('') +
-      '<h4>项目红线</h4>' +
-      [...new Set([...(defaultLimits[v.p] || []), ...(project().limits || []).filter(Boolean)])]
-        .map(
-          (t, i) =>
-            '<label class="rule-check"><input type="checkbox" data-limit="' +
-            i +
-            '" data-limit-text="' +
-            esc(t) +
-            '" ' +
-            (limits.includes(t) ? 'checked' : '') +
-            '>' +
-            esc(t) +
-            '</label>',
-        )
-        .join('') +
-      '<div class="row limit-add-row"><input id="new-limit-input" maxlength="40" placeholder="添加自定义项目红线"><button type="button" class="outline" data-a="addLimit">添加</button></div>'
-  }
-}
-$('#memory-list')?.addEventListener('change', (e) => {
-  const text = e.target.dataset.limitText
-  if (text === undefined) return
-  commit('调整项目红线', () => {
-    const limits = (project().limits ??= [...(defaultLimits[v.p] || [])])
-    const idx = limits.indexOf(text)
-    if (e.target.checked && idx < 0) limits.push(text)
-    else if (!e.target.checked && idx >= 0) limits.splice(idx, 1)
-  })
-})
-$('#memory-list')?.addEventListener('keydown', (e) => {
-  if (e.target.id === 'new-limit-input' && e.key === 'Enter' && !e.isComposing) {
-    e.preventDefault()
-    act('addLimit')
-  }
-})
-function showSelection(ids = v.picked) {
-  for (const n of layout) {
-    const selected = ids.includes(n.id) && !v.detail
-    n.el.classList.toggle('picked-node', selected)
-    n.el.setAttribute('aria-pressed', String(selected))
-  }
-}
-function togglePick(id) {
-  if (!id || id === 'hub') return
-  const ids = new Set(v.picked)
-  if (ids.has(id)) ids.delete(id)
-  else ids.add(id)
-  go({ picked: [...ids], memory: false })
-}
-function moveBox(x, y) {
-  const r = area.getBoundingClientRect(),
-    left = Math.min(x, drag.x) - r.left,
-    top = Math.min(y, drag.y) - r.top
-  const w = Math.abs(x - drag.x),
-    h = Math.abs(y - drag.y),
-    box = $('#selection-box')
-  box.hidden = false
-  Object.assign(box.style, {
-    left: left + 'px',
-    top: top + 'px',
-    width: w + 'px',
-    height: h + 'px',
-  })
-  drag.selected = layout
-    .filter((n) => {
-      if (n.item.kind !== 'topic' && n.item.kind !== 'card') return false
-      const sx = stageTx + n.x * stageScale,
-        sy = stageTy + n.y * stageScale
-      return sx >= left && sx <= left + w && sy >= top && sy <= top + h
-    })
-    .map((n) => n.id)
-  showSelection(drag.selected)
-}
-branchText.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.isComposing) {
-    e.preventDefault()
-    grow(false)
-  }
-})
-async function grow(merge) {
-  const { items, limits } = contextForSelection()
-  const text = branchText.value.trim()
-  if (!items.length || (merge && items.length !== 2)) return
-  if (!merge && !text) {
-    branchText.focus()
-    notify('请写下要继续的想法')
-    return
-  }
-  const id = 'n' + Date.now(),
-    parents = items.map((o) => o.id)
-  let title = merge
-    ? '合并草稿 · ' + items.map((o) => o.title.slice(0, 7)).join(' + ')
-    : text.slice(0, 16)
-  let summary = merge
-    ? items
-        .map((o) => o.title + '（' + o.summary.slice(0, 62) + '）')
-        .join('；') + (text ? '。' + text : '')
-    : text
-  let cardType = merge ? '草稿' : '想法'
-
-  commit(merge ? '合并两条思路' : '续写分支', () => {
-    const p = project(),
-      k = p.chats.length
-    p.chats.push([
-      merge ? '合并思路' : '续写思路',
-      text || '合并「' + items[0].title + '」与「' + items[1].title + '」',
-    ])
-    const card = idea(items[0].c, cardType, title, summary, [[k, 0]])
-    card.context = { items, limits }
-    p.cards[id] = card
-    for (const parent of parents)
-      p.edges.push([parent, id, merge ? '合并为' : '续写'])
-    branchText.value = ''
-    v = { ...keepCanvas(v.p, 'canvas'), id, picked: [id], z:v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
-  })
 }
 // INLINE_CONTROLS
 try {
@@ -4547,73 +2993,6 @@ async function openSyncWorkspacesModal() {
     })
   } catch {
     if (discEl.isConnected) discEl.innerHTML = '<p class="dim">暂无可展示的本机会话目录。</p>'
-  }
-}
-function openDiscoverBranches() {
-  const p = project()
-  const result = discoverBranches(p)
-  const proposed=new Map()
-  for(const [i,pr] of result.proposals.entries()){
-    if(!proposed.has(pr.suggestedBranch)) proposed.set(pr.suggestedBranch,[])
-    proposed.get(pr.suggestedBranch).push([i,pr])
-  }
-  const topicsHtml = result.topics
-    .map((t) => {
-      const subs = t.subBranches
-        .map((b) => {
-          const bp = b.progress
-          const bs = b.sources
-          const srcLabel = [
-            bs.origins.join(' / '),
-            bs.sessions.length ? bs.sessions.length + ' 段对话' : '',
-            bs.refCount ? bs.refCount + ' 处原话' : '',
-          ].filter(Boolean).join(' · ')
-          return '<div class="branch-preview-row">' +
-            '<b>' + esc(b.name) + '</b>' +
-            '<span class="branch-pct">' + bp.percent + '%</span>' +
-            '<small>' + bp.total + ' 卡 · 完成 ' + bp.done + ' · 已确认 ' + bp.confirmed + ' · 待确认 ' + bp.pending + (bp.locked ? ' · 锁定 ' + bp.locked : '') + (srcLabel ? ' ｜ ' + esc(srcLabel) : '') + '</small>' +
-            '</div>'
-        })
-        .join('')
-      return '<div class="branch-topic-group"><h4>' + esc(t.topicName) + ' <small class="dim">(' + t.progress.percent + '% · ' + t.progress.total + ' 卡)</small></h4>' + (subs || '<p class="dim">暂无卡片</p>') + '</div>'
-    })
-    .join('')
-
-  const propHtml = [...proposed].map(([name,rows])=>
-    '<details><summary>'+esc(name)+' · '+rows.length+' 条</summary>'+
-    rows.map(([i,pr])=>'<label class="recall-item branch-prop-row"><input type="checkbox" class="branch-prop-cb" value="'+i+'">'+
-      '<span><b>'+esc(pr.cardTitle)+'</b><br><small class="dim">'+esc(pr.reason)+'</small></span></label>').join('')+'</details>'
-  ).join('') || '<p class="dim">暂无新的归类建议。</p>'
-
-  modal(
-    'discoverBranches',
-    '跨对话发现子分支 · ' + p.name,
-    '<p class="dim">本地确定性分析（不调用外部模型），共识别 <b>' + result.totalBranches + '</b> 个子分支、<b>' + result.totalCards + '</b> 张记忆卡片。保留全部多来源引用与锁定状态。</p>' +
-      '<details><summary>查看各板块的归类统计</summary><div class="branch-preview-topics">' + topicsHtml + '</div></details>' +
-      '<h4>按分支查看建议</h4><p class="dim">画布已自动分组。这里只在勾选应用后更改卡片归属。</p>' +
-      '<div id="branch-prop-list">' + propHtml + '</div>' +
-      '<div class="chat-sticky-footer">' +
-      (result.proposals.length ? '<button type="button" class="solid" id="branch-apply">应用所选分支</button>' : '') +
-      btn('dismiss', '关闭', 'outline') +
-      '</div>',
-    'agent-panel',
-  )
-  const applyBtn = $('#branch-apply')
-  if (applyBtn) {
-    applyBtn.onclick = () => {
-      const checked = [...dlg.querySelectorAll('.branch-prop-cb:checked')].map((el) => result.proposals[+el.value]).filter(Boolean)
-      if (!checked.length) return notify('请先勾选至少一条分支归类建议')
-      const appliedRes = applyBranchProposals(project(), checked)
-      if (!appliedRes.applied) {
-        closeDialog()
-        return notify('所选卡片已在对应子分支中')
-      }
-      commit('应用跨对话子分支归类', () => {
-        project().cards = appliedRes.cards
-      })
-      closeDialog()
-      notify('已归类 ' + appliedRes.applied + ' 张卡片到对应子分支（可撤销）')
-    }
   }
 }
 function openDeepReview(canvas=false){

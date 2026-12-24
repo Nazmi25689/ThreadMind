@@ -374,3 +374,28 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 - 文档重写：`README.md`（5 个 MCP 工具、生命周期钩子自动接手、纯本地整理、3D 粒子球纯视觉、可用验证命令）、`docs/多Agent共享仓库与MCP接入.md`、`docs/Windows本地版.md`、`docs/多来源与版本验收.md`、`desktop/README.zh.txt`。
 - 参赛材料：`submission/01` 与 `submission/02` 去掉已删除的 AI/问思绪/2D 画布/健康面板/8 工具描述，改为 5 工具、钩子、1.0.0-final 与历史模型调用记录；截图改为当前界面（协作总览、3D 粒子球、核对与资料、项目进展），删除 10 张改版前截图。
 - 验证：`typecheck`、`verify-mcp`、`verify-mcp-installer`、`verify-hooks`、`verify-codex` 通过；`verify:desktop` 通过并同时产出新界面截图。
+
+## 2026-12-24 · v1.1 事务边界修复（杜绝 Hook 过期扫描与迁移时的并发覆盖）
+
+- **问题现象**：Code Review 核查发现 `threadmind-hook.mjs` 的 `runSessionStart` 在事务外读出旧 `workspace` 快照并算完文件 SHA256 后，再开启 `BEGIN IMMEDIATE` 直接整份写回旧快照；若期间有其他 Agent 执行 `save_checkpoint` 或桌面端保存，会出现后写覆盖先写、丢失新写入数据。`migrateV11IfNeeded`（`mcp-server.mjs` 与 `desktop/store.cjs`）同样在事务外读取 `user_version` 和 `workspace`。
+- **根因**：读-改-写链路没有全部收口在同一个 `BEGIN IMMEDIATE` 写事务内（磁盘哈希计算与数据库写入混在同一个调用路径里）。
+- **解决方法**：
+  1. `scanProjectAnchors`（`server/mcp-server.mjs`）拆为两阶段：先在事务外只读 `memory_anchors` 并计算文件 SHA256；发现变动后，再于 `BEGIN IMMEDIATE` 内调用 `readWorkspace(db)` 重读最新快照、打标 `stale`/`待复核` 并同步 `memory_cards` 与 `workspace`（支持调用方已开启事务时直接复用 `db.isTransaction`）。
+  2. `threadmind-hook.mjs` 改为直接调用 `scanProjectAnchors(db, project, { persist: true })`，并接收返回的最新 `{ state, project }`。
+  3. `migrateV11IfNeeded`（`server/mcp-server.mjs` 与 `desktop/store.cjs`）在 `BEGIN IMMEDIATE` 内双重检查 `PRAGMA user_version` 并重读 `workspace` 后再执行迁移与 `syncRelationalState`。
+  4. `scripts/verify-governance.mjs` 新增两项回归用例：模拟过期快照并发覆盖测试（确认 `demo2.js` 标为过期且并发写入记录不丢失），以及 `threadmind_save_checkpoint` 内联 `mergeBranch` 测试。
+- **心得**：涉及「先做慢 IO（磁盘/网络/哈希）、再写 SQLite」的场景，一定要把慢 IO 放在事务外，把**重读最新状态 + 校验 + 写入**严格包进同一个 `BEGIN IMMEDIATE` 事务里，既不阻塞其他写者，也不拿旧快照覆盖新数据。
+
+## 2026-12-24 · v1.1.0 开源门面补齐、顶部栏与 2D 可视化遗留清理、重新打包
+
+- **开源与发布门面**：新增根目录 MIT `LICENSE`；新增 `.github/workflows/ci.yml`（push/PR 到 `main` 时使用 Node 22 自动执行 `typecheck`、`build:web`、`verify-governance`、`verify-storage-recovery`、`verify-hooks`、`verify-mcp`）；在 `README.md` 顶部显眼标注「启用 MCP 需本机 Node.js 22.5+」；版本号统一升至 `1.1.0`（`package.json`、`package-windows.ps1`、`desktop/README.zh.txt`）。
+- **移除顶部搜索/`同步并整理`栏与 2D 可视化遗留**：
+  - `shell.html` 删除 `<header class="bar paper">`（含 `#tm-q` 搜索框、`#tm-results` 与 `同步并整理` 按钮）。
+  - `canvas.css` 移除 2D 白板网格点阵背景（`--dot` / `--grid`）及 `.bar` / `.bar.compact` 样式。
+  - `board.js` 清理 1,621 行（4,824 → 3,203 行）不可达的 2D 画布渲染、拖拽、缩放、分支发现、顶部搜索和 `makeStubEl` 占位代码，并同步移除 `tree-layout.js` / `canvas-branches.js` 引用。
+- **踩坑与修复**：
+  - **问题现象**：`npm run verify:desktop` 首次运行时，`Realtime external MCP write -> watcher push -> chat orb auto-refresh` 超时，提示 `#chat-orb-sub` 仍停在旧条数。
+  - **根因**：删除 2D 画布拖拽块时一并删掉了 `let drag = null`，但 `checkExternalSync()` 里仍留有 `if (dialog || draft || drag || ...)`，抛出 `ReferenceError` 后被外层 `catch {}` 静默吞掉，导致外部同步不再触发。
+  - **解决方法**：全量搜索清理 `board.js` 中 3 处残留 `drag` 引用，重跑 `npm run verify:desktop` 全部通过。
+  - **心得**：大规模删死代码后，必须警惕被 `try { ... } catch {}` 静默吞掉的 `ReferenceError`，端到端真实 UI 回归测试非常值钱。
+- **验证**：`typecheck`、`build:web`、`verify-governance`、`verify-storage-recovery`、`verify-hooks`、`verify-mcp`、`verify:desktop` 全部通过。

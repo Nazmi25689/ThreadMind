@@ -251,6 +251,40 @@ try {
   const staleCtx = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: 'demo answer 常量', includeStale: true }).content[0].text)
   assert.ok(staleCtx.matches.some((m) => m.id === anchorRow.card_id), 'Stale card should appear when includeStale=true')
 
+  // Regression: scanProjectAnchors must re-read latest workspace inside BEGIN IMMEDIATE and never overwrite concurrent writes
+  const demo2File = path.join(anchorDir, 'demo2.js')
+  fs.writeFileSync(demo2File, 'export const v = 1;\n', 'utf8')
+  callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'codex',
+    workspacePath: anchorDir,
+    currentTask: '锚定 demo2.js',
+    changedFiles: ['demo2.js（初始）'],
+    memories: [{ type: '决策', title: 'demo2 初始常量设计', summary: 'demo2.js 导出 v=1' }],
+  })
+  const demo2Anchor = p1Db.prepare('SELECT card_id FROM memory_anchors WHERE file_path=?').get(path.resolve(demo2File))
+  assert.ok(demo2Anchor, 'Expected memory_anchors row for demo2.js')
+  const outdatedWs = JSON.parse(p1Db.prepare('SELECT body FROM workspace WHERE id=1').get().body)
+  fs.writeFileSync(demo2File, 'export const v = 2;\n', 'utf8')
+  // Concurrent Agent write NOT present in outdatedWs
+  callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'antigravity',
+    currentTask: '并发写入测试',
+    memories: [{ type: '经验', title: '并发写入不可被Hook覆盖', summary: '确保过期扫描在写事务内重读最新 workspace 不会丢失并发记录' }],
+  })
+  const staleRaceScan = scanProjectAnchors(p1Db, outdatedWs.data.projects[0], { state: outdatedWs, persist: true })
+  assert.ok(staleRaceScan.staledIds.includes(demo2Anchor.card_id), 'Expected demo2 card marked stale')
+  const demo2DbRow = p1Db.prepare('SELECT state, stale FROM memory_cards WHERE id=?').get(demo2Anchor.card_id)
+  assert.equal(demo2DbRow.stale, 1)
+  assert.equal(demo2DbRow.state, '待复核')
+  const freshAfterRace = JSON.parse(p1Db.prepare('SELECT body FROM workspace WHERE id=1').get().body)
+  const freshCardsAfterRace = freshAfterRace.data.projects[0].cards
+  assert.equal(freshCardsAfterRace[demo2Anchor.card_id].stale, true)
+  assert.equal(freshCardsAfterRace[demo2Anchor.card_id].state, '待复核')
+  assert.ok(Object.values(freshCardsAfterRace).some((c) => c.title === '并发写入不可被Hook覆盖'), 'Outdated snapshot overwrote concurrent write in workspace!')
+  assert.ok(p1Db.prepare('SELECT id FROM memory_cards WHERE title=?').get('并发写入不可被Hook覆盖'), 'Concurrent write missing in memory_cards!')
+
   // Verify pure frontend markStaleCardsByHash helper
   const frontProj = {
     cards: {
@@ -323,6 +357,25 @@ try {
   assert.ok(!mainAfterB.matches.some((m) => m.title.includes('分支B激进重写')))
   const discardedRow = p1Db.prepare('SELECT state FROM memory_cards WHERE title=?').get('分支B激进重写')
   assert.equal(discardedRow.state, '已归档')
+
+  // Inline mergeBranch via threadmind_save_checkpoint (real Agent entry)
+  callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'codex',
+    branch_id: 'feat-c',
+    currentTask: '并行分支 C 试验',
+    memories: [{ type: '决策', title: '分支C内联合并策略', summary: '通过 save_checkpoint 参数直接合并 feat-c 分支' }],
+  })
+  const inlineMergeRes = callTool(p1Db, 'threadmind_save_checkpoint', {
+    project: 'gov-proj',
+    agent: 'codex',
+    currentTask: '完成并内联合并分支 C',
+    mergeBranch: { sourceBranch: 'feat-c', outcome: 'verified' },
+  })
+  assert.equal(inlineMergeRes.isError, undefined, inlineMergeRes.content?.[0]?.text)
+  assert.ok(inlineMergeRes.content[0].text.includes('已合并分支 feat-c'), inlineMergeRes.content[0].text)
+  const mainAfterC = JSON.parse(callTool(p1Db, 'threadmind_get_context', { project: 'gov-proj', task: '分支C内联合并策略' }).content[0].text)
+  assert.ok(mainAfterC.matches.some((m) => m.title.includes('分支C内联合并策略')))
 
   p1Db.close()
 

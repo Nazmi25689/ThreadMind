@@ -13,7 +13,7 @@ Copy-Item server/mcp-server.mjs,server/threadmind-hook.mjs "$app/server"
 Copy-Item dist-web/assets "$app/dist-web" -Recurse
 Copy-Item dist-web/index.html "$app/dist-web"
 Copy-Item desktop/README.zh.txt "$folder/使用说明.txt"
-Set-Content "$app/package.json" -Encoding ascii -Value '{"name":"threadmind","version":"1.0.0-final","main":"desktop/main.cjs"}'
+Set-Content "$app/package.json" -Encoding ascii -Value '{"name":"threadmind","version":"1.1.0","main":"desktop/main.cjs"}'
 Set-Content "$folder/离线恢复.cmd" -Encoding ascii -Value '@echo off','start "" "%~dp0ThreadMind.exe" --recover'
 Set-Content "$folder/示例 A.txt" -Encoding utf8 -Value "用户：展签必须使用简体中文。`nAI：建议增加英文语音导览。"
 Set-Content "$folder/示例 B.txt" -Encoding utf8 -Value "用户：展签必须使用简体中文。`n用户：英文导览先暂缓。`n用户：还要核实展馆面积。"

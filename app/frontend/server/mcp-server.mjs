@@ -128,23 +128,57 @@ export function scanProjectAnchors(db, p, opts = {}) {
     const reason = cur === null ? '锚定文件已删除' : '锚定文件已修改'
     if (!affected.has(r.card_id)) affected.set(r.card_id, reason)
   }
-  const staledIds = []
-  for (const [cid, reason] of affected) {
-    const card = p.cards?.[cid]
-    if (!card) continue
-    const st = normalizeCardState(card.state)
-    if (st === '已否决' || st === '已替代' || st === '已归档') continue
-    card.stale = true
-    card.stale_reason = reason
-    card.stale_at = nowIso
-    if (!card.locked) card.state = '待复核'
-    upsertCardRow(db, pid, cid, card)
-    staledIds.push(cid)
+  if (affected.size === 0) {
+    return { scannedFiles: currentHashes.size, staledIds: [] }
   }
-  if (staledIds.length > 0 && opts.persist !== false && opts.state) {
-    db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(opts.state))
+  const applyStale = (targetProj) => {
+    const mutated = []
+    for (const [cid, reason] of affected) {
+      const card = targetProj?.cards?.[cid]
+      if (!card) continue
+      const st = normalizeCardState(card.state)
+      if (st === '已否决' || st === '已替代' || st === '已归档') continue
+      card.stale = true
+      card.stale_reason = reason
+      card.stale_at = nowIso
+      if (!card.locked) card.state = '待复核'
+      mutated.push(cid)
+    }
+    return mutated
   }
-  return { scannedFiles: currentHashes.size, staledIds }
+  if (opts.persist === false) {
+    const staledIds = applyStale(p)
+    return { scannedFiles: currentHashes.size, staledIds }
+  }
+  const startedTx = !db.isTransaction
+  if (startedTx) db.exec('BEGIN IMMEDIATE')
+  try {
+    const freshState = readWorkspace(db)
+    const freshProj = (freshState?.data?.projects || []).find(
+      (x) => (x.id && p.id && x.id === p.id) || x.name === p.name
+    )
+    let staledIds = []
+    if (freshProj) {
+      staledIds = applyStale(freshProj)
+      for (const cid of staledIds) {
+        if (p !== freshProj && p?.cards?.[cid]) {
+          p.cards[cid].stale = freshProj.cards[cid].stale
+          p.cards[cid].stale_reason = freshProj.cards[cid].stale_reason
+          p.cards[cid].stale_at = freshProj.cards[cid].stale_at
+          p.cards[cid].state = freshProj.cards[cid].state
+        }
+        upsertCardRow(db, pid, cid, freshProj.cards[cid])
+      }
+      if (staledIds.length > 0) {
+        db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(freshState))
+      }
+    }
+    if (startedTx) db.exec('COMMIT')
+    return { scannedFiles: currentHashes.size, staledIds, state: freshState, project: freshProj }
+  } catch (err) {
+    if (startedTx && db.isTransaction) db.exec('ROLLBACK')
+    throw err
+  }
 }
 
 export function mergeBranch(db, state, p, { sourceBranch, targetBranch = 'main', outcome = 'verified' } = {}) {
@@ -502,10 +536,17 @@ function migrateV11IfNeeded(db, dbPath) {
   }
   db.exec('BEGIN IMMEDIATE')
   try {
+    const curRow = db.prepare('PRAGMA user_version').get()
+    const curVer = curRow ? Number(curRow.user_version || 0) : 0
+    if (curVer >= 2) {
+      db.exec('COMMIT')
+      return
+    }
     initV11Schema(db)
-    if (ws?.body) {
-      const state = JSON.parse(ws.body)
-      if (ver < 2) {
+    const freshWs = db.prepare('SELECT body FROM workspace WHERE id=1').get()
+    if (freshWs?.body) {
+      const state = JSON.parse(freshWs.body)
+      if (curVer < 2) {
         autoGovernLegacyCards(state)
         db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
       }

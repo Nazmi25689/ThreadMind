@@ -121,16 +121,13 @@ async function runSessionStart(payload, host, agent, dbPath, stateFile) {
       if (state) {
         project = findProjectByPaths(state, payloadPaths(payload))
         if (project) {
-          const scan = scanProjectAnchors(db, project, { state, persist: false })
-          if (scan.staledIds.length > 0) {
-            try {
-              db.exec('BEGIN IMMEDIATE')
-              db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
-              db.exec('COMMIT')
-            } catch {
-              try { if (db.isTransaction) db.exec('ROLLBACK') } catch {}
+          try {
+            const scan = scanProjectAnchors(db, project, { persist: true })
+            if (scan.state && scan.project) {
+              state = scan.state
+              project = scan.project
             }
-          }
+          } catch {}
           staleCount = Object.values(project.cards || {}).filter((c) => c && (c.stale === true || c.state === '待复核')).length
         }
       }

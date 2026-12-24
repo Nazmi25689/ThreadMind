@@ -52,16 +52,10 @@ module.exports=async function verify(wc,reopen,file) {
   console.log('Project creation and persistence OK')
   assert.equal(await run("return !document.querySelector('[data-a=\"aiConfig\"]') && !!document.querySelector('[data-a=\"toggleTheme\"]')"),true)
   console.log('AI setup UI removed, theme toggle present OK')
-  // Seed data search and card detail via the 3D orb module's top search bar
   await run(`
     click('project');$('[data-a="choose:0"]').click()
     click('viewChat')
-    const q=$('#tm-q')
-    q.focus();q.value='参赛选思绪';q.dispatchEvent(new Event('input',{bubbles:true}))
-    if(!$('#tm-results').textContent.includes('参赛选思绪'))throw Error('Search did not find seeded card')
-    if(!$('[data-a^="hit:"]'))throw Error('Missing card hit result')
   `)
-  console.log('Search over seeded cards OK')
   await require('./verify-bindings.cjs')(run,read,reopen,require('node:path').dirname(file))
   await require('./verify-ag.cjs')(run,read,reopen,require('node:path').dirname(file))
   await require('./verify-memory.cjs')(run,read,reopen,require('node:path').dirname(file))
@@ -86,31 +80,17 @@ module.exports=async function verify(wc,reopen,file) {
     extDb.close()
   }
   const syncObserved = await run(`
-    const q=$('#tm-q')
-    q.focus()
-    q.value='外部实时同步验证卡'
+    const expected = '已沉淀 ' + ${Object.keys(read().data.projects[read().v.p].cards || {}).length} + ' 条项目记忆'
     for (let i = 0; i < 80; i++) {
-      q.dispatchEvent(new Event('input',{bubbles:true}))
-      if ($('#tm-results')?.textContent.includes('外部实时同步验证卡')) {
+      if ($('#chat-orb-sub')?.textContent.includes(expected)) {
         return { chatVisible: !$('#tm-chat').hidden }
       }
       await new Promise(r => setTimeout(r, 50))
     }
-    throw Error('Chat module did not auto-refresh after external MCP write')
+    throw Error('Chat module did not auto-refresh after external MCP write: ' + $('#chat-orb-sub')?.textContent)
   `)
   assert.equal(syncObserved.chatVisible, true)
   console.log('Realtime external MCP write -> watcher push -> chat orb auto-refresh OK')
-  // Unified syncAndOrganize button regression
-  const chatSync = await run(`
-    const sync = $('.bar [data-a="syncAndOrganize"]')
-    if (!sync?.offsetWidth || sync.textContent !== '同步并整理') return false
-    sync.click()
-    for (let i = 0; i < 100 && sync.disabled; i++) await new Promise(r => setTimeout(r, 25))
-    const hasReview = !$('#tm-shade').hidden
-    if (hasReview) click('dismiss')
-    return !sync.disabled && !$('#tm-chat').hidden && hasReview
-  `)
-  assert.equal(chatSync, true)
   // Sync workspaces manager modal E2E regression
   const wsAdd = await run(`
     click('viewHub')
@@ -225,21 +205,13 @@ module.exports=async function verify(wc,reopen,file) {
   console.log('Custom Agent modal, presets, dynamic MCP install & delete OK')
   await run(`
     click('viewChat')
+    if($('.bar') || $('#tm-q')) throw Error('Top search/sync bar should be removed')
     const c=$('#chat-orb-canvas')
     const cr=c.getBoundingClientRect()
     if(cr.width<=40 || cr.height<=40) throw Error('Orb canvas invalid size: '+cr.width+'x'+cr.height)
     if(getComputedStyle($('#chat-orb-bubbles')).pointerEvents!=='none') throw Error('Bubbles must be decorative pointer-events:none')
-    const q=$('#tm-q')
-    q.focus()
-    q.value='参赛选思绪'
-    q.dispatchEvent(new Event('input',{bubbles:true}))
-    const hit=$('[data-a^="hit:"]')
-    if(!hit) throw Error('Missing search hit for seeded card')
-    hit.click()
-    if($('#tm-shade').hidden || !$('#tm-dialog').textContent.includes('参赛选思绪')) throw Error('Card detail modal missing')
-    click('dismiss')
   `)
-  console.log('3D particle orb canvas, decorative bubbles and card detail modal OK')
+  console.log('3D particle orb canvas and decorative bubbles OK (top bar removed)')
   await run(`
     click('viewHub')
     if($('[data-a="stages"]'))throw Error('Stages card should be removed from overview')

@@ -2,6 +2,8 @@
 
 **让不同 AI Agent 共用同一个本地项目记忆仓库**——在 Codex、Antigravity、WorkBuddy、Claude Code 等智能体之间切换时，无需反复让新 Agent 扫描整个项目文件夹，1 秒读取红线、决定、接力停点与变更记录，实现无缝衔接。
 
+> **环境要求**：Windows x64 桌面端免安装双击即用；**启用 MCP 共享记忆与生命周期钩子需本机安装 Node.js 22.5+**（使用内置 `node:sqlite`，零外部依赖）。
+
 ## 核心特性
 
 - **多 Agent 协作总览（气泡模块化界面）**：一眼看清当前项目连接了哪些 Agent，用颜色区分状态（🟢 主力使用中 / 🟠 交接中 / 🔵 已同步 / ⚪ 待命），顶部展示**记忆健康与 Token 治理看板**（活跃/试用/待复核/已归档分布、累计节省 Token 与过滤次数）。
@@ -50,6 +52,8 @@ npm.cmd ci
 npm.cmd run typecheck
 npm.cmd run build:web
 npm.cmd run verify:desktop
+node scripts/verify-governance.mjs
+node scripts/verify-storage-recovery.mjs
 node scripts/verify-mcp.mjs
 node scripts/verify-mcp-installer.mjs
 node scripts/verify-hooks.mjs

@@ -7,8 +7,7 @@ module.exports=async function verifyUI(wc,run,folder) {
   if(folder)fs.mkdirSync(folder,{recursive:true})
   const pages=[
     ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],
-    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['mcp','mcpGuide'],['chat','viewChat'],
-    ['organize','syncAndOrganize']
+    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['mcp','mcpGuide'],['chat','viewChat']
   ]
   const problems=[]
   try{
@@ -23,7 +22,7 @@ module.exports=async function verifyUI(wc,run,folder) {
           if (['pickAgent:antigravity','mcpGuide'].includes('${action}') && $('#tm-hub').scrollTop>1) throw Error('Unexpected scroll on ${action}')
           if ('${name}'==='chat' && $('#tm-chat').hidden) throw Error('Missing chat orb')
           const modal=!$('#tm-shade').hidden
-          const main=modal?$('#tm-dialog'):$('#tm-hub').hidden?$('.bar'):$('#tm-hub')
+          const main=modal?$('#tm-dialog'):$('#tm-hub').hidden?$('#tm-chat'):$('#tm-hub')
           const diff=main.scrollWidth-main.clientWidth
           const broken=[...main.querySelectorAll('button')].filter(el=>el.offsetWidth && !el.disabled &&
             !el.innerText.trim()&&!el.title&&!el.getAttribute('aria-label')).length
@@ -38,9 +37,8 @@ module.exports=async function verifyUI(wc,run,folder) {
         }
         if (name==='chat') {
           assert.equal(await run(`
-            const actions=[...document.querySelectorAll('.bar > button')].filter(el=>el.offsetWidth)
-            return actions.length===1 && actions[0].dataset.a==='syncAndOrganize'
-          `),true,'Chat top bar must only have syncAndOrganize at '+width)
+            return !$('.bar') && !$('#tm-q')
+          `),true,'Top search/sync bar must be removed at '+width)
           await new Promise(resolve=>setTimeout(resolve,260))
           assert.ok(await run(`
             const c=$('#chat-orb-canvas')
