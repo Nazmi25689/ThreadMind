@@ -7,8 +7,7 @@ module.exports=async function verifyUI(wc,run,folder) {
   if(folder)fs.mkdirSync(folder,{recursive:true})
   const pages=[
     ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],
-    ['stages','stages'],['inbox','inbox'],
-    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['agent-memory','agentTab:memory'],['mcp','mcpGuide'],['chat','viewChat'],
+    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['mcp','mcpGuide'],['chat','viewChat'],
     ['organize','syncAndOrganize']
   ]
   const problems=[]
@@ -61,7 +60,7 @@ module.exports=async function verifyUI(wc,run,folder) {
     }
     await run(`
       click('viewHub')
-      const open=$('[data-a="inbox"]')
+      const open=$('[data-a="project"]')
       open.focus();open.click()
       if(!$('.tm-layout').inert)throw Error('Background not inert')
       const buttons=[...$('#tm-dialog').querySelectorAll('button,input,textarea,select,a[href],[tabindex]')].filter(el=>el.tabIndex>=0&&!el.disabled&&el.getClientRects().length)
@@ -75,15 +74,7 @@ module.exports=async function verifyUI(wc,run,folder) {
       click('viewHub')
     `)
     await run(`
-      click('viewHub');click('inbox')
-      const input=$('#inbox-filter-input')
-      input.value='yan'
-      input.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}))
-      if(!input.isConnected)throw Error('IME interrupted')
-      input.value='盐城'
-      input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))
-      if($('#inbox-filter-input').value!=='盐城')throw Error('IME query missing')
-      click('inboxClearFilter');click('dismiss')
+      click('viewHub')
       click('pickAgent:antigravity')
       const active=$('.sub-tabs [aria-selected=true]')
       active.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))

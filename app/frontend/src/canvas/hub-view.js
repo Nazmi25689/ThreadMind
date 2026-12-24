@@ -189,6 +189,8 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
         <div class="module-actions">
           <button type="button" class="solid" data-a="viewChat">打开 3D 粒子球</button>
           <button type="button" class="outline" data-a="copyHandoff">复制接手包</button>
+          ${desktop ? '<button type="button" class="outline" data-a="reloadWarehouse">刷新同步</button>' : ''}
+          ${agents.length?'<button type="button" class="outline" data-a="addAgentForm">＋ 连接 Agent</button>':''}
         </div>
       </header>
 
@@ -201,18 +203,8 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
         <strong>同步未完成</strong><p>${esc(String(scanError||syncCfg.lastError).slice(0,160))}</p>
         <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental?'disabled':''}>重新同步</button>
       </section>`:''}
-      ${stageSummary(project)}
       ${!agents.length?cardsHtml:''}
-      <section class="hub-tools" aria-label="协作详情、同步与资料">
-        <div class="hub-stat-pills">
-          <span class="stat-pill">已连接 ${agents.length} 个 Agent</span>
-          <span class="stat-pill">${lockedCount} 条锁定红线</span>
-          <span class="stat-pill">${totalChats} 段同步对话</span>
-          <button type="button" class="stat-pill stat-pill-btn" data-a="inbox">核对与资料</button>
-          <button type="button" class="stat-pill stat-pill-btn" data-a="deepReview">深度整理</button>
-          ${desktop ? '<button type="button" class="outline" data-a="reloadWarehouse">刷新同步</button>' : ''}
-          ${agents.length?'<button type="button" class="outline" data-a="addAgentForm">＋ 连接 Agent</button>':''}
-        </div>
+      <section class="hub-tools" aria-label="协作详情、同步与治理">
       ${
         desktop?.scanBound
           ? `<section id="hub-sync-settings" class="sync-capsule ${scanError||syncCfg.lastError ? 'is-warn' : syncCfg.enabled&&bound ? 'is-on' : ''}" aria-label="本项目增量采集与整理">
@@ -341,7 +333,7 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
           : ''
       }
     `
-  } else if (agentTab === 'sessions') {
+  } else {
     tabBody = `
       <section class="module-card">
         <div class="module-card-head">
@@ -368,79 +360,6 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
         }
       </section>
     `
-  } else {
-    const groups = { active: [], trial: [], pending: [], archived: [] }
-    for (const pair of relCards) {
-      const c = pair[1]
-      const bucket = classifyCard(c)
-      const st = normalizeCardState(c.state)
-      if (bucket === 'redline' || bucket === 'consensus') groups.active.push(pair)
-      else if (st === '试用中' || st === '待复核' || c.stale === true) groups.trial.push(pair)
-      else if (bucket === 'history') groups.archived.push(pair)
-      else groups.pending.push(pair)
-    }
-    const activeKey = agentMemFilter === 'auto'
-      ? (groups.active.length ? 'active' : groups.trial.length ? 'trial' : groups.pending.length ? 'pending' : 'archived')
-      : (groups[agentMemFilter] ? agentMemFilter : 'active')
-    const q = String(agentMemQuery || '').trim().toLowerCase()
-    const baseList = groups[activeKey]
-    const filtered = q
-      ? baseList.filter(([, c]) => `${c.title || ''} ${c.summary || ''} ${c.type || ''}`.toLowerCase().includes(q))
-      : baseList
-    const pageSize = 10
-    const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
-    const page = Math.min(pages - 1, Math.max(0, Number(agentMemPage) || 0))
-    const slice = filtered.slice(page * pageSize, page * pageSize + pageSize)
-    const pendingUnlockedCount = groups.pending.filter(([, c]) => !c.locked).length
-    const filterMeta = [
-      ['active', `有效 (${groups.active.length})`],
-      ['trial', `试用·待复核 (${groups.trial.length})`],
-      ['pending', `待确认 (${groups.pending.length})`],
-      ['archived', `已归档·否决 (${groups.archived.length})`],
-    ]
-    tabBody = `
-      <section class="module-card">
-        <div class="module-card-head" style="flex-wrap:wrap;gap:8px">
-          <h3>沉淀记忆（共 ${relCards.length} 条）</h3>
-          ${pendingUnlockedCount > 0 ? `<button type="button" class="outline" data-a="archiveAgentPending:${esc(agentId)}">归档旧待确认 (${pendingUnlockedCount})</button>` : ''}
-        </div>
-        <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
-          ${filterMeta.map(([k, lbl]) => `<button type="button" class="${activeKey === k ? 'solid' : 'outline'}" data-a="agentMemFilter:${k}">${lbl}</button>`).join('')}
-        </div>
-        <div class="row" style="margin-bottom:12px">
-          <input id="agent-mem-search" type="search" value="${esc(agentMemQuery)}" placeholder="搜索标题、类型或摘要…" aria-label="搜索该 Agent 记忆">
-        </div>
-        ${
-          slice.length
-            ? slice
-                .map(([cid, c]) => {
-                  const st = c.locked ? '已锁定' : (normalizeCardState(c.state) || '待确认')
-                  const isDead = st === '已归档' || st === '已否决' || st === '已替代'
-                  return `<div class="list-row">
-                    <div style="min-width:0;flex:1">
-                      <div class="list-title">${esc(c.title)}</div>
-                      <div class="dim">${esc(c.type || '想法')} · ${esc(st)}</div>
-                    </div>
-                    <div class="row" style="gap:6px;flex-shrink:0">
-                      <button type="button" class="outline" data-a="jumpCard:${esc(cid)}">详情</button>
-                      ${isDead ? '' : `<button type="button" class="outline" data-a="revokeCard:${esc(cid)}">拉黑</button>`}
-                    </div>
-                  </div>`
-                })
-                .join('')
-            : '<p class="dim">当前分类下暂无匹配的记忆卡片。</p>'
-        }
-        ${
-          pages > 1
-            ? `<div class="row" style="margin-top:12px;justify-content:center;gap:10px">
-                ${page > 0 ? `<button type="button" class="outline" data-a="agentMemPage:${page - 1}">上一页</button>` : ''}
-                <span class="dim">${page + 1} / ${pages}</span>
-                ${page + 1 < pages ? `<button type="button" class="outline" data-a="agentMemPage:${page + 1}">下一页</button>` : ''}
-              </div>`
-            : ''
-        }
-      </section>
-    `
   }
 
   return `
@@ -464,7 +383,6 @@ export function renderAgentScreen({ project, agentId, agentTab = 'overview', des
       <nav class="sub-tabs" role="tablist" aria-label="Agent 详情模块">
         <button type="button" role="tab" aria-selected="${agentTab === 'overview'}" class="${agentTab === 'overview' ? 'is-on' : ''}" data-a="agentTab:overview">概览与位置</button>
         <button type="button" role="tab" aria-selected="${agentTab === 'sessions'}" class="${agentTab === 'sessions' ? 'is-on' : ''}" data-a="agentTab:sessions">同步对话 (${mappedChats.length})</button>
-        <button type="button" role="tab" aria-selected="${agentTab === 'memory'}" class="${agentTab === 'memory' ? 'is-on' : ''}" data-a="agentTab:memory">沉淀记忆 (${relCards.length})</button>
       </nav>
 
       ${tabBody}

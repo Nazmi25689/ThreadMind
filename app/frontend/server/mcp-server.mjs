@@ -459,13 +459,43 @@ function syncRelationalState(db, state) {
   }
 }
 
+function autoGovernLegacyCards(state, nowMs = Date.now()) {
+  const nowIso = new Date(nowMs).toISOString()
+  const dayMs = 86400 * 1000
+  let archived = 0, trialed = 0
+  for (const p of Array.isArray(state?.data?.projects) ? state.data.projects : []) {
+    for (const [id, c] of Object.entries(p?.cards || {})) {
+      if (!c || typeof c !== 'object') continue
+      if (c.locked === true || c.type === '会话' || c.needsReview === true || c.conflict_with) continue
+      const raw = typeof c.state === 'string' ? c.state.trim() : ''
+      if (raw !== '待确认' && raw !== '待核对' && raw !== '') continue
+      const ts = Date.parse(c.valid_from || c.createdAt || '')
+      const isOld = Number.isFinite(ts) && nowMs - ts > 7 * dayMs && Number(c.hit_count || 0) === 0
+      if (id.startsWith('inc_') || c.origin === 'offline' || isOld) {
+        c.state = '已归档'
+        c.archived_at = nowIso
+        c.valid_to = nowIso
+        archived++
+      } else {
+        c.state = '试用中'
+        c.trust_tier = c.trust_tier || 'agent_inferred'
+        c.valid_from = c.valid_from || c.createdAt || nowIso
+        c.hit_count = Number(c.hit_count || 0)
+        trialed++
+      }
+    }
+  }
+  return { archived, trialed }
+}
+
 function migrateV11IfNeeded(db, dbPath) {
   const row = db.prepare('PRAGMA user_version').get()
   const ver = row ? Number(row.user_version || 0) : 0
-  if (ver >= 1) return
+  if (ver >= 2) return
   const ws = db.prepare('SELECT body FROM workspace WHERE id=1').get()
   if (ws && dbPath && dbPath !== ':memory:' && fs.existsSync(dbPath)) {
-    const bak = dbPath + '.pre-v1.1.bak'
+    const bakName = ver < 1 ? '.pre-v1.1.bak' : '.pre-v1.1-clean.bak'
+    const bak = dbPath + bakName
     if (!fs.existsSync(bak)) {
       try { fs.copyFileSync(dbPath, bak) } catch {}
     }
@@ -475,9 +505,13 @@ function migrateV11IfNeeded(db, dbPath) {
     initV11Schema(db)
     if (ws?.body) {
       const state = JSON.parse(ws.body)
+      if (ver < 2) {
+        autoGovernLegacyCards(state)
+        db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(state))
+      }
       syncRelationalState(db, state)
     }
-    db.exec('PRAGMA user_version = 1')
+    db.exec('PRAGMA user_version = 2')
     db.exec('COMMIT')
   } catch (err) {
     if (db.isTransaction) db.exec('ROLLBACK')

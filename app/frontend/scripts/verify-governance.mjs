@@ -110,7 +110,7 @@ try {
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM projects').get().n, 1)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memory_cards').get().n, 3)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM handoff_runs').get().n, 1)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
   const ftsHit = db.prepare("SELECT card_id FROM memory_cards_fts WHERE memory_cards_fts MATCH 'SQLite'").all()
   assert.ok(ftsHit.some((r) => r.card_id === 'con1'), 'Expected FTS5 match on SQLite')
 

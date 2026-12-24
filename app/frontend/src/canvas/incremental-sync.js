@@ -342,6 +342,7 @@ export async function runIncrementalSync(
             }
 
             const cid = 'inc_' + uuid().replace(/-/g, '').slice(0, 12)
+            const nowIso = new Date().toISOString()
             project.cards[cid] = {
               c: topicIdx,
               type,speaker,
@@ -349,7 +350,10 @@ export async function runIncrementalSync(
               summary: itemSummary,
               refs,
               origin: provider,
-              state: '待确认',
+              state: '试用中',
+              trust_tier: 'agent_inferred',
+              valid_from: nowIso,
+              hit_count: 0,
               locked: false,
               sourceSession: title,
               ...(refs.length ? { sourceLine: refs[0][1] + 1 } : {}),

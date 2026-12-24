@@ -96,7 +96,7 @@ try {
   // New candidate strictly enters as 待确认 and unlocked
   const added2d = Object.values(p.cards).find((c) => c.title === '使用纯 2D 画布')
   assert.ok(added2d)
-  assert.equal(added2d.state, '待确认')
+  assert.equal(added2d.state, '试用中')
   assert.equal(added2d.locked, false)
 
   // 3. Append 3 new messages -> simulate failure on organize -> cursor MUST stay at 4!
@@ -148,7 +148,7 @@ try {
   assert.equal(p.syncConfig.lastError, '')
   const addedRetry = Object.values(p.cards).find((c) => c.title === '支持失败可续')
   assert.ok(addedRetry)
-  assert.equal(addedRetry.state, '待确认')
+  assert.equal(addedRetry.state, '试用中')
   assert.equal(addedRetry.locked, false)
   assert.deepEqual(addedRetry.refs, [[0, 4]]) // points to exact 5th message (index 4)!
 
