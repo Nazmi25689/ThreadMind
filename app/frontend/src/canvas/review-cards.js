@@ -1,5 +1,26 @@
 import {classifyCard} from './memory.js'
-import {validateProposals} from '../../server/deep.mjs'
+
+export const relations=['重复','替代','冲突','依赖','补充','归类','归档']
+export function validateProposals(suggestions,cards) {
+  if(!Array.isArray(suggestions)||suggestions.length>20)throw Error('整理建议数量无效')
+  const seen=new Set()
+  return suggestions.map(s=>{
+    const {action,from,to,reason}=s||{}
+    const a=cards[from],b=cards[to]
+    const archive=action==='归档'
+    if(!relations.includes(action)||!Number.isInteger(from)||!a||
+       (!archive&&(!Number.isInteger(to)||!b||from===to))||
+       (!a.changed&&(archive||!b.changed))||typeof reason!=='string'||!reason.trim()||reason.length>200)
+      throw Error('模型引用了无效的卡片或建议')
+    if((['重复','替代','归类','归档'].includes(action)&&a.locked)||
+       (['重复','替代'].includes(action)&&(!b.confirmed||(action==='重复'&&b.locked)))||
+       (action==='归类'&&a.topic===b.topic))throw Error('建议不满足锁定或确认条件')
+    const key=[action,from,archive?'':to].join(':')
+    if(seen.has(key))throw Error('模型重复提交了建议')
+    seen.add(key)
+    return {action,from,...(archive?{}:{to}),reason:reason.trim()}
+  })
+}
 
 function compact(c,topics) {
   const bucket=classifyCard(c)

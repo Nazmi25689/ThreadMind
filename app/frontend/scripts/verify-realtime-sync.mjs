@@ -32,16 +32,9 @@ try {
     agent: 'codex',
     status: 'handoff',
     currentTask: '外部 MCP 已写入最新交接',
+    memories: [{ type: '决策', title: 'MCP 实时推送卡', summary: '外部写入后不应被旧指纹覆盖' }],
   })
   assert.ok(!rCp.isError, rCp.content[0].text)
-  const rProp = callTool(mcpDb, 'threadmind_propose_memory', {
-    project: 'p-rt',
-    agent: 'codex',
-    type: '决策',
-    title: 'MCP 实时推送卡',
-    summary: '外部写入后不应被旧指纹覆盖',
-  })
-  assert.ok(!rProp.isError, rProp.content[0].text)
   mcpDb.close()
 
   // Stale writer MUST fail with TM_CONFLICT

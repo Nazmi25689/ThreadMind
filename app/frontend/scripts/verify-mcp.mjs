@@ -124,20 +124,16 @@ try {
   send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'threadmind_get_handoff', arguments: {} } })
   send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'threadmind_search_evidence', arguments: { query: '不能离开本地' } } })
   send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'threadmind_save_checkpoint', arguments: { project: 'proj-1', agent: 'antigravity', status: 'active', stage: '0.5.0', workspacePath: 'D:/test/opc-new', currentTask: '已通过 MCP 接手', completed: ['统一分类规则'], changedFiles: ['src/canvas/memory.js', 'server/mcp-server.mjs'], pitfalls: ['待核对与待确认状态不一致已修复'], verified: ['verify-mcp 通过'], nextSteps: ['请 Codex 复核'] } } })
-  send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'threadmind_propose_memory', arguments: { project: 'proj-1', agent: 'antigravity', title: '严禁上传原图', summary: '试图覆盖锁定项' } } })
-  send({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'threadmind_propose_memory', arguments: { project: 'proj-1', agent: 'antigravity', topic: '架构', type: '想法', title: '新增 MCP 缓存', summary: '加速读取', quote: '“加一层本地缓存更快。”' } } })
-  send({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'threadmind_propose_memory', arguments: { project: 'proj-1', agent: 'antigravity', topic: '架构', type: '想法', title: '新增 MCP 缓存', summary: '加速读取' } } })
   send({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'threadmind_get_handoff', arguments: { project: 'proj-1' } } })
   // Strict write safety: missing project, fuzzy match, duplicate names MUST fail without writing
   send({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'threadmind_save_checkpoint', arguments: { agent: 'codex', currentTask: '应拒绝无项目写入' } } })
-  send({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'threadmind_propose_memory', arguments: { project: '测试项目', agent: 'codex', title: '模糊写入', summary: '应拒绝' } } })
   send({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'threadmind_save_checkpoint', arguments: { project: '重名测试项目', agent: 'codex', currentTask: '应拒绝重名写入' } } })
   send({ jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'threadmind_save_checkpoint', arguments: { project: 'proj-dup-2', agent: 'codex', currentTask: '精确 ID 允许写入' } } })
   proc.stdin.end()
 
   await new Promise((resolve) => proc.on('close', resolve))
-  assert.equal(responses.length, 14)
-  assert.equal(responses[1].result.tools.length, 8)
+  assert.equal(responses.length, 10)
+  assert.equal(responses[1].result.tools.length, 5)
   const initialHandoff = responses[3].result.content[0].text
   assert.ok(initialHandoff.includes('严禁上传原图'))
   assert.ok(initialHandoff.includes('纯 2D 画布'))
@@ -160,21 +156,17 @@ try {
   assert.ok(historySec.includes('已否决但被锁定的旧约束'))
 
   assert.ok(responses[4].result.content[0].text.includes('quote'))
-  assert.equal(responses[6].result.isError, true) // Locked card protected!
-  assert.ok(responses[7].result.content[0].text.includes('待确认'))
-  assert.ok(responses[8].result.content[0].text.includes('未重复建卡'))
-  const richHandoff = responses[9].result.content[0].text
+  const richHandoff = responses[6].result.content[0].text
   assert.ok(richHandoff.includes('0.5.0'))
   assert.ok(richHandoff.includes('src/canvas/memory.js'))
   assert.ok(richHandoff.includes('待核对与待确认状态不一致已修复'))
   assert.ok(richHandoff.includes('请 Codex 复核'))
   // Strict write rejection checks
-  assert.equal(responses[10].result.isError, true)
-  assert.equal(responses[11].result.isError, true)
-  assert.equal(responses[12].result.isError, true)
-  assert.ok(responses[12].result.content[0].text.includes('proj-dup-1'))
-  assert.ok(responses[12].result.content[0].text.includes('proj-dup-2'))
-  assert.equal(responses[13].result.isError, undefined)
+  assert.equal(responses[7].result.isError, true)
+  assert.equal(responses[8].result.isError, true)
+  assert.ok(responses[8].result.content[0].text.includes('proj-dup-1'))
+  assert.ok(responses[8].result.content[0].text.includes('proj-dup-2'))
+  assert.equal(responses[9].result.isError, undefined)
 
   const verifyStore = openStore(dbPath)
   const after = verifyStore.read()
@@ -182,8 +174,6 @@ try {
   assert.equal(p0.agents.antigravity.status, 'active')
   assert.equal(p0.agents.antigravity.workspacePath, 'D:/test/opc-new')
   assert.equal(p0.handoffs.length, 1)
-  // Duplicate proposal did NOT create a second card
-  assert.equal(Object.values(p0.cards).filter((c) => c.title === '新增 MCP 缓存').length, 1)
   // Duplicate project 1 untouched, project 2 updated by ID
   assert.equal(after.state.data.projects[1].handoffs, undefined)
   assert.equal(after.state.data.projects[2].handoffs.length, 1)

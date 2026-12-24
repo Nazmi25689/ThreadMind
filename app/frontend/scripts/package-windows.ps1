@@ -9,7 +9,7 @@ Rename-Item -LiteralPath "$folder/electron.exe" -NewName 'ThreadMind.exe'
 $app=Join-Path $folder 'resources/app'
 New-Item -ItemType Directory -Path "$app/desktop","$app/server","$app/dist-web" | Out-Null
 Copy-Item desktop/*.cjs "$app/desktop"
-Copy-Item server/ai-middleware.mjs,server/organize.mjs,server/deep.mjs,server/mcp-server.mjs "$app/server"
+Copy-Item server/mcp-server.mjs,server/threadmind-hook.mjs "$app/server"
 Copy-Item dist-web/assets "$app/dist-web" -Recurse
 Copy-Item dist-web/index.html "$app/dist-web"
 Copy-Item desktop/README.zh.txt "$folder/使用说明.txt"

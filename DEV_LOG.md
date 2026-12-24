@@ -356,3 +356,13 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 - 保留其他入口已有能力：侧栏撤销/重做按钮与快捷键、协作总览「核对与资料」、项目切换/删除、MCP 仓库、自动增量同步、协作总览、3D 粒子球、卡片详情、Agent 详情、已存对话整理。
 - 自测同步精简并全部通过：`npm run typecheck`、`npm run build:web`、`npm run verify:desktop`（UI audit 12 面、Project creation、AI config/vault、Antigravity import、Inbox quickState、实时 MCP 同步、同步目录、项目删除、自定义 Agent、3D 粒子球、Stages、跨项目撤销、离线恢复）；独立 `verify-*.mjs` 除需外部入参的 `verify-antigravity`/`verify-holdout`/`verify-local-model` 外全部通过。
 - 未重新打包 Windows 发行包。
+
+
+## 2026-12-24 · 删除应用内 AI 接入；主题切换独立保留；MCP 工具精简为 5 个
+
+- 移除应用内 AI 接入：删除 `server/ai-middleware.mjs`、`server/deep.mjs`、`server/organize.mjs`、`desktop/credentials.cjs` 与 Vite AI 代理插件；移除主进程 `tm:ai` / `tm:credential` / `tm:recall`、预加载 `ai` / `credential` / `recall` 与侧栏「AI 接入」入口；前端删除 AI 配置弹窗、密钥/供应商切换、API 整理、AI 全局/分支续写、AI 深度整理与影响推演等调用路径；删除 AI 专属样式与 5 个 AI 专项验证脚本（verify-holdout / local-model / organize / recall-reliability / web）。
+- 保留本地能力：离线预览整理、本地查重深度整理、本地规则影响推演、本地续写分支、本地确定性分析；`validateProposals` 迁入 `src/canvas/review-cards.js`。
+- 主题切换独立保留：左侧栏底部改为「深色主题/浅色主题」切换按钮（`data-a=toggleTheme`，浅/深色图标与文案），沿用工作区 `data.theme`、`tm:theme` 原生同步与持久化。
+- MCP 工具精简为 5 个核心：`threadmind_list_projects`、`threadmind_get_handoff`、`threadmind_get_context`、`threadmind_search_evidence`、`threadmind_save_checkpoint`；删除 `threadmind_get_related`、`threadmind_get_constraints`、`threadmind_propose_memory` 及对应提示/规则/界面清单；更新 mcp-installer 项目规则文案与 MCP 页面工具列表。
+- 打包脚本同步：`package-windows.ps1` 不再复制 AI 模块，补上 `threadmind-hook.mjs`；`verify-release.ps1` 移除已删除的 web/holdout/local-model 分支；随包 `README.zh.txt` 删除 AI 整理章节并改为 5 个核心 MCP 工具与主题切换说明。
+- 验证：`typecheck`、`build:web`、`verify:desktop` 全绿（UI audit 11 surfaces、主题切换持久化、3D 粒子球纯视觉）；全部独立 `verify-*.mjs` 通过（仅 `verify-antigravity` 需外部项目入参）。

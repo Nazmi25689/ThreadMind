@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { filterRows } from '../src/canvas/local-filter.js'
 import { extractOfflineCandidates, runIncrementalSync } from '../src/canvas/incremental-sync.js'
-import { localReview, reviewBatch } from '../src/canvas/review-cards.js'
-import { validateProposals } from '../server/deep.mjs'
+import { localReview, reviewBatch, validateProposals } from '../src/canvas/review-cards.js'
 import { decisionTimeline } from '../src/canvas/project-overview.js'
 
 // 1. Wrapper noise filtering preserves real messages

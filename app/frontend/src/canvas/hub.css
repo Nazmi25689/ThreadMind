@@ -359,9 +359,6 @@
   height: 16px;
   flex: none;
 }
-#tm-shop .rail-foot .ai-dot {
-  flex: none;
-}
 
 #tm-shop .tm-workspace {
   flex: 1;
@@ -1443,7 +1440,6 @@
 #tm-shop #tm-labels {pointer-events:none}
 #tm-shop #material-list {line-height:1.55}
 #tm-shop #material-list .recall-item button {max-width:100%;overflow-wrap:anywhere}
-#tm-shop #deep-ai {width:100%;margin:6px 0}
 
 #tm-shop .canvas-corner {position:relative;margin-left:auto}
 #tm-shop #color-key {
@@ -1628,11 +1624,6 @@
   margin:3px 0 0;
   color:var(--soft);
   overflow-wrap:anywhere;
-}
-#tm-shop button.deep-ai-btn {
-  width:100%;
-  justify-content:center;
-  margin:0;
 }
 #tm-shop .deep-toolbar {
   display:flex;

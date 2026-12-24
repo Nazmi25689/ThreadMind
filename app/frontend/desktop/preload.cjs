@@ -9,7 +9,6 @@ contextBridge.exposeInMainWorld('threadmindDesktop',{
   pickConfigFile:()=>ipcRenderer.invoke('tm:pickConfigFile'),
   customAgents:(action,payload)=>ipcRenderer.invoke('tm:customAgents',action,payload),
   customSessions:(agentId,location,ids)=>ipcRenderer.invoke('tm:customSessions',agentId,location,ids),
-  recall:(project,task)=>ipcRenderer.invoke('tm:recall',project,task),
   info:()=>ipcRenderer.invoke('tm:info'),
   mcp:(action,target)=>ipcRenderer.invoke('tm:mcp',action,target),
   projectRule:(action,payload)=>ipcRenderer.invoke('tm:projectRule',action,payload),
@@ -21,7 +20,5 @@ contextBridge.exposeInMainWorld('threadmindDesktop',{
   },
   read:()=>ipcRenderer.sendSync('tm:read'),
   write:payload=>ipcRenderer.sendSync('tm:write',payload),
-  setTheme:theme=>ipcRenderer.send('tm:theme',theme),
-  credential:process.platform==='win32'?(action,config)=>ipcRenderer.invoke('tm:credential',action,config):undefined,
-  ai:(route,body)=>ipcRenderer.invoke('tm:ai',route,body)
+  setTheme:theme=>ipcRenderer.send('tm:theme',theme)
 })

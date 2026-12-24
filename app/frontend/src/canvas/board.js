@@ -83,6 +83,8 @@ const paths = {
   home: 'M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3m13-4a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   tidy: 'M3 3h7v7H3zM14 14h7v7h-7zM3 14h7v7H3zM17.5 2v9M13 6.5h9',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  sun: 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0-5v2m0 16v2M4.2 4.2l1.4 1.4m12.8 12.8 1.4 1.4M2 12h2m16 0h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
+  moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z',
 }
 const ico = (k) =>
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' +
@@ -264,90 +266,15 @@ let data = seed(),
   zoomOriginX = 0,
   zoomOriginY = 0,
   shown = [],
-  draft = null,
-  aiConfig = {
-    enabled: false,
-    useCustom: false,
-    baseUrl: '',
-    model: '',
-    apiKey: '',
-  },
-  aiServer = {
-    checked: false,
-    serverKeyConfigured: false,
-    defaultBaseUrl: 'https://opencsg.com/aigateway/v1',
-    defaultModel: 'deepseek-v4.1-flash-1017',
-  },
-  aiStats = { calls: 0, totalTokens: 0 },
-  aiBusy = false,
-  impactReqSeq = 0,
-  impactState = { loading: false, error: '', data: null, mode: 'local' }
+  draft = null
 
-const aiStorageKey = 'threadmind:ai-config:v1'
-try {
-  const savedAi = JSON.parse(localStorage.getItem(aiStorageKey))
-  if (savedAi && typeof savedAi === 'object') {
-    aiConfig = { ...aiConfig, ...savedAi, apiKey: '' }
-  }
-} catch {}
-const saveAiConfig = () => {
-  try {
-    localStorage.setItem(aiStorageKey, JSON.stringify({ ...aiConfig, apiKey: "" }))
-  } catch {}
-}
-const isAiReady = () =>
-  !project().localOnly && aiConfig.enabled &&
-  (aiConfig.useCustom
-    ? Boolean(aiConfig.baseUrl && aiConfig.model && (aiConfig.ollama || aiConfig.apiKey || aiConfig.rememberKey))
-    : aiConfig.manualOpenCSG ? Boolean(aiConfig.apiKey || aiConfig.rememberKey) : aiServer.serverKeyConfigured)
-const activeModelName = () =>
-  (aiConfig.useCustom
-    ? aiConfig.model
-    : aiConfig.model || aiServer.defaultModel) || 'deepseek-v4.1-flash-1017'
-const getApiPayload = () => ({
-  provider:aiConfig.provider,
-  useCustom: !!aiConfig.useCustom,
-  manualOpenCSG:!!aiConfig.manualOpenCSG,
-  ollama:!!aiConfig.ollama,
-  baseUrl: aiConfig.baseUrl,
-  model: aiConfig.model,
-  apiKey: aiConfig.apiKey,
-  rememberKey:!!aiConfig.rememberKey,
-})
-function updateAiButton() {
-  const b = $('[data-a=aiConfig]')
+function updateThemeButton() {
+  const b = $('[data-a=toggleTheme]')
   if (!b) return
-  const ready = isAiReady()
-  b.innerHTML =
-    '<span class="ai-dot ' +
-    (ready ? 'on' : 'off') +
-    '"></span><span>' +
-    (project().localOnly?'仅本地':ready ? 'API 已配置' : 'AI 接入') +
-    '</span>'
-  b.title = ready
-    ? '当前模型：' + activeModelName()
-    : '点击配置或测试 AI 模型接入'
-}
-async function refreshAiStatus() {
-  try {
-    const resp = await aiRequest('/api/ai/status')
-    if (!resp.ok) return
-    const info = await resp.json()
-    aiServer = { ...aiServer, ...info, checked: true }
-    const active=aiConfig
-    if(active.rememberKey){
-      const result=await desktop?.credential?.('exists',getApiPayload()).catch(()=>null)
-      if(active===aiConfig&&!result?.found){
-        active.rememberKey=false
-        notify('未找到可用的已存密钥，请在 AI 接入中检查或重新输入')
-      }
-    }
-    updateAiButton()
-    updateComposer()
-  } catch {
-    aiServer.checked = true
-    updateAiButton()
-  }
+  const dark = data.theme === 'dark'
+  b.innerHTML = ico(dark ? 'sun' : 'moon') + '<span>' + (dark ? '浅色主题' : '深色主题') + '</span>'
+  b.title = dark ? '切换到浅色主题' : '切换到深色主题'
+  b.setAttribute('aria-pressed', String(dark))
 }
 const project = () => data.projects[v.p] || data.projects[0],
   cards = () => project().cards
@@ -417,13 +344,6 @@ function loadDesktop() {
     return chat
   })
 }
-async function aiRequest(route,options) {
-  if (project().localOnly && options?.body) throw Error('仅本地项目已阻止 API 请求')
-  if (!desktop) return fetch(route,options)
-  const result = await desktop.ai(route,options?.body)
-  return {ok:result.ok,json:async()=>result}
-}
-
 const storageKey = 'threadmind:canvas-radial:v2'
 const viewStorageKey = 'threadmind:view-bookmark:v1'
 let zoomSaveTimer = 0
@@ -844,65 +764,6 @@ function pop() {
     '<div class="detail-summary">' +
     esc(c.summary || '暂无补充说明') +
     '</div>'
-  let globalImpactHtml = ''
-  if (c.globalImpact) {
-    const gi = c.globalImpact
-    const affectedList = (gi.affectedCards || [])
-      .filter((a) => cards()[a.key])
-      .map(
-        (a) =>
-          '<button type="button" class="global-affected-item ' +
-          (a.level === 'indirect' ? 'tone1' : 'tone0') +
-          '" data-a="card:' +
-          esc(a.key) +
-          '">' +
-          '<div class="row"><b>' +
-          (a.level === 'indirect' ? '连带影响' : '直接影响') +
-          ' · ' +
-          esc(cards()[a.key].title) +
-          '</b>' +
-          ico('right') +
-          '</div>' +
-          '<p>' +
-          esc(a.reason) +
-          '</p>' +
-          (a.suggestion
-            ? '<p class="ai-suggestion">建议调整：' + esc(a.suggestion) + '</p>'
-            : '') +
-          '</button>',
-      )
-      .join('')
-    globalImpactHtml =
-      '<div class="global-impact-box">' +
-      '<div class="ai-meta-pill">AI 全局分析 · ' +
-      esc(gi.model) +
-      ' · ' +
-      (gi.latencyMs / 1000).toFixed(1) +
-      's · ' +
-      (gi.usage?.total_tokens || 0) +
-      ' tokens</div>' +
-      '<div class="ai-summary-box"><b>全局影响：</b>' +
-      esc(gi.reply) +
-      '</div>' +
-      (gi.redlineAlerts?.length
-        ? '<div class="ai-redline-alert"><b>红线预警：</b>' +
-          gi.redlineAlerts.map((a) => '<p>' + esc(a) + '</p>').join('') +
-          '</div>'
-        : '') +
-      (gi.newRedline
-        ? '<div class="ai-meta-pill">已新增项目红线：' +
-          esc(gi.newRedline) +
-          '</div>'
-        : '') +
-      (affectedList
-        ? '<h4>波及的现有线索 · ' +
-          gi.affectedCards.filter((a) => cards()[a.key]).length +
-          '</h4><div class="global-affected-list">' +
-          affectedList +
-          '</div>'
-        : '') +
-      '</div>'
-  }
   const actionsHtml =
     '<div class="inline-actions drawer-actions">' +
     (c.origin==='antigravity'&&r.length?btn('organizeSaved:'+k,'提取想法','green'):'')+
@@ -995,19 +856,13 @@ function pop() {
       '<p>红线 · ' +
       esc(c.context.limits.join('、') || '未选择') +
       '</p><p>' +
-      esc(
-        c.context.conflictNote ||
-          (c.context.mode === 'live'
-            ? '已通过 ' + c.context.model + ' 生成。'
-            : '仅拼接所选内容，尚未检查冲突。'),
-      ) +
+      esc(c.context.conflictNote || '仅拼接所选内容，尚未检查冲突。') +
       '</p></details>'
   }
   source.innerHTML =
     top +
     summaryHtml +
     (c.materialIndex?materialSources():'') +
-    globalImpactHtml +
     actionsHtml +
     (c.materialIndex?'':quotesHtml) +
     neighborsHtml +
@@ -1186,7 +1041,7 @@ function draw() {
     '</span>' +
     ico('down')
   refreshHistoryButtons()
-  updateAiButton()
+  updateThemeButton()
   if (isChat) {
     searchUI(v.search ? matches() : [])
     return
@@ -2269,9 +2124,8 @@ function organizeSaved(k){
   pushSlice(0, rows.length, '全量')
   modal('organizeSaved','整理 · '+name,
     field('消息范围',pick('saved-range',batches.map((b,i)=>[i,(b.group==='仅新增'?'仅整理新增：':'')+'第 '+(b.indices[0]+1)+' 至 '+(b.indices.at(-1)+1)+' 条消息']),0))+
-    '<textarea readonly id="tm-text" rows="7"></textarea><p class="dim">预览本地过滤后的正文，原话仍保留。选择 API 时只发送预览内容和主题名。</p>'+
+    '<textarea readonly id="tm-text" rows="7"></textarea><p class="dim">预览本地过滤后的正文，原话仍保留。</p>'+
     '<div id="tm-err" class="red" role="alert"></div>'+btn('addChat','离线预览','outline')+
-    (isAiReady()?btn('organize','发送本批给 API 整理','solid'):'')+
     '<section id="tm-review"></section>')
   const range=$('#tm-saved-range'),input=$('#tm-text')
   range.onchange=()=>{
@@ -2301,7 +2155,7 @@ function matchOptions(item,i) {
     '</b>'+details+pick('match'+i,choices,item.auto?'append:'+item.matches[0].id:'new')+
     '<p class="dim">补充出处保留原卡标题、状态和主题。</p></div>'
 }
-async function previewChat(ai) {
+async function previewChat() {
   const input = $('#tm-text'), err = $('#tm-err'), review = $('#tm-review')
   const raw=input.value, rows=input.syncPlan?.plan.batch || raw.split('\n')
   if (input.syncPlan) {
@@ -2319,35 +2173,18 @@ async function previewChat(ai) {
   }
   const filtered=filterRows(rows)
   if(!filtered.lines.length){err.textContent='本批仅含日志、附件或无效信息，没有候选。';return}
-  if(ai && sensitiveLines([...filtered.lines,...topics]).length){
-    err.textContent='检测到可能的联系方式或密钥，请先脱敏或使用离线预览。未调用 API。'
-    return
-  }
-  const pending = draft = {rows,ai,sync:input.syncPlan}
+  const pending = draft = {rows,sync:input.syncPlan}
   try {
-    let items
-    if (ai) {
-      if (!isAiReady()) throw Error('请先启用 API')
-      review.textContent = '正在整理，请稍候…'
-      const response = await aiRequest('/api/ai/organize', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({rows:filtered.lines,topics,apiConfig:getApiPayload()})
-      })
-      const result = await response.json()
-      if (!response.ok || !result.ok) throw Error(result.error || '整理失败')
-      items = result.ideas
-    } else {
-      const distinct = new Map()
-      filtered.lines.forEach((line,i)=>{
-        const s = line.trim()
-        if (!s) return
-        if (!distinct.has(s)) distinct.set(s,{type:'想法',title:s.slice(0,24),summary:s.slice(0,180),topic:null,lines:[]})
-        distinct.get(s).lines.push(i+1)
-      })
-      items = [...distinct.values()]
-    }
+    const distinct = new Map()
+    filtered.lines.forEach((line,i)=>{
+      const s = line.trim()
+      if (!s) return
+      if (!distinct.has(s)) distinct.set(s,{type:'想法',title:s.slice(0,24),summary:s.slice(0,180),topic:null,lines:[]})
+      distinct.get(s).lines.push(i+1)
+    })
+    let items = [...distinct.values()]
     if (draft !== pending || !input.isConnected) return
-    if (!items.length) throw Error('没有识别出有效想法，请检查原文或改用离线预览')
+    if (!items.length) throw Error('没有识别出有效想法，请检查原文')
     items=mapIdeas(items,filtered.groups)
     pending.choices = prepareTopics(topics,items)
     const options = pending.choices.map((name,i)=>[i,i<topics.length?name:'＋ '+name])
@@ -2884,7 +2721,7 @@ if (desktop?.scanBound) setInterval(()=>syncAllProjects(),10000)
 
 function acceptChat() {
   if (!draft?.items) return
-  const {rows,items,ai} = draft
+  const {rows,items} = draft
   const selected = [...dlg.querySelectorAll('.tm-include')].flatMap((box,i)=>
     box.checked ? [{...items[i],topic:Number($('#tm-dest'+i).value),action:$('#tm-match'+i)?.value,accepted:$('#state-'+i)?.checked}] : [])
   if (!selected.length || selected.length>24) {
@@ -2902,7 +2739,7 @@ function acceptChat() {
     if(owner!==project())return
     return commit('从原对话提取想法',()=>{
       owner.topics=names
-      addIdeas(owner,selected,saved,ai,plan.indices)
+      addIdeas(owner,selected,saved,false,plan.indices)
       owner.organized = { ...(owner.organized || {}), [saved]: Math.max(owner.organized?.[saved] || 0, (plan.indices.at(-1) ?? -1) + 1) }
       v={...keepCanvas(v.p, v.screen),agentId:v.agentId,topic:selected[0].topic}
       draft=null
@@ -2912,7 +2749,7 @@ function acceptChat() {
   commit('导入对话',()=>{
     project().topics=names
     const k = project().chats.push([name,...rows])-1
-    addIdeas(project(),selected,k,ai)
+    addIdeas(project(),selected,k)
     v = {...keepCanvas(v.p, 'canvas'),topic:selected[0].topic}
     draft = null
   })
@@ -3127,19 +2964,10 @@ function act(action) {
         if (!limits.includes(val)) limits.push(val)
       })
     }
-    case 'aiConfig':
-      if(project().localOnly) return notify('本项目已设为仅本地处理，无法配置 AI')
-      return openAiConfig()
-    case 'saveAiConfig':
-      return applyAiConfig(true)
-    case 'testAi':
-      return testAiConnection()
-    case 'retryImpact':
-      return runAiImpact()
-    case 'useLocalImpact':
-      impactReqSeq++
-      impactState = { loading: false, error: '', data: null, mode: 'local' }
-      return draw()
+    case 'toggleTheme': {
+      const next = data.theme === 'dark' ? 'light' : 'dark'
+      return commit(next === 'dark' ? '切换到深色主题' : '切换到浅色主题', () => { data.theme = next })
+    }
     case 'hit':
       closeDialog()
       v.screen='chat'
@@ -3550,9 +3378,7 @@ function act(action) {
     case 'agents': return agentSessions(b || 'codex')
     case 'organizeSaved': return organizeSaved(+b)
     case 'addChat':
-      return previewChat(false)
-    case 'organize':
-      return previewChat(true)
+      return previewChat()
     case 'acceptChat':
       return acceptChat()
 
@@ -4048,8 +3874,6 @@ function assess(id, c) {
 function adoptChange() {
   if (v.detail !== 'impact' || !v.preview || !v.proposal || cards()[v.id]?.locked) return
   const id = v.id
-  impactReqSeq++
-  impactState = { loading: false, error: '', data: null, mode: 'local' }
   commit(
     '确认修改',
     () => {
@@ -4088,8 +3912,6 @@ function openInline(detail, proposal = null) {
   )
 }
 function leaveInline() {
-  impactReqSeq++
-  impactState = { loading: false, error: '', data: null, mode: 'local' }
   const prev = v.original
   while (views.length && views.at(-1).detail && views.at(-1).id === v.id)
     views.pop()
@@ -4147,372 +3969,21 @@ function traceCard() {
   )
 }
 const levels = ['直接影响', '连带影响', '预计不受影响']
-const providers = {
-  deepseek: {name:'DeepSeek',url:'https://api.deepseek.com',model:'deepseek-flash'},
-  qwen: {name:'通义千问（阿里云百炼 · 北京）',url:'https://dashscope.aliyuncs.com/compatible-mode/v1',model:'qwen-plus'},
-  openai: {name:'OpenAI',url:'https://api.openai.com/v1',model:'gpt-4o-mini'},
-}
-function openAiConfig() {
-  const initial=aiConfig.ollama?'local':!aiConfig.useCustom?'default':
-    Object.hasOwn(providers,aiConfig.provider)?aiConfig.provider:'custom'
-  const serverBadge = aiServer.serverKeyConfigured
-    ? '环境变量（已检测到密钥）'
-    : '环境变量（未设置 OPENCSG_API_KEY）'
-  modal(
-    'aiConfig',
-    'AI 模型接入设置',
-    '<label class="rule-check"><input type="checkbox" id="ai-enabled" ' +
-      (aiConfig.enabled ? 'checked' : '') +
-      '>启用 API 整理（发送前手动选择）</label>' +
-      field(
-        '模型服务商',
-        pick(
-          'ai-mode',
-          [
-            ...Object.entries(providers).map(([id,p])=>[id,p.name]),
-            ['default', 'OpenCSG'],
-            ['custom', '其他服务商（自定义兼容接口）'],
-            ['local','本机 Ollama（需先启动服务）'],
-          ],
-          initial,
-        ),
-      ) +
-      '<div id="ai-default-fields" ' +
-      (aiConfig.useCustom ? 'hidden' : '') +
-      '>' +
-      '<div class="block dim">' +
-      '接口：' +
-      esc(aiServer.defaultBaseUrl) +
-      '</div>' +
-      field('密钥来源',pick('csg-source',[['env',serverBadge],['manual','手动输入']],aiConfig.manualOpenCSG?'manual':'env')) +
-      field('OpenCSG 网关 API Key','<input id="csg-key" type="password" autocomplete="off" placeholder="gw-sk-…">') +
-      field(
-        '模型名称（可选覆盖）',
-        '<input id="ai-model" value="' +
-          esc(initial==='default'?aiConfig.model:'') +
-          '" placeholder="' +
-          esc(aiServer.defaultModel) +
-          '">',
-      ) +
-      '</div>' +
-      '<div id="ai-custom-fields" ' +
-      (aiConfig.useCustom ? '' : 'hidden') +
-      '>' +
-      field(
-        '接口地址（Base URL）',
-        '<input id="ai-base-url" value="' +
-          esc(aiConfig.baseUrl) +
-          '" placeholder="https://api.openai.com/v1">',
-      ) +
-      field(
-        '模型名称（可自定义）',
-        '<input id="ai-custom-model" value="' +
-          esc(aiConfig.model) +
-          '" placeholder="deepseek-chat / gpt-4o-mini">',
-      ) +
-      field(
-        'API Key',
-        '<input id="ai-api-key" type="password" autocomplete="off" value="' +
-          esc(aiConfig.useCustom?aiConfig.apiKey:'') +
-          '" placeholder="sk-...">',
-      ) +
-      '</div>' +
-      '<div id="vault-field" hidden><label class="rule-check"><input type="checkbox" id="remember-key">在此电脑记住密钥</label><div class="dim" id="vault-hint"></div></div>'+
-      '<div id="ai-test-status" class="dim">本次会话已调用 ' +
-      aiStats.calls +
-      ' 次 · 共 ' +
-      aiStats.totalTokens +
-      ' tokens</div>' +
-      '<div class="row end">' +
-      btn('testAi', '测试连接', 'outline') +
-      btn('saveAiConfig', '保存设置', 'solid') +
-      '</div>',
-  )
-  const mode=$('#tm-ai-mode'),url=$('#ai-base-url'),key=$('#ai-api-key'),model=$('#ai-custom-model')
-  const status=$('#ai-test-status')
-  const source=$('#tm-csg-source'),csgKey=$('#csg-key')
-  if(initial==='default'&&aiConfig.manualOpenCSG)csgKey.value=aiConfig.apiKey
-  csgKey.parentElement.hidden=source.value!=='manual'
-  source.addEventListener('change',()=>{
-    csgKey.value=''
-    csgKey.parentElement.hidden=source.value!=='manual'
-    status.textContent=''
-    if(source.value==='manual')csgKey.focus()
-  })
-  const remember=$('#remember-key'),hint=$('#vault-hint')
-  let lookup=0,timer
-  async function checkVault(){
-    const request=++lookup
-    clearTimeout(timer)
-    remember.checked=false
-    remember.dataset.saved=''
-    const config=readAiForm()
-    const manual=config.manualOpenCSG || (config.useCustom&&!config.ollama)
-    $('#vault-field').hidden=!manual
-    if(!manual)return
-    const input=config.useCustom?key:csgKey
-    input.placeholder=config.useCustom?'sk-…':'gw-sk-…'
-    remember.disabled=true
-    hint.textContent='密钥仅本次有效。Windows 桌面版可为 HTTPS 接口保存密钥。'
-    if(!desktop?.credential||!/^https:\/\//i.test(config.useCustom?config.baseUrl:aiServer.defaultBaseUrl))return
-    hint.textContent='正在检查 Windows 凭据管理器…'
-    const result=await desktop.credential('exists',{...config,apiKey:''}).catch(()=>null)
-    if(request!==lookup||!remember.isConnected)return
-    if(!result?.ok){
-      hint.textContent='无法访问 Windows 凭据管理器，手填密钥仅本次有效。'
-      return
-    }
-    remember.disabled=false
-    remember.checked=result.found
-    remember.dataset.saved=result.found?'yes':''
-    if(result.found)input.placeholder='已保存 · 留空继续使用，输入新密钥可替换'
-    hint.textContent=result.found?'已保存在 Windows 凭据管理器。取消勾选并保存设置即可删除。':'勾选后保存到 Windows 凭据管理器，否则仅本次有效。'
-  }
-  source.addEventListener('change',checkVault)
-  const names={...aiConfig.providerModels}
-  let previous=initial
-  function selectProvider(reset){
-    const id=mode.value,preset=providers[id],local=id==='local'
-    $('#ai-default-fields').hidden=id!=='default'
-    $('#ai-custom-fields').hidden=id==='default'
-    key.parentElement.hidden=local
-    url.readOnly=!!preset
-    if(reset){
-      key.value=''
-      csgKey.value=''
-      if(previous==='default')names.default=$('#ai-model').value.trim()
-      if(providers[previous])names[previous]=model.value.trim()
-      previous=id
-      model.value=preset?(names[id]||preset.model):(local?'qwen3.5:4b-q4_K_M':'')
-      url.value=local?'http://127.0.0.1:11434':''
-      $('#ai-model').value=names.default||''
-      status.textContent=''
-    }
-    if(preset){
-      url.value=preset.url
-      if(!model.value)model.value=preset.model
-    }
-  }
-  selectProvider(false)
-  checkVault()
-  mode.addEventListener('change',()=>{selectProvider(true);checkVault()})
-  url.addEventListener('input',()=>{
-    key.value=''
-    lookup++
-    remember.checked=false
-    remember.disabled=true
-    remember.dataset.saved=''
-    clearTimeout(timer)
-    timer=setTimeout(()=>{if(remember.isConnected)checkVault()},350)
-  })
-  for(const input of dlg.querySelectorAll('input'))input.addEventListener('input',()=>{status.textContent=''})
-}
-function readAiForm(){
-  const provider=$('#tm-ai-mode').value
-  const ollama=provider==='local',custom=provider!=='default'
-  const manualOpenCSG=!custom&&$('#tm-csg-source').value==='manual'
-  return {
-    rememberKey:$('#remember-key').checked && !!$('#remember-key').dataset.saved,
-    provider,enabled:$('#ai-enabled').checked,useCustom:custom,ollama,manualOpenCSG,
-    baseUrl:custom?(providers[provider]?.url||$('#ai-base-url').value.trim()):'',
-    model:(custom?$('#ai-custom-model'):$('#ai-model')).value.trim(),
-    apiKey:manualOpenCSG?$('#csg-key').value.trim():custom&&!ollama?$('#ai-api-key').value.trim():'',
-  }
-}
-async function applyAiConfig(close = true) {
-  const next=readAiForm()
-  const providerModels={...aiConfig.providerModels}
-  const remember=$('#remember-key')
-  if(dlg.inert)return
-  const deleting=remember.dataset.saved&&!remember.checked
-  if((next.enabled||remember.checked)&&!deleting&&(next.manualOpenCSG||next.useCustom&&!next.ollama)&&!next.apiKey&&!next.rememberKey)
-    return notify('请先输入所选服务商的 API Key')
-  if(deleting||remember.checked&&next.apiKey){
-    dlg.inert=true
-    const result=await desktop.credential(deleting?'delete':'write',deleting?{...next,apiKey:''}:next).catch(()=>null)
-    dlg.inert=false
-    if(!result?.ok||!result.found)return notify('Windows 凭据操作失败，设置未更新')
-    if(!deleting){
-      next.rememberKey=true
-      next.apiKey=''
-    }
-    if(deleting&&!next.apiKey)next.enabled=false
-  }
-  if(providers[next.provider]||next.provider==='default')providerModels[next.provider]=next.model
-  aiConfig={...next,providerModels}
-  saveAiConfig()
-  updateAiButton()
-  updateComposer()
-  if (close) {
-    closeDialog()
-    notify(deleting?'已删除此接口的 Windows 凭据':isAiReady() ? 'AI 已启用 · ' + activeModelName() : '已保存 AI 设置')
-  }
-}
-async function testAiConnection() {
-  const config=readAiForm()
-  const box = $('#ai-test-status')
-  const current=()=>box?.isConnected&&JSON.stringify(config)===JSON.stringify(readAiForm())
-  if((config.manualOpenCSG||config.useCustom&&!config.ollama)&&!config.apiKey&&!config.rememberKey){
-    box.textContent='请先输入所选服务商的 API Key'
-    return
-  }
-  box.textContent = '正在测试连接 ' + (config.model||aiServer.defaultModel) + '…'
-  try {
-    const resp = await aiRequest('/api/ai/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiConfig: config }),
-    })
-    const res = await resp.json()
-    if (!resp.ok || !res.ok) throw new Error(res.error || '连接失败')
-    aiStats.calls++
-    aiStats.totalTokens += res.usage?.total_tokens || 0
-    if (current()) {
-      box.innerHTML =
-        '<span class="green">连接成功</span> · ' +
-        esc(res.model) +
-        ' · ' +
-        (res.latencyMs / 1000).toFixed(2) +
-        's · ' +
-        (res.usage?.total_tokens || 0) +
-        ' tokens'
-    }
-  } catch (err) {
-    if (current()) {
-      box.innerHTML =
-        '<span class="red">连接失败：</span>' +
-        esc(/返回 401/.test(err.message)
-          ? (config.provider==='default'?'OpenCSG 验证失败。请在密钥来源中选择手动输入，使用已启用的 gw-sk- 网关密钥。':'请确认密钥有效且属于所选服务商。')
-          : err instanceof Error ? err.message : '未知错误')
-    }
-  }
-}
-async function runAiImpact() {
-  if (!v.id || !v.proposal) return
-  const seq = ++impactReqSeq
-  impactState = { loading: true, error: '', data: null, mode: 'loading' }
-  draw()
-  try {
-    const resp = await aiRequest('/api/ai/impact', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        projectName: project().name,
-        limits: contextForSelection().limits,
-        target: { id: v.id, ...cards()[v.id] },
-        proposal: v.proposal,
-        cards: Object.entries(cards()).map(([id, c]) => ({
-          id,
-          topic: topics[c.c],
-          type: c.type,
-          title: c.title,
-          summary: c.summary,
-        })),
-        edges: project().edges,
-        apiConfig: getApiPayload(),
-      }),
-    })
-    const res = await resp.json()
-    if (seq !== impactReqSeq || v.detail !== 'impact') return
-    if (!resp.ok || !res.ok) throw new Error(res.error || 'AI 推演失败')
-    aiStats.calls++
-    aiStats.totalTokens += res.usage?.total_tokens || 0
-    impactState = {
-      loading: false,
-      error: '',
-      data: {
-        ...res.result,
-        model: res.model,
-        latencyMs: res.latencyMs,
-        usage: res.usage,
-      },
-      mode: 'live',
-    }
-    draw()
-  } catch (err) {
-    if (seq !== impactReqSeq || v.detail !== 'impact') return
-    impactState = {
-      loading: false,
-      error: err instanceof Error ? err.message : 'AI 调用失败',
-      data: null,
-      mode: 'fallback',
-    }
-    draw()
-  }
-}
 function impactRows() {
-  if (impactState.mode === 'live' && impactState.data) {
-    const d = impactState.data
-    return [
-      ...(d.direct || []).map((item) => ({ ...item, level: 0 })),
-      ...(d.indirect || []).map((item) => ({ ...item, level: 1 })),
-      ...(d.stable || []).map((item) => ({ ...item, level: 2 })),
-    ]
-  }
   return assess(v.id, v.proposal).flatMap((list, level) =>
     list.map((item) => ({ ...item, level })),
   )
 }
 function impactContents() {
-  if (impactState.loading) {
-    return (
-      '<div class="delta">' +
-      esc(cards()[v.id].title) +
-      ' → <b>' +
-      esc(v.proposal.title) +
-      '</b></div>' +
-      '<div class="ai-loading"><span class="ai-dot on pulse"></span><span>正在调用 <b>' +
-      esc(activeModelName()) +
-      '</b> 推演连锁影响与红线冲突…</span></div>' +
-      '<div class="row confirm">' +
-      btn('useLocalImpact', '改用本地规则') +
-      btn('discard', '取消') +
-      '</div>'
-    )
-  }
   const rows = impactRows()
   const chosen = rows.find((item) => item.key === v.selectedImpact) || rows[0]
-  const live = impactState.mode === 'live' && impactState.data
-  const statusPill = live
-    ? '<div class="ai-meta-pill">AI 推演 · ' +
-      esc(live.model) +
-      ' · ' +
-      (live.latencyMs / 1000).toFixed(1) +
-      's · ' +
-      (live.usage?.total_tokens || 0) +
-      ' tokens</div>'
-    : '<div class="row"><span class="dim">' +
-      (impactState.mode === 'fallback'
-        ? 'AI 调用失败，已回退本地规则'
-        : '本地规则推演，尚未修改原卡') +
-      '</span>' +
-      btn('aiConfig', '配置 AI', 'green push') +
-      '</div>' +
-      (impactState.error
-        ? '<div class="red" style="font-size:0.86em">' +
-          esc(impactState.error) +
-          '</div>'
-        : '')
-  const summaryBox = live
-    ? '<div class="ai-summary-box"><b>AI 总评：</b>' +
-      esc(live.summary) +
-      '</div>'
-    : ''
-  const redlineBox =
-    live && live.redlineAlerts?.length
-      ? '<div class="ai-redline-alert"><b>红线预警：</b>' +
-        live.redlineAlerts.map((a) => '<p>' + esc(a) + '</p>').join('') +
-        '</div>'
-      : ''
   return (
     '<div class="delta">' +
     esc(cards()[v.id].title) +
     ' → <b>' +
     esc(v.proposal.title) +
     '</b></div>' +
-    statusPill +
-    summaryBox +
-    redlineBox +
+    '<div class="row"><span class="dim">本地规则推演，尚未修改原卡</span></div>' +
     (chosen
       ? '<div class="explain tone' +
         chosen.level +
@@ -4522,11 +3993,7 @@ function impactContents() {
         esc(cards()[chosen.key].title) +
         '</b><p>' +
         esc(chosen.reason) +
-        '</p>' +
-        (chosen.suggestion
-          ? '<p class="ai-suggestion">建议调整：' + esc(chosen.suggestion) + '</p>'
-          : '') +
-        '</div>'
+        '</p></div>'
       : '<p>暂未找到可判断的关联。</p>') +
     '<div class="impact-list">' +
     rows
@@ -4540,7 +4007,6 @@ function impactContents() {
       .join('') +
     '</div>' +
     '<div class="row confirm">' +
-    (isAiReady() ? btn('retryImpact', '重新推演', 'outline') : '') +
     btn('modify', '再改改') +
     btn('discard', '取消') +
     btn('adopt', '确认修改', 'solid push') +
@@ -4565,10 +4031,7 @@ function previewChange() {
       : '请先填写标题'
     return
   }
-  impactReqSeq++
-  impactState = { loading: false, error: '', data: null, mode: 'local' }
   openInline('impact', proposal)
-  if (isAiReady()) runAiImpact()
 }
 function showInline() {
   const impact = v.detail === 'impact'
@@ -4652,54 +4115,25 @@ function updateComposer() {
     $('[data-a=' + name + ']').setAttribute('aria-pressed', String(!!v[name]))
   area.classList.toggle('boxing', !!v.box)
   const count = items.length
-  const globalAiMode = !count && isAiReady()
   const label = $('[data-a=memory]')
   label.innerHTML =
     ico('chat') +
     (count
-      ? '当前 AI 记忆 · ' + count + ' 个气泡 + ' + limits.length + ' 条红线'
-      : globalAiMode
-        ? '全局 AI 视野 · 全部 ' +
-          Object.keys(cards()).length +
-          ' 条线索 + ' +
-          limits.length +
-          ' 条红线'
-        : '选择气泡 · 查看记忆范围') +
+      ? '已选 ' + count + ' 个气泡 + ' + limits.length + ' 条红线'
+      : '选择气泡 · 查看记忆范围') +
     ico('down')
   label.setAttribute('aria-expanded', String(!!v.memory))
   $('[data-a=clearPick]').hidden = !count
   $('[data-a=merge]').hidden = count !== 2
   const branchBtn = $('[data-a=branch]')
-  branchBtn.disabled = aiBusy || (!count && !isAiReady())
-  branchBtn.textContent = aiBusy
-    ? globalAiMode
-      ? '分析全局…'
-      : '思考中…'
-    : globalAiMode
-      ? '融入全局'
-      : '续写'
-  branchText.disabled = aiBusy || (!count && !isAiReady())
-  branchText.placeholder = globalAiMode
-    ? '输入新想法、新要求或对话，AI 自动归类并分析全局影响'
-    : count
-      ? isAiReady()
-        ? '沿所选思路续写，AI 将结合红线生成'
-        : '沿所选思路续写，生成本地分支'
-      : '点选卡片，或按住 Ctrl 多选（开启 AI 可直接全局输入）'
+  branchBtn.disabled = !count
+  branchBtn.textContent = '续写'
+  branchText.disabled = !count
+  branchText.placeholder = count ? '沿所选思路续写，生成本地分支' : '点选卡片，或按住 Ctrl 多选'
   $('#memory-list').hidden = !v.memory
   if (v.memory) {
     $('#memory-list').innerHTML =
-      '<p class="dim">' +
-      (globalAiMode
-        ? '全局 AI 模式：未圈选气泡，AI 将读取全部 ' +
-          Object.keys(cards()).length +
-          ' 条线索与下方红线，自动归类、连线并分析全局影响。'
-        : isAiReady()
-          ? '已接入真实 AI（' +
-            esc(activeModelName()) +
-            '）· 将结合所选气泡与红线生成。'
-          : '本地预演 · 未调用模型。只取所选标题和摘要，主题仅取名称。') +
-      '</p>' +
+      '<p class="dim">本地预演 · 未调用模型。只取所选标题和摘要，主题仅取名称。</p>' +
       items
         .map(
           (item) =>
@@ -4790,88 +4224,8 @@ branchText.addEventListener('keydown', (e) => {
     grow(false)
   }
 })
-async function growGlobal() {
-  if (aiBusy) return
-  const text = branchText.value.trim()
-  if (!text) {
-    branchText.focus()
-    notify('请写下要融入全局的想法或要求')
-    return
-  }
-  const { limits } = contextForSelection()
-  aiBusy = true
-  updateComposer()
-  try {
-    const resp = await aiRequest('/api/ai/global', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        projectName: project().name,
-        topics,
-        limits,
-        cards: Object.entries(cards()).map(([id, c]) => ({
-          id,
-          topic: topics[c.c],
-          type: c.type,
-          title: c.title,
-          summary: c.summary,
-        })),
-        edges: project().edges,
-        input: text,
-        apiConfig: getApiPayload(),
-      }),
-    })
-    const res = await resp.json()
-    if (!resp.ok || !res.ok) throw new Error(res.error || 'AI 全局分析失败')
-    aiStats.calls++
-    aiStats.totalTokens += res.usage?.total_tokens || 0
-    const r = res.result
-    const id = 'n' + Date.now()
-    commit('AI 全局融入', () => {
-      const p = project(),
-        k = p.chats.length
-      p.chats.push(['AI 全局对话', text])
-      const card = idea(
-        r.newCard.topicIndex,
-        r.newCard.type,
-        r.newCard.title,
-        r.newCard.summary,
-        [[k, 0]],
-      )
-      card.globalImpact = {
-        model: res.model,
-        latencyMs: res.latencyMs,
-        usage: res.usage,
-        reply: r.reply,
-        redlineAlerts: r.redlineAlerts,
-        affectedCards: r.affectedCards,
-        newRedline: r.newRedline,
-      }
-      p.cards[id] = card
-      for (const link of r.links || []) {
-        if (p.cards[link.targetId]) {
-          p.edges.push([id, link.targetId, link.relation || '相关'])
-        }
-      }
-      if (r.newRedline) {
-        const curLimits = (p.limits ??= [...(defaultLimits[v.p] || [])])
-        if (!curLimits.includes(r.newRedline)) curLimits.push(r.newRedline)
-      }
-      branchText.value = ''
-      drafts.delete(branchText.dataset.key)
-      v = { ...keepCanvas(v.p, 'canvas'), id, picked: [id], z: v.z,x:v.x,y:v.y,folded:(v.folded||[]).filter(i=>i!==cards()[id].c) }
-    })
-  } catch (err) {
-    notify('AI 全局分析失败：' + (err instanceof Error ? err.message : '请重试'))
-  } finally {
-    aiBusy = false
-    updateComposer()
-  }
-}
 async function grow(merge) {
-  if (aiBusy) return
   const { items, limits } = contextForSelection()
-  if (!merge && !items.length && isAiReady()) return growGlobal()
   const text = branchText.value.trim()
   if (!items.length || (merge && items.length !== 2)) return
   if (!merge && !text) {
@@ -4890,52 +4244,6 @@ async function grow(merge) {
         .join('；') + (text ? '。' + text : '')
     : text
   let cardType = merge ? '草稿' : '想法'
-  let aiMeta = null
-
-  if (isAiReady()) {
-    aiBusy = true
-    const btnEl = $('[data-a=' + (merge ? 'merge' : 'branch') + ']')
-    const oldText = btnEl?.textContent
-    if (btnEl) {
-      btnEl.disabled = true
-      btnEl.textContent = '思考中…'
-    }
-    try {
-      const resp = await aiRequest('/api/ai/branch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectName: project().name,
-          merge,
-          items,
-          limits,
-          instruction: text,
-          apiConfig: getApiPayload(),
-        }),
-      })
-      const res = await resp.json()
-      if (!resp.ok || !res.ok) throw new Error(res.error || 'AI 生成失败')
-      aiStats.calls++
-      aiStats.totalTokens += res.usage?.total_tokens || 0
-      title = res.result.title || title
-      summary = res.result.summary || summary
-      cardType = res.result.type || cardType
-      aiMeta = {
-        mode: 'live',
-        model: res.model,
-        usage: res.usage,
-        conflictNote: res.result.conflictNote,
-      }
-    } catch (err) {
-      notify('AI 调用失败，已生成本地草稿：' + (err instanceof Error ? err.message : ''))
-    } finally {
-      aiBusy = false
-      if (btnEl) {
-        btnEl.disabled = false
-        btnEl.textContent = oldText
-      }
-    }
-  }
 
   commit(merge ? '合并两条思路' : '续写分支', () => {
     const p = project(),
@@ -4945,7 +4253,7 @@ async function grow(merge) {
       text || '合并「' + items[0].title + '」与「' + items[1].title + '」',
     ])
     const card = idea(items[0].c, cardType, title, summary, [[k, 0]])
-    card.context = { items, limits, ...(aiMeta || {}) }
+    card.context = { items, limits }
     p.cards[id] = card
     for (const parent of parents)
       p.edges.push([parent, id, merge ? '合并为' : '续写'])
@@ -4962,7 +4270,6 @@ try {
     v.screen='hub'
   }
   draw()
-  refreshAiStatus()
 } catch (error) {
   root.textContent='本地工作区读取异常，已停止写入。请保留数据文件并检查备份。'+(desktop?'退出后可运行发行目录内的「离线恢复.cmd」。':'')
   throw error
@@ -5243,8 +4550,6 @@ function openDeepReview(canvas=false){
   const {cards:rows,ids,pending}=batch
   const changed=rows.filter(c=>c.changed).length
   const refCount=rows.length-changed
-  const sensitive=sensitiveLines(rows.flatMap(c=>[c.title,c.summary,c.topic,c.type])).length
-  const canSend=isAiReady()&&!sensitive
   const hasReviewed=Object.keys(p.reviewed||{}).length>0
 
   modal('deepReview',(canvas?'一键整理':'深度整理')+' · '+p.name,
@@ -5254,7 +4559,6 @@ function openDeepReview(canvas=false){
             '<div class="deep-metrics">'+
               '<span class="deep-metric"><b>'+pending+'</b> '+(recheck?'张可重检':'张有变化')+'</span>'+
               '<span class="deep-metric">本批 <b>'+changed+'</b> 张'+(refCount?' + '+refCount+' 参考':'')+'</span>'+
-              '<span class="deep-metric is-mode">'+(canSend?esc(activeModelName()):p.localOnly?'仅本地模式':sensitive?'含敏感词 · 仅本地':'未配模型 · 仅本地')+'</span>'+
             '</div>'+
             '<details id="deep-preview" class="deep-preview">'+
               '<summary>核对本批卡片字段（不含会话原话）</summary>'+
@@ -5262,9 +4566,6 @@ function openDeepReview(canvas=false){
                 rows.map((c,i)=>'<div class="deep-preview-row"><small>'+(i+1)+' · '+esc([c.changed?'变化':'参考',c.topic,c.type,c.state,c.locked?'已锁定':''].filter(Boolean).join(' · '))+'</small><b>'+esc(c.title)+'</b><p>'+esc(c.summary)+'</p></div>').join('')+
               '</div>'+
             '</details>'+
-            (canSend
-              ? '<button type="button" class="solid deep-ai-btn" id="deep-ai">用 AI 整理本批卡片</button>'
-              : (!p.localOnly&&!sensitive?btn('aiConfig','配置 AI 模型','outline deep-ai-btn'):''))+
           '</section>'+
           '<section class="deep-panel-card deep-results-card">'+
             '<div class="deep-toolbar">'+
@@ -5296,7 +4597,7 @@ function openDeepReview(canvas=false){
   if(reset)reset.onclick=async()=>{if(await fresh(reset))commit('重置检查进度',()=>{p.reviewed={}})}
   if(!pending)return
 
-  const send=$('#deep-ai'),status=$('#deep-status'),items=$('#deep-items'),apply=$('#deep-apply'),selectAllBtn=$('#deep-select-all')
+  const status=$('#deep-status'),items=$('#deep-items'),apply=$('#deep-apply'),selectAllBtn=$('#deep-select-all')
   let proposals=[]
 
   function actionTone(action){
@@ -5394,31 +4695,6 @@ function openDeepReview(canvas=false){
     updateSelectionUI()
   }
   render(localReview(batch),'本地查重')
-  if(send)send.onclick=async()=>{
-    if(!isAiReady()||!await fresh(send))return
-    send.disabled=apply.disabled=true
-    status.textContent='正在比对卡片…'
-    try{
-      const res=await aiRequest('/api/ai/deep',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({cards:rows,apiConfig:getApiPayload()})})
-      const data=await res.json()
-      if(!res.ok||!data.ok)throw Error(data.error||'无有效建议')
-      if(items.isConnected&&p===project()){
-        const notes=[]
-        if(data.downgradedCount>0)notes.push(data.downgradedCount+' 条因目标未确认改为仅连线')
-        if(data.filteredCount>0)notes.push('已跳过 '+data.filteredCount+' 条不合规建议')
-        render(data.suggestions,'AI 核对'+(notes.length?'（'+notes.join('，')+'）':''))
-      }
-    }catch(err){
-      const msg=String(err?.message||'').trim()
-      const reason=/401|403/.test(msg)?'密钥验证失败，请检查 AI 设置。'
-        :/timeout|aborted|AbortError/i.test(msg)?'模型响应超时，请稍后重试。'
-        :msg?'AI 整理未完成：'+msg.slice(0,100)+'。'
-        :'AI 请求失败或建议无效。'
-      status.textContent=reason+'保留现有结果，未更新检查进度。'
-    }
-    finally{send.disabled=apply.disabled=false}
-  }
   apply.onclick=async()=>{
     if(!await fresh(apply))return
     const selected=[...items.querySelectorAll('input:checked')].map(el=>proposals[Number(el.value)])

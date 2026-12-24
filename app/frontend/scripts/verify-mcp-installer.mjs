@@ -77,7 +77,7 @@ try {
   // 5. Real MCP process self-test
   const testRes = await installer.testMcpServer({ dbPath, mcpScript, nodePath })
   assert.equal(testRes.ok, true, testRes.error)
-  assert.equal(testRes.toolCount, 8)
+  assert.equal(testRes.toolCount, 5)
 
   // 6. Uninstall preserves unrelated settings
   assert.equal(installer.uninstallTarget('antigravity', opts).ok, true)
@@ -168,7 +168,7 @@ try {
   assert.equal(installer.syncProjectRule(tmpHome, { projectName: 'X', homeDir: tmpHome }).ok, false)
   assert.equal(installer.syncProjectRule(path.parse(tmpHome).root, { projectName: 'X', homeDir: tmpHome }).ok, false)
 
-  console.log('MCP installer: backup, idempotent install, CODEX_HOME override, project AGENTS.md rules, live self-test (8 tools) & safe uninstall OK')
+  console.log('MCP installer: backup, idempotent install, CODEX_HOME override, project AGENTS.md rules, live self-test (5 tools) & safe uninstall OK')
 } finally {
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch {}
 }

@@ -29,15 +29,8 @@ for(const s of ['禁止上传','正式约束','锁定冲突 [inc_conflict]','只
 for(const s of ['普通摘录','全文结尾','第1棒'])assert.ok(!summary.includes(s))
 assert.equal(summary.split('## 4.')[1].split('## 5.')[0].trim().split('\n').length,9)
 assert.ok(read('get_handoff',{full:true}).includes('全文结尾'))
-let offset=0,body=''
-do {
-  const page=JSON.parse(read('get_related',{detail:true,cardId:'inc_long',offset}))
-  body+=page.chunk
-  offset=page.nextOffset
-} while(offset)
-assert.deepEqual(JSON.parse(body),cards.inc_long)
 const hits=[]
-offset=0
+let offset=0
 do {
   const page=JSON.parse(read('search_evidence',{query:'测试',offset}))
   hits.push(...page.items)
@@ -60,7 +53,6 @@ cards.inc_critical=card('重要红线','已确认',true,'规则'.repeat(6000)+'�
 write()
 assert.match(read('get_handoff'),/执行前必须/)
 assert.match(read('get_handoff',{full:true}),/必须保留/)
-assert.ok(JSON.parse(read('get_constraints')).warning)
 assert.equal(db.prepare('SELECT total_changes() n').get().n,2)
 let critical=''
 offset=0

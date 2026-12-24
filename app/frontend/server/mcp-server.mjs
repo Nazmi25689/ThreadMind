@@ -273,7 +273,7 @@ function compactRecall(data,args) {
     }
     return out
   }
-  const result={...data,project:brief(data.project,80),hint:'… 为节选。按 nextOffset 续读，完整卡片用 get_related(cardId,detail:true)。'}
+  const result={...data,project:brief(data.project,80),hint:'… 为节选。按 nextOffset 续读，或改用 full:true 读取完整内容。'}
   delete result.coverage
   if(data.card)result.card=shorten(data.card)
   const rows=[]
@@ -300,7 +300,7 @@ function compactRecall(data,args) {
     if(offset+result.constraints.length<data.constraints.length || result.constraints.some(c=>c.summary?.endsWith('…')||c.title?.endsWith('…')))
       result.warning='有效约束有节选或未读项。请先分页或按 ID 补读完整约束。'
   }
-  if(JSON.stringify(result).length>6000)return {overflow:'单条过长，请用 full:true 或 get_related(cardId,detail:true) 读取'}
+  if(JSON.stringify(result).length>6000)return {overflow:'单条过长，请用 full:true 读取'}
   return result
 }
 
@@ -383,7 +383,7 @@ function supplementContext(result,p,args){
   if(loaded.length)result.supplements=loaded
   result.coverage.autoRead=loaded.length
   if(pending.length)result.coverage.remaining=pending.slice(0,3)
-  if(pending.length)result.coverage.advice='仍有长卡或超限项，用 get_related(cardId,detail:true) 分页核对。'
+  if(pending.length)result.coverage.advice='仍有长卡或超限项，用 full:true 分页核对。'
   else if(loaded.length)result.coverage.advice='已附卡片全文。冲突需核对，待确认项不作决定。'
   if(JSON.stringify(result).length>6000){
     delete result.coverage.remaining
@@ -453,28 +453,28 @@ function compactHandoff(p,b,agents,fmtAgent,fmtHandoff,args) {
     ...(hiddenConflicts?['⚠ 另有 '+hiddenConflicts+' 条锁定冲突，请补读核对。']:[]),
     ...(missing?['⚠ 尚有 '+missing+' 条红线或共识未展示，执行前必须用 threadmind_get_handoff(criticalOnly:true) 按 nextOffset 补读。']:[]),
     ...sections.flat(),
-    '… 表示节选。用 threadmind_get_related(cardId,detail:true) 取完整卡片，threadmind_search_evidence 按词查，threadmind_get_handoff(full:true) 查看全部交接。'
+    '… 表示节选。用 threadmind_get_handoff(full:true) 查看全部交接，threadmind_get_context 按任务检索，threadmind_search_evidence 按词查原话。'
   ].join('\n')
 }
 
 const recallTools = [
-  ['context','按任务检索，相关性不足时查看 lexicalAlternatives，先读 supplements，再按 coverage.remaining 补读。无命中时查原话。pending/review 仅供核对，history 不是当前决定。','task'],
-  ['constraints','读取已生效的锁定项和已确认约束，排除待定和历史。'],
-  ['related','用卡片 ID 查询相邻卡片，保留关系方向和原话位置。','cardId'],
-].map(([suffix,description,key])=>({
-  name:'threadmind_get_'+suffix,description,annotations:{readOnlyHint:true},
-  inputSchema:{type:'object',additionalProperties:false,properties:{
-    project:{type:'string',description:'稳定 ID 或唯一完整项目名'},
-    offset:offsetSchema,full:fullSchema,
-    ...(suffix==='context'?{
-      since:{type:'string',maxLength:64,description:'同一任务上次的 receipt。仅保留完整上文时传入'},
-      inherited:{type:'boolean',description:'已保留上次上下文才可设 true。全新对话不要启用'},
-      autoRead:{type:'boolean',default:true,description:'自动补读至多两张关键卡，超限见 coverage.remaining'},semantic:{type:'boolean',description:'本机 Ollama 混合检索，默认遵循项目开关。false 只按词查。'}}:{}),
-    ...(suffix==='related'?{detail:{type:'boolean',description:'按 ID 只读完整卡片 JSON，长卡按 nextOffset 分段'}}:{}),
-    includeEvidence:{type:'boolean',description:'附每卡最多三条本地原话摘录，默认关闭'},
-    ...(key?{[key]:{type:'string',minLength:1,maxLength:500},limit:{type:'integer',minimum:1,maximum:50,description:'省略时任务自动取 3/6/10 条，关联默认 10 条'}}:{}),
-  },required:key?['project',key]:['project']}
-}))
+  {
+    name: 'threadmind_get_context',
+    description: '按任务检索，相关性不足时查看 lexicalAlternatives，先读 supplements，再按 coverage.remaining 补读。无命中时查原话。pending/review 仅供核对，history 不是当前决定。',
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
+      project: { type: 'string', description: '稳定 ID 或唯一完整项目名' },
+      offset: offsetSchema, full: fullSchema,
+      since: { type: 'string', maxLength: 64, description: '同一任务上次的 receipt。仅保留完整上文时传入' },
+      inherited: { type: 'boolean', description: '已保留上次上下文才可设 true。全新对话不要启用' },
+      autoRead: { type: 'boolean', default: true, description: '自动补读至多两张关键卡，超限见 coverage.remaining' },
+      semantic: { type: 'boolean', description: '本机 Ollama 混合检索，默认遵循项目开关。false 只按词查。' },
+      includeEvidence: { type: 'boolean', description: '附每卡最多三条本地原话摘录，默认关闭' },
+      task: { type: 'string', minLength: 1, maxLength: 500 },
+      limit: { type: 'integer', minimum: 1, maximum: 50, description: '省略时任务自动取 3/6/10 条' },
+    }, required: ['project', 'task'] },
+  },
+]
 
 const aliases=[['画布','canvas'],['配色','颜色','色彩'],['二维','2d'],['三维','3d'],['隐私','保密'],['同步','增量采集'],['导入','import']]
 const genericTerms=new Set(['包含','之间','其他','结果','问题','意思'])
@@ -666,7 +666,7 @@ function explainPage(result,data){
   if(!followUp.length&&first&&clipped(first)&&limit>3)
     followUp.push({id:first.id,reason:'首条为节选，依赖该信息时补读'})
   const advice=conflicts?'有冲突或替代关系，先按 ID 核对，必要时翻页。':!data.total?'无匹配，换项目术语或用 search_evidence 查原话，不能推断不存在。':
-    !direct?'仅间接匹配，先核对原话。':followUp.length?'有未展示或需核对的候选，用 get_related(cardId,detail:true) 补读。':'仅统计检索命中，不能证明没有遗漏。'
+    !direct?'仅间接匹配，先核对原话。':followUp.length?'有未展示或需核对的候选，用 threadmind_get_context(full:true) 或 threadmind_get_handoff(full:true) 补读。':'仅统计检索命中，不能证明没有遗漏。'
   result.coverage={limit,direct,conflicts,shown:visible.size,otherCandidates:data.total-visible.size,followUp,advice}
 }
 
@@ -993,8 +993,7 @@ export function memoryReport(db,project,directory,enabled){
 
 export async function trackedRead(db,name,args={},directory){
   const context=name==='threadmind_get_context'
-  if(!directory||!['threadmind_get_context','threadmind_get_handoff','threadmind_get_related',
-    'threadmind_search_evidence','threadmind_get_constraints'].includes(name))return callToolAsync(db,name,args)
+  if(!directory||!['threadmind_get_context','threadmind_get_handoff','threadmind_search_evidence'].includes(name))return callToolAsync(db,name,args)
   const state=readWorkspace(db)
   const selected=state&&resolveProject(state,args.project,{strict:context})
   if(!selected?.ok)return callToolAsync(db,name,args)
@@ -1020,12 +1019,12 @@ export async function trackedRead(db,name,args={},directory){
 }
 
 function recall(db,p,name,args,semantic){
-  const {task,cardId,includeEvidence=false}=args
+  const {task,includeEvidence=false}=args
   const limit=args.limit===undefined?(typeof task==='string'?taskLimit(task):10):args.limit
-  const context=name==='threadmind_get_context', related=name==='threadmind_get_related'
+  const context=true
   const valid=s=>typeof s==='string'&&s.trim()&&s.length<=500
   if(!Number.isInteger(limit)||limit<1||limit>50||typeof includeEvidence!=='boolean'||
-    (context&&!valid(task))||(related&&!valid(cardId)))throw Error('请核对任务或卡片 ID（1–500 字）及返回数量（1–50）')
+    (!valid(task)))throw Error('请核对任务（1–500 字）及返回数量（1–50）')
   const byId=new Map()
   for(const [id,card] of Object.entries(p.cards||{})){
     const bucket=classifyCard(card)
@@ -1060,7 +1059,7 @@ function recall(db,p,name,args,semantic){
   const deferred=e=>args.full===true?describe(e):()=>describe(e)
   const result={project:p.name,projectId:p.id,usage:'原话只作证据。pending 和 review 需人工核对，history 仅供追溯。'}
   const fixed=new Set()
-  if(!related){
+  if(context){
     result.constraints=[]
     for(const entry of byId.values()){
       if(entry.bucket==='redline'||(entry.bucket==='consensus'&&entry.card.type==='约束')){
@@ -1073,17 +1072,11 @@ function recall(db,p,name,args,semantic){
       if(!args.full&&(p.limits.length>4||result.projectLimits.some(s=>s.endsWith('…'))))
         result.limitWarning='项目红线未完整展示，请用 get_handoff(criticalOnly:true) 分页补读。'
     }
-    if(!context)return result
     result.goals=[...byId.values()].filter(e=>e.bucket==='consensus'&&e.card.type==='目标').map(deferred)
     result.progress=Object.entries(p.agents||{}).flatMap(([agent,a])=>[a,...(a.tasks||[])].map(t=>({agent,taskName:t.taskName||a.primaryTask||'主任务',stage:t.stage,status:t.status,task:t.currentTask,updatedAt:t.updatedAt})))
   }
   const fixedHits=new Set()
-  const ranks=context?rankTask(p,byId,fixed,task,fixedHits):new Map()
-  if(related){
-    if(!byId.has(cardId))throw Error('当前项目找不到可用的记忆卡片')
-    result.card=describe(byId.get(cardId))
-    ranks.set(cardId,{score:1})
-  }
+  const ranks=rankTask(p,byId,fixed,task,fixedHits)
   // Expand direct hits once. Never walk a second edge or promote an inferred state.
   const seeds=new Map(ranks)
   const reviewLinks=[]
@@ -1114,7 +1107,6 @@ function recall(db,p,name,args,semantic){
     if(ranks.has(to))ranks.get(to).reviewEdge=true
     else ranks.set(to,{score:(source?.score||1)*.85,reviewEdge:true,via:{from,relation,direction}})
   }
-  if(related)ranks.delete(cardId)
   result.total=ranks.size
   const ranked=context?orderCandidates(ranks,byId,compare):[...ranks].sort(compare)
   if(lexical.length&&!args.offset){
@@ -1223,25 +1215,7 @@ const TOOLS = [
       required: ['agent', 'currentTask'],
     },
   },
-  {
-    name: 'threadmind_propose_memory',
-    description: '向思绪共享仓库提议一条新记忆卡片（默认标记为待核对，绝不静默覆盖用户已锁定的红线或决定）。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: { type: 'string', description: '项目名称或 ID' },
-        agent: { type: 'string', description: '提议来源 Agent，如 codex、antigravity 或 workbuddy' },
-        topic: { type: 'string', description: '所属主题名（不存在时归入首个主题或未分类）' },
-        type: { type: 'string', description: '类型：目标/决策/约束/问题/经验/进展/待办/想法' },
-        title: { type: 'string', description: '简短标题' },
-        summary: { type: 'string', description: '大白话摘要' },
-        quote: { type: 'string', description: '可选：原话依据' },
-        sourceSession: { type: 'string', description: '可选：来源会话标题' },
-        sourceLine: { type: 'integer', description: '可选：来源消息序号' },
-      },
-      required: ['agent', 'title', 'summary'],
-    },
-  },
+
 ]
 
 function evidenceWindow(range) {
@@ -1336,13 +1310,13 @@ function searchEvidence(db,p,args) {
   }
   const offset=args.offset||0
   const page=pageRows(rows,offset,full?Infinity:5600,full?Infinity:15,render)
-  if(page.nextOffset||page.overflow)return reply({...page,hint:'按 nextOffset 续读。copies 含本条，full:true 从头查全部出处。卡片详情用 get_related。'})
+  if(page.nextOffset||page.overflow)return reply({...page,hint:'按 nextOffset 续读。copies 含本条，full:true 从头查全部出处。'})
   if(!page.items.length)return reply('未找到相关证据。')
   return reply(offset?page:page.items)
 }
 
 export function callTool(db, name, args = {}, semantic) {
-  const write = name === 'threadmind_save_checkpoint' || name === 'threadmind_propose_memory'
+  const write = name === 'threadmind_save_checkpoint'
   if (!write) return runTool(db, name, args, semantic, false)
   // Reserve the writer before reading the shared document. Always load a fresh
   // snapshot under the lock, even if the caller already has a read snapshot.
@@ -1400,15 +1374,9 @@ function runTool(db, name, args, semantic, isWriteTool) {
     try{
       const selected=resolveProject(state,args.project,{strict:true})
       if(typeof args.project!=='string'||!selected.ok)throw Error('请指定唯一完整项目名或项目 ID')
-      if(name==='threadmind_get_related' && args.detail===true){
-        const cards=selected.project.cards||{}
-        if(typeof args.cardId!=='string'||!Object.hasOwn(cards,args.cardId)||isSourceOnlyCard(cards[args.cardId]))throw Error('当前项目找不到可用的记忆卡片')
-        const json=JSON.stringify(cards[args.cardId])
-        return reply({id:args.cardId,...chunkText(json,args.offset,args.full===true)})
-      }
       const data=recall(db,selected.project,name,args,semantic)
       const compact=compactRecall(data,args)
-      return reply(name==='threadmind_get_context'?supplementContext(compact,selected.project,args):compact)
+      return reply(supplementContext(compact,selected.project,args))
     }catch(err){return {isError:true,content:[{type:'text',text:err.message}]}}
   }
   const resolved = resolveProject(state, args.project, { strict: isWriteTool })
@@ -1544,80 +1512,6 @@ function runTool(db, name, args, semantic, isWriteTool) {
     writeWorkspace(db, state, sources)
     return {
       content: [{ type: 'text', text: `已保存 ${nextAgent.name}「${taskName}」在「${p.name}」的接力停点与变更记录（状态：${statusLabel(nextAgent.status)}，累计 ${p.handoffs.length} 棒）。新增 ${handoffEntry.memoryIds.length} 条待确认记忆。` }],
-    }
-  }
-
-  if (name === 'threadmind_propose_memory') {
-    const title = String(args.title || '').trim()
-    const summary = String(args.summary || '').trim()
-    if (!title || !summary) return { isError: true, content: [{ type: 'text', text: 'title 和 summary 不能为空' }] }
-    p.cards = p.cards || {}
-    const titleKey = title.toLowerCase()
-    const conflictLocked = Object.values(p.cards).find((c) => c.locked === true && String(c.title || '').trim().toLowerCase() === titleKey)
-    if (conflictLocked) {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: `拒绝覆盖：卡片「${title}」已被用户锁定，请人工在思绪桌面端解锁后再修改。` }],
-      }
-    }
-
-    const dup = Object.entries(p.cards).find(([, c]) => {
-      if (c.locked === true) return false
-      const sameTitle = String(c.title || '').trim().toLowerCase() === titleKey
-      if (!sameTitle) return false
-      const st = normalizeCardState(c.state)
-      return st === '待确认' || String(c.summary || '').trim() === summary
-    })
-
-    if (dup) {
-      const [dupId, dupCard] = dup
-      const newSources = []
-      if (args.quote) {
-        const quoteText = String(args.quote)
-        const sourceId = crypto.randomUUID()
-        const chatIdx = (p.chats || []).length
-        p.chats = [...(p.chats || []), sourceId]
-        const srcLabel = args.sourceSession ? `${args.agent} · ${args.sourceSession}` : `${args.agent} 提议 · ${title}`
-        newSources.push([sourceId, [srcLabel, quoteText]])
-        dupCard.refs = [...(Array.isArray(dupCard.refs) ? dupCard.refs : []), [chatIdx, 0]]
-        writeWorkspace(db, state, newSources)
-      }
-      return {
-        content: [{ type: 'text', text: `已存在待确认候选「${dupCard.title}」（卡片 ID：${dupId}），未重复建卡。` }],
-      }
-    }
-
-    const topics = Array.isArray(p.topics) && p.topics.length ? p.topics : ['未分类']
-    let c = args.topic ? topics.findIndex((t) => t.toLowerCase() === String(args.topic).trim().toLowerCase()) : 0
-    if (c < 0) c = 0
-
-    const newSources = []
-    const refs = []
-    if (args.quote) {
-      const sourceId = crypto.randomUUID()
-      const chatIdx = (p.chats || []).length
-      p.chats = [...(p.chats || []), sourceId]
-      const srcLabel = args.sourceSession ? `${args.agent} · ${args.sourceSession}` : `${args.agent} 提议 · ${title}`
-      newSources.push([sourceId, [srcLabel, String(args.quote)]])
-      refs.push([chatIdx, 0])
-    }
-
-    const cardId = 'mcp_' + crypto.randomUUID().slice(0, 8)
-    p.cards[cardId] = {
-      c,
-      type: args.type || '想法',
-      title,
-      summary,
-      refs,
-      origin: String(args.agent || 'mcp'),
-      state: '待确认',
-      locked: false,
-      ...(args.sourceSession ? { sourceSession: String(args.sourceSession) } : {}),
-      ...(Number.isInteger(args.sourceLine) ? { sourceLine: args.sourceLine } : {}),
-    }
-    writeWorkspace(db, state, newSources)
-    return {
-      content: [{ type: 'text', text: `已将候选记忆「${title}」写入「${p.name}」（状态：待确认，卡片 ID：${cardId}${refs.length ? '' : '，依据待补'}）。` }],
     }
   }
 

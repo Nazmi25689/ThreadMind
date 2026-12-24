@@ -60,9 +60,8 @@ module.exports=async function verify(wc,reopen,file) {
   assert.equal(state.v.p,state.data.projects.length-1)
   assert.equal(read().data.projects.at(-1).chats.length,0)
   console.log('Project creation and persistence OK')
-  assert.ok(await run("return (await window.threadmindDesktop.ai('/api/ai/status')).ok"))
-  assert.ok(await run("return !$('[data-a=\"recall\"]')"))
-  console.log('Recall UI removed OK')
+  assert.equal(await run("return !document.querySelector('[data-a=\"aiConfig\"]') && !!document.querySelector('[data-a=\"toggleTheme\"]')"),true)
+  console.log('AI setup UI removed, theme toggle present OK')
   // Seed data search and card detail via the 3D orb module's top search bar
   await run(`
     click('project');$('[data-a="choose:0"]').click()
@@ -82,12 +81,15 @@ module.exports=async function verify(wc,reopen,file) {
   const extDb = new DatabaseSync(file)
   try {
     const activeProj = read().data.projects[read().v.p]
-    const extRes = mcpMod.callTool(extDb, 'threadmind_propose_memory', {
+    const extRes = mcpMod.callTool(extDb, 'threadmind_save_checkpoint', {
       project: activeProj.id || activeProj.name,
       agent: 'codex',
-      type: '决策',
-      title: '外部实时同步验证卡',
-      summary: '通过 MCP 直接写入数据库后自动刷新',
+      currentTask: '外部实时同步验证',
+      memories: [{
+        type: '决策',
+        title: '外部实时同步验证卡',
+        summary: '通过 MCP 直接写入数据库后自动刷新',
+      }],
     })
     assert.ok(!extRes.isError, extRes.content[0].text)
   } finally {
@@ -278,5 +280,5 @@ module.exports=async function verify(wc,reopen,file) {
     try{assert.deepEqual(restored.read().sources,snapshot.sources)}finally{restored.close()}
     console.log('Offline recovery from damaged SQLite workspace OK')
   }
-  console.log('Desktop SQLite reopen, source identity, undo/redo, trace and local API status OK')
+  console.log('Desktop SQLite reopen, source identity, undo/redo and trace OK')
 }

@@ -67,8 +67,9 @@ if(mode==='writer'||mode==='interrupt'){
     try{
       assert.equal(probe.prepare('PRAGMA integrity_check').get().integrity_check,'ok')
       assert.equal(probe.prepare('SELECT count(*) n FROM sources').get().n,workers*rounds)
-      const proposal=()=>callTool(second,'threadmind_propose_memory',{
-        project,agent:'codex',title:'timeout',summary:'retry',type:'进展',quote:'retry source',
+      const proposal=()=>callTool(second,'threadmind_save_checkpoint',{
+        project,agent:'codex',currentTask:'timeout retry',
+        memories:[{type:'进展',title:'timeout',summary:'retry',quote:'retry source'}],
       })
       second.exec('PRAGMA busy_timeout=20')
       probe.exec('BEGIN IMMEDIATE')

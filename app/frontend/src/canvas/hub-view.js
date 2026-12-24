@@ -570,16 +570,13 @@ export function renderMcpScreen({ project, mcpInfo, mcpStatus, mcpTestResult, de
         </section>
 
         <section class="module-card">
-          <h3>已提供的 8 个 MCP 工具</h3>
+          <h3>已提供的 5 个 MCP 工具</h3>
           <ul class="tool-list">
             <li><b>threadmind_list_projects</b><span>列出所有项目与 Agent 状态</span></li>
-            <li><b>threadmind_get_handoff</b><span>1 秒读取红线、共识与停点</span></li>
-            <li><b>threadmind_get_context</b><span>按任务查找相关决定、待核对项和历史</span></li>
-            <li><b>threadmind_get_constraints</b><span>读取当前有效的约束与锁定项</span></li>
-            <li><b>threadmind_get_related</b><span>按卡片 ID 查找直接关联和原话</span></li>
-            <li><b>threadmind_search_evidence</b><span>按关键词精准检索原话证据</span></li>
-            <li><b>threadmind_save_checkpoint</b><span>更新当前 Agent 的进度与目录</span></li>
-            <li><b>threadmind_propose_memory</b><span>提议待核对记忆（不覆盖锁定项）</span></li>
+            <li><b>threadmind_get_handoff</b><span>读取红线、共识与最新停点</span></li>
+            <li><b>threadmind_get_context</b><span>按任务检索相关决定、约束与待核对项</span></li>
+            <li><b>threadmind_search_evidence</b><span>按关键词检索本地原话证据</span></li>
+            <li><b>threadmind_save_checkpoint</b><span>保存停点、改动、验证与候选记忆</span></li>
           </ul>
         </section>
       </div>

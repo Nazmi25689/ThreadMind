@@ -9,7 +9,7 @@ module.exports=async function verifyUI(wc,run,folder) {
     ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],
     ['stages','stages'],['inbox','inbox'],
     ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['agent-memory','agentTab:memory'],['mcp','mcpGuide'],['chat','viewChat'],
-    ['organize','syncAndOrganize'],['model','aiConfig']
+    ['organize','syncAndOrganize']
   ]
   const problems=[]
   try{

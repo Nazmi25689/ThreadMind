@@ -1,7 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, powerMonitor } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
-const { Readable } = require('node:stream')
 const { openStore } = require('./store.cjs')
 const testing = process.argv.includes('--self-test')
 const recovery = process.argv.includes('--recover') && !testing
@@ -27,22 +26,9 @@ else app.whenReady().then(start).catch(error=>{
   app.exit(1)
 })
 async function start(){
-  if(testing){
-    process.env.OPENCSG_API_KEY='fixture-env'
-    process.env.OPENCSG_BASE_URL='https://gateway.fixture.invalid/v1'
-  }
-  const {createMiddleware} = await import('../server/ai-middleware.mjs')
-  const vault=require('./credentials.cjs')(process.env.OPENCSG_BASE_URL||'https://opencsg.com/aigateway/v1',testing)
-  const ai = createMiddleware(async config=>{
-    try {
-      const key=await vault('read',config)
-      if(key)return key
-    } catch {}
-    throw Error('无法读取保存的密钥，请重新输入或检查 Windows 凭据管理器')
-  })
   const file = path.join(app.getPath('userData'),'memory.db')
   process.env.THREADMIND_DB=file
-  const { trackedRead,migrateLocalProjectKeys } = await import('../server/mcp-server.mjs')
+  const { migrateLocalProjectKeys } = await import('../server/mcp-server.mjs')
   let store = openStore(file)
   const win = new BrowserWindow({
     show:false,width:1320,height:860,autoHideMenuBar:true,
@@ -323,28 +309,6 @@ async function start(){
       if (err && err.code === 'TM_CONFLICT') e.returnValue='conflict'
       else e.returnValue=false
     }
-  })
-  ipcMain.handle('tm:recall',async(e,project,task)=>{
-    if(!trusted(e)) throw Error('非法来源')
-    const { DatabaseSync }=require('node:sqlite')
-    const db=new DatabaseSync(file,{readOnly:true})
-    try{
-      const r=await trackedRead(db,'threadmind_get_context',{project,task,includeEvidence:true,limit:12},path.dirname(file))
-      return r.isError?{error:r.content[0].text}:JSON.parse(r.content[0].text)
-    }finally{db.close()}
-  })
-  ipcMain.handle('tm:credential',async(e,action,config)=>{
-    if(!trusted(e)||process.platform!=='win32'||!['exists','write','delete'].includes(action))throw Error('接口不可用')
-    try {
-      return {ok:true,found:(await vault(action,config))==='OK'}
-    } catch {return {ok:false}}
-  })
-  ipcMain.handle('tm:ai',async(e,route,body)=>{
-    if (!trusted(e) || !['/api/ai/status','/api/ai/test','/api/ai/organize','/api/ai/rank','/api/ai/ask','/api/ai/deep'].includes(route)) throw Error('接口不可用')
-    const req=Object.assign(Readable.from([body || '{}']),{method:body?'POST':'GET',url:route})
-    let result
-    await ai(req,{setHeader(){},end(data){result=JSON.parse(data)}})
-    return result
   })
   if(!testing && powerMonitor?.on){
     powerMonitor.on('resume',()=>{
