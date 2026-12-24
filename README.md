@@ -42,7 +42,6 @@ ThreadMind/
 │   │   ├── server/        # mcp-server.mjs（5 工具）、threadmind-hook.mjs（自动接手钩子）
 │   │   ├── src/canvas/    # 气泡总览（hub-view.js / hub.css）、3D 粒子球与明暗主题
 │   │   └── scripts/       # 自动化测试与 Windows 打包脚本
-│   └── backend/           # 早期 FastAPI 后端原型
 ├── docs/                  # 产品定义、MCP 接入、Windows 版与验收文档
 ├── evidence/              # 历史验证记录与实测留档
 └── DEV_LOG.md             # 真实踩坑与解决过程记录

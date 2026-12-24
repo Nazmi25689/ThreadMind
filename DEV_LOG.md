@@ -399,3 +399,13 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
   - **解决方法**：全量搜索清理 `board.js` 中 3 处残留 `drag` 引用，重跑 `npm run verify:desktop` 全部通过。
   - **心得**：大规模删死代码后，必须警惕被 `try { ... } catch {}` 静默吞掉的 `ReferenceError`，端到端真实 UI 回归测试非常值钱。
 - **验证**：`typecheck`、`build:web`、`verify-governance`、`verify-storage-recovery`、`verify-hooks`、`verify-mcp`、`verify:desktop` 全部通过。
+
+## 2026-12-24 · 清理历史包袱（移除 `app/backend/` 与 `?legacy` React 前端）+ `writeWorkspace` 事务护栏
+
+- **清理 `app/backend/` 与 `?legacy` 旧 React 页面**：
+  - `git rm -r` 删除早期 Python FastAPI 原型 `app/backend/` 及 `app/frontend/src/` 下全部旧 React 文件（`App.tsx`、`main.tsx`、`api.ts`、`markdownDiff.ts`、`styles.css`、`types.ts`、`utils.ts`、`components/`、`pages/`）。
+  - 精简 `src/start.js` 为单行入口 `import './canvas/board.js'`，更新 `index.html` 标题、`README.md` 目录树、`tsconfig.app.json`（`allowJs: true`）与 `vite.config.ts`（移除 React 插件）。
+  - 卸载 6 个不再使用的 React 相关依赖（共移除 **53 个 npm 包**），`package.json` 与 `package-lock.json` 保持同步。
+  - **构建瘦身**：`build:web` 从 `1,615 modules / 1.41s / ~680 KB` 降至 **`26 modules / 309ms / 252 KB`**（减少 **63%**，构建提速 4.5 倍）。
+- **`writeWorkspace` 防御性事务护栏**：在 `server/mcp-server.mjs` 的 `writeWorkspace()` 开头增加 `if (!db.isTransaction) throw Error(...)`，从代码层面锁死未来任何调用方绕过 `BEGIN IMMEDIATE` 写锁的可能，并同步更新至 `%APPDATA%\ThreadMind\mcp-server.mjs`。
+- **验证**：`typecheck`、`build:web`、`verify-governance`、`verify-storage-recovery`、`verify-hooks`、`verify-mcp`、`verify:desktop` 全部通过。

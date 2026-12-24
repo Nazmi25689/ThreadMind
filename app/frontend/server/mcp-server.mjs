@@ -584,6 +584,7 @@ function readWorkspace(db) {
 }
 
 function writeWorkspace(db, state, newSources = []) {
+  if (!db.isTransaction) throw Error('writeWorkspace 必须在 BEGIN IMMEDIATE 事务内调用')
   const insert = db.prepare('INSERT INTO sources VALUES(?,?)')
   for (const [id, lines] of newSources) {
     insert.run(id, JSON.stringify(lines))

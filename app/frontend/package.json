@@ -13,15 +13,7 @@
     "desktop": "npm run build:web && electron desktop/main.cjs",
     "verify:desktop": "npm run build:web && node scripts/verify-desktop.cjs"
   },
-  "dependencies": {
-    "lucide-react": "^0.468.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
-  },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^4.3.4",
     "electron": "43.3.0",
     "jsdom": "^31.3.0",
     "typescript": "^5.7.2",
