@@ -366,3 +366,11 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 - MCP 工具精简为 5 个核心：`threadmind_list_projects`、`threadmind_get_handoff`、`threadmind_get_context`、`threadmind_search_evidence`、`threadmind_save_checkpoint`；删除 `threadmind_get_related`、`threadmind_get_constraints`、`threadmind_propose_memory` 及对应提示/规则/界面清单；更新 mcp-installer 项目规则文案与 MCP 页面工具列表。
 - 打包脚本同步：`package-windows.ps1` 不再复制 AI 模块，补上 `threadmind-hook.mjs`；`verify-release.ps1` 移除已删除的 web/holdout/local-model 分支；随包 `README.zh.txt` 删除 AI 整理章节并改为 5 个核心 MCP 工具与主题切换说明。
 - 验证：`typecheck`、`build:web`、`verify:desktop` 全绿（UI audit 11 surfaces、主题切换持久化、3D 粒子球纯视觉）；全部独立 `verify-*.mjs` 通过（仅 `verify-antigravity` 需外部项目入参）。
+
+## 2026-12-24 · 版本定名 1.0.0-final；文档、参赛材料与截图对齐做减法后的现状
+
+- 版本号从 `1.0.0-rc.3` 更新为 `1.0.0-final`：`app/frontend/package.json`、`package-lock.json`、`package-windows.ps1` 内嵌 package.json、随包 `desktop/README.zh.txt`。
+- `AGENTS.md`：记录绑定项目 ID，并把规则模板对齐到 mcp-installer 当前生成的 5 工具版本（去掉 `get_related`、`propose_memory` 引用）；同步工作区根目录 `opc盐城/AGENTS.md`。
+- 文档重写：`README.md`（5 个 MCP 工具、生命周期钩子自动接手、纯本地整理、3D 粒子球纯视觉、可用验证命令）、`docs/多Agent共享仓库与MCP接入.md`、`docs/Windows本地版.md`、`docs/多来源与版本验收.md`、`desktop/README.zh.txt`。
+- 参赛材料：`submission/01` 与 `submission/02` 去掉已删除的 AI/问思绪/2D 画布/健康面板/8 工具描述，改为 5 工具、钩子、1.0.0-final 与历史模型调用记录；截图改为当前界面（协作总览、3D 粒子球、核对与资料、项目进展），删除 10 张改版前截图。
+- 验证：`typecheck`、`verify-mcp`、`verify-mcp-installer`、`verify-hooks`、`verify-codex` 通过；`verify:desktop` 通过并同时产出新界面截图。
