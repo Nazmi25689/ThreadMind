@@ -325,7 +325,55 @@ try {
   assert.equal(discardedRow.state, '已归档')
 
   p1Db.close()
-  console.log('Governance P0+P1 OK: migration+.bak, WAL, FTS5, auto-confirm/trial, GC, cross-agent promotion, conflict gating, dual-agent concurrency, SHA256 anchors, stale scan+hook, branch staging & merge')
+
+  // 9. P2: recall_traces ledger + store.governanceStats + real before/after benchmark
+  const p2Db = openWarehouse(dbPath)
+  const handoffText = callTool(p2Db, 'threadmind_get_handoff', { project: 'gov-proj' }).content[0].text
+  const ctxRes = JSON.parse(callTool(p2Db, 'threadmind_get_context', { project: 'gov-proj', task: 'demo answer 常量' }).content[0].text)
+  const traceCount = p2Db.prepare('SELECT COUNT(*) AS n FROM recall_traces WHERE project_id=?').get('gov-proj').n
+  assert.ok(traceCount >= 2, 'Expected recall_traces rows for handoff & context')
+  const staleTrace = p2Db.prepare('SELECT injected_tokens, filtered_count, saved_tokens FROM recall_traces WHERE project_id=? AND tool_name=? ORDER BY id DESC LIMIT 1').get('gov-proj', 'threadmind_get_context')
+  assert.ok(staleTrace.injected_tokens > 0)
+  assert.ok(staleTrace.filtered_count >= 1, 'Expected filtered_count >= 1 for stale/archived cards')
+  assert.ok(staleTrace.saved_tokens >= 0)
+  p2Db.close()
+
+  const p2Store = openStore(dbPath)
+  const aggStats = p2Store.governanceStats('gov-proj')
+  assert.ok(aggStats.calls >= 2)
+  assert.ok(aggStats.injectedTokens > 0)
+  assert.ok(aggStats.filteredCount >= 1)
+  const wsFull = p2Store.read().state.data.projects[0]
+  p2Store.close()
+
+  const estTok = (s) => {
+    const str = String(s || '')
+    let ascii = 0
+    for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) < 128) ascii++
+    return Math.max(0, Math.ceil(ascii / 3 + (str.length - ascii) * 0.85))
+  }
+  const allCardsList = Object.values(wsFull.cards || {})
+  const beforeTokens = allCardsList.reduce((acc, c) => acc + estTok(`${c.title || ''} ${c.summary || ''}`), 0) + (wsFull.handoffs?.length || 0) * 120
+  const afterTokens = staleTrace.injected_tokens
+  const staleIntercepted = allCardsList.filter((c) => c.stale === true || c.state === '待复核').length
+  const archivedFiltered = allCardsList.filter((c) => c.state === '已归档').length
+  const manualBefore = allCardsList.length
+  const manualAfter = allCardsList.filter((c) => c.needsReview === true).length
+  const bench = {
+    totalCards: allCardsList.length,
+    beforeTokens,
+    afterTokens,
+    tokenSavedPct: Number((100 * (1 - afterTokens / Math.max(1, beforeTokens))).toFixed(1)),
+    staleIntercepted,
+    archivedFiltered,
+    manualBefore,
+    manualAfter,
+    manualReducedPct: Number((100 * (1 - manualAfter / Math.max(1, manualBefore))).toFixed(1)),
+    handoffLen: handoffText.length,
+    ctxMatches: ctxRes.matches.length,
+  }
+  console.log('[BENCHMARK]', JSON.stringify(bench))
+  console.log('Governance P0+P1+P2 OK: migration+.bak, WAL, FTS5, auto-confirm/trial, GC, cross-agent promotion, conflict gating, dual-agent concurrency, SHA256 anchors, stale scan+hook, branch staging & merge, recall_traces & stats')
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true })
 }

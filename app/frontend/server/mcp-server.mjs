@@ -214,6 +214,50 @@ function estimateTokens(s) {
   return Math.max(0, Math.ceil(ascii / 3 + (str.length - ascii) * 0.85))
 }
 
+function estimateProjectBaselineTokens(p) {
+  let total = 0
+  for (const c of Object.values(p?.cards || {})) {
+    if (!c || typeof c !== 'object' || isSourceOnlyCard(c)) continue
+    total += estimateTokens(String(c.title || '') + ' ' + String(c.summary || ''))
+  }
+  total += (Array.isArray(p?.handoffs) ? p.handoffs.length : 0) * 120
+  return total
+}
+
+function recordRecallTrace(db, { projectId, toolName, queryText = '', branchId = 'main', injectedTokens = 0, filteredCount = 0, savedTokens = 0, cardIds = [] }) {
+  if (!db || !projectId) return
+  try {
+    db.prepare(`INSERT INTO recall_traces(project_id,tool_name,query_text,branch_id,injected_tokens,filtered_count,saved_tokens,card_ids_json,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(
+      String(projectId), String(toolName), String(queryText).slice(0, 200),
+      String(branchId || 'main'), Math.max(0, Math.round(injectedTokens)),
+      Math.max(0, Math.round(filteredCount)), Math.max(0, Math.round(savedTokens)),
+      JSON.stringify(Array.isArray(cardIds) ? cardIds.slice(0, 50) : []),
+      new Date().toISOString()
+    )
+  } catch {}
+}
+
+export function governanceStats(db, projectId) {
+  try {
+    const pid = String(projectId || '').trim()
+    if (!pid) return { calls: 0, injectedTokens: 0, filteredCount: 0, savedTokens: 0 }
+    const row = db.prepare(`SELECT COUNT(*) AS calls,
+      COALESCE(SUM(injected_tokens),0) AS injectedTokens,
+      COALESCE(SUM(filtered_count),0) AS filteredCount,
+      COALESCE(SUM(saved_tokens),0) AS savedTokens
+      FROM recall_traces WHERE project_id=?`).get(pid)
+    return {
+      calls: Number(row?.calls || 0),
+      injectedTokens: Number(row?.injectedTokens || 0),
+      filteredCount: Number(row?.filteredCount || 0),
+      savedTokens: Number(row?.savedTokens || 0),
+    }
+  } catch {
+    return { calls: 0, injectedTokens: 0, filteredCount: 0, savedTokens: 0 }
+  }
+}
+
 function initV11Schema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS projects(
@@ -1967,9 +2011,21 @@ function runTool(db, name, args, semantic, isWriteTool) {
     try{
       const selected=resolveProject(state,args.project,{strict:true})
       if(typeof args.project!=='string'||!selected.ok)throw Error('请指定唯一完整项目名或项目 ID')
-      const data=recall(db,selected.project,name,args,semantic)
+      const sp=selected.project
+      const data=recall(db,sp,name,args,semantic)
       const compact=compactRecall(data,args)
-      return reply(supplementContext(compact,selected.project,args))
+      const payload=supplementContext(compact,sp,args)
+      const injectedTokens=estimateTokens(JSON.stringify(payload))
+      const baselineTokens=estimateProjectBaselineTokens(sp)
+      const allCards=Object.values(sp.cards||{})
+      const archivedCount=allCards.filter(c=>normalizeCardState(c?.state)==='已归档').length
+      const qBranch=String(args.branch_id||'main').trim()||'main'
+      const otherBranchCount=allCards.filter(c=>{const b=String(c?.branch_id||'main').trim()||'main';return b!=='main'&&b!==qBranch}).length
+      const filteredCount=(data.staleFilteredCount||0)+archivedCount+otherBranchCount
+      const cardIds=(payload.matches||[]).map(m=>m.id).filter(Boolean)
+      recordRecallTrace(db,{projectId:sp.id||sp.name,toolName:name,queryText:args.task||'',branchId:qBranch,
+        injectedTokens,filteredCount,savedTokens:Math.max(0,baselineTokens-injectedTokens),cardIds})
+      return reply(payload)
     }catch(err){return {isError:true,content:[{type:'text',text:err.message}]}}
   }
   const resolved = resolveProject(state, args.project, { strict: isWriteTool })
@@ -2003,7 +2059,15 @@ function runTool(db, name, args, semantic, isWriteTool) {
       return out.join('\n')
     }
 
-    if(args.full!==true||args.criticalOnly===true)return reply(compactHandoff(p,buckets,agents,fmtAgent,fmtHandoff,args))
+    if(args.full!==true||args.criticalOnly===true){
+      const text=compactHandoff(p,buckets,agents,fmtAgent,fmtHandoff,args)
+      const injectedTokens=estimateTokens(text)
+      const baselineTokens=estimateProjectBaselineTokens(p)
+      recordRecallTrace(db,{projectId:p.id||p.name,toolName:name,queryText:'handoff',branchId:'main',
+        injectedTokens,filteredCount:buckets.history.length+buckets.source.length,
+        savedTokens:Math.max(0,baselineTokens-injectedTokens),cardIds:[]})
+      return reply(text)
+    }
     const topicOf = (c) => (topics[c.c] ? `${topics[c.c]}·` : '')
     const ids=new Map(Object.entries(p.cards||{}).map(([id,c])=>[c,id]))
     const evidenceTag = (c) => ' ['+ids.get(c)+']'+(!Array.isArray(c.refs) || !c.refs.length ? ' [依据待补]' : '')

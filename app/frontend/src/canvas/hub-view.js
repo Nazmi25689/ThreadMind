@@ -3,7 +3,7 @@ import {syncDays, syncSummary} from './sync-health.js'
 import {stages,decisionSections,decisionTimeline} from './project-overview.js'
 import {taskTree} from './task-tree.js'
 import { AGENT_STATUSES, ensureProjectAgents, getPendingRange } from './agent-import.js'
-import { classifyCards } from './memory.js'
+import { classifyCards, normalizeCardState } from './memory.js'
 import { defaultSyncConfig, getBoundWorkspaces } from './incremental-sync.js'
 
 const esc = (s) =>
@@ -140,13 +140,20 @@ function syncIndicator(cfg, bound, busy, error) {
   </button>`
 }
 
-export function renderOverviewScreen({ project, desktop, syncingIncremental = false, scanError = '', customAgents = [] }) {
+export function renderOverviewScreen({ project, desktop, syncingIncremental = false, scanError = '', customAgents = [], governanceStats = null }) {
   const agents = Object.entries(ensureProjectAgents(project))
   const allCards = Object.values(project.cards || {})
   const buckets = classifyCards(project.cards || {})
   const lockedCount = buckets.redlines.length + (project.limits || []).length
   const [decisions] = decisionSections(project)
   const totalChats = (project.chats || []).length
+  const activeCount = buckets.redlines.length + buckets.consensus.length
+  const trialCount = allCards.filter((c) => normalizeCardState(c?.state) === '试用中').length
+  const staleCount = allCards.filter((c) => c?.stale === true || normalizeCardState(c?.state) === '待复核').length
+  const archivedCount = allCards.filter((c) => normalizeCardState(c?.state) === '已归档').length
+  const govCalls = Number(governanceStats?.calls || 0)
+  const govSaved = Number(governanceStats?.savedTokens || 0)
+  const govFiltered = Number(governanceStats?.filteredCount || 0)
   const syncCfg = defaultSyncConfig(project)
   const latestSyncStamp = formatSyncTime(syncCfg.lastRunAt)
   const sources=['codex','antigravity','workbuddy',...customAgents.filter(a=>a.sessionsDir).map(a=>a.id)]
@@ -247,6 +254,21 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
             </section>`
           : ''
       }
+
+      <section class="sync-capsule" aria-label="记忆治理与省钱看板">
+        <div class="sync-capsule-main">
+          <span class="sync-capsule-title">
+            <i class="hub-dot dot-${staleCount ? 'amber' : 'green'}"></i>
+            <b>记忆健康与 Token 治理</b>
+          </span>
+          <span class="sync-capsule-sub">活跃 ${activeCount} · 试用 ${trialCount} · 待复核 ${staleCount} · 已归档 ${archivedCount}</span>
+        </div>
+        <div class="hub-stat-pills">
+          <span class="stat-pill">累计节省 ≈ ${govSaved.toLocaleString()} Tokens</span>
+          <span class="stat-pill">过滤过期/冗余 ${govFiltered} 次</span>
+          <span class="stat-pill">召回 ${govCalls} 次</span>
+        </div>
+      </section>
 
       <section class="hub-grid" aria-label="已连接 Agent 列表">
         ${agents.length?cardsHtml:''}

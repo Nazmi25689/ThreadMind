@@ -273,6 +273,10 @@ async function start(){
     const fp=store.fingerprint()
     return {changed:Boolean(fp && fp!==lastFp)}
   })
+  ipcMain.handle('tm:governanceStats',(e,projectId)=>{
+    if(!trusted(e)) throw Error('非法来源')
+    return store.governanceStats(projectId)
+  })
   let failed = false
   let reloadingWorkspace=false
   ipcMain.on('tm:theme',(e,theme)=>{

@@ -2285,14 +2285,32 @@ function renderHub() {
       desktop,
     })
   } else {
-    const same=hub.querySelector('.hub-overview')?.dataset.project===String(project().id||project().name)
+    const pid = String(project().id || project().name || '')
+    if (desktop?.governanceStats && pid && !govStatsCache.has(pid)) fetchGovernanceStats(pid)
+    const same=hub.querySelector('.hub-overview')?.dataset.project===pid
     const focus=same&&hub.contains(document.activeElement)?document.activeElement:null
     const action=focus?.dataset.a
-    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental:syncingIncremental===project(), scanError:syncProblems.get(project()), customAgents: cachedCustomAgents })
+    hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental:syncingIncremental===project(), scanError:syncProblems.get(project()), customAgents: cachedCustomAgents, governanceStats: govStatsCache.get(pid) || null })
     const target=action&&
       [...hub.querySelectorAll('button[data-a]')].find(btn=>btn.dataset.a===action&&btn.getClientRects().length)
     if(target) (target.disabled?hub.querySelector('.hub-sync-link'):target)?.focus({preventScroll:true})
   }
+}
+
+let govStatsCache = new Map()
+let govStatsPending = new Set()
+function fetchGovernanceStats(pid) {
+  if (!desktop?.governanceStats || !pid || govStatsPending.has(pid)) return
+  govStatsPending.add(pid)
+  desktop.governanceStats(pid).then((stats) => {
+    govStatsPending.delete(pid)
+    if (!stats) return
+    const prev = govStatsCache.get(pid)
+    govStatsCache.set(pid, stats)
+    if ((!prev || prev.calls !== stats.calls || prev.savedTokens !== stats.savedTokens) && (!v.screen || v.screen === 'hub') && String(project().id || project().name) === pid) {
+      renderHub()
+    }
+  }).catch(() => govStatsPending.delete(pid))
 }
 
 async function openMcpScreen() {

@@ -328,6 +328,25 @@ function openStore(path) {
       const row = db.prepare('SELECT body FROM workspace WHERE id=1').get()
       return fingerprintOf(row?.body)
     },
+    governanceStats(projectId) {
+      try {
+        const pid = String(projectId || '').trim()
+        if (!pid) return { calls: 0, injectedTokens: 0, filteredCount: 0, savedTokens: 0 }
+        const row = db.prepare(`SELECT COUNT(*) AS calls,
+          COALESCE(SUM(injected_tokens),0) AS injectedTokens,
+          COALESCE(SUM(filtered_count),0) AS filteredCount,
+          COALESCE(SUM(saved_tokens),0) AS savedTokens
+          FROM recall_traces WHERE project_id=?`).get(pid)
+        return {
+          calls: Number(row?.calls || 0),
+          injectedTokens: Number(row?.injectedTokens || 0),
+          filteredCount: Number(row?.filteredCount || 0),
+          savedTokens: Number(row?.savedTokens || 0),
+        }
+      } catch {
+        return { calls: 0, injectedTokens: 0, filteredCount: 0, savedTokens: 0 }
+      }
+    },
     close:()=>db.close()
   }
 }

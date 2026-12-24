@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('threadmindDesktop',{
   mcp:(action,target)=>ipcRenderer.invoke('tm:mcp',action,target),
   projectRule:(action,payload)=>ipcRenderer.invoke('tm:projectRule',action,payload),
   checkSync:()=>ipcRenderer.invoke('tm:checkSync'),
+  governanceStats:projectId=>ipcRenderer.invoke('tm:governanceStats',projectId),
   onExternalChange:cb=>{
     const fn=(_,data)=>cb(data)
     ipcRenderer.on('tm:externalChange',fn)
