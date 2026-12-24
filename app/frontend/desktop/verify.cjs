@@ -17,15 +17,13 @@ module.exports=async function verify(wc,reopen,file) {
   await run(`
     if ($('#tm-hub').hidden !== false) throw Error('Expected default hub view')
     if (!$('.agent-card.st-green') || !$('.agent-card.st-gray')) throw Error('Expected green and gray agent cards')
-    if($('.hub-tools').open||$('.agent-card').getClientRects().length)throw Error('Routine controls should start folded')
+    const cardHeights=[...document.querySelectorAll('.agent-card')].map(el=>el.getBoundingClientRect().height)
+    if (cardHeights.length<2 || !cardHeights.every(h=>Math.abs(h-224)<=2)) throw Error('Fixed card height mismatch: '+JSON.stringify(cardHeights))
+    if(!$('.hub-tools')||!$('.agent-card').getClientRects().length)throw Error('Routine controls should always be visible')
     const syncLink=$('.hub-sync-link')
     if(!syncLink?.offsetWidth||syncLink.scrollWidth>syncLink.clientWidth+1)throw Error('Sync status missing or clipped')
     click('showSyncSettings')
-    if(!$('.hub-tools').open||!$('#hub-sync-settings').contains(document.activeElement))throw Error('Sync settings keyboard focus')
-    $('.hub-tools summary').click()
-    if($('.hub-tools').open)throw Error('Cannot collapse sync settings')
-    $('.hub-tools summary').click()
-    if(!$('.agent-card').getClientRects().length)throw Error('Cannot expand project tools')
+    if(!$('#hub-sync-settings').contains(document.activeElement))throw Error('Sync settings keyboard focus')
     click('deepReview')
     if(!$('#deep-apply')||$('#deep-ai'))throw Error('Expected offline review')
     $('#deep-apply').click()
@@ -62,7 +60,7 @@ module.exports=async function verify(wc,reopen,file) {
     $('#new-project').value='桌面回读验证'; click('saveProject')
     click('viewCanvas')
     if($('[data-a=materials]'))throw Error('Leaked materials')
-    click('new')
+    click('menu'); click('new')
     $('#tm-title').value='分支逐层展开'
     $('#tm-branch').value='记忆画布 / 层级布局'
     click('review')
@@ -78,7 +76,7 @@ module.exports=async function verify(wc,reopen,file) {
     if($('.hub-node') || !$('.tree-path').textContent.includes('记忆画布'))throw Error('Subtree focus')
     click('treeOverview')
     click('undo')
-    click('import'); $('#tm-text').value='用户：参赛案例 使用离线模式'+ '。'.repeat(12000)
+    click('menu'); click('import'); $('#tm-text').value='用户：参赛案例 使用离线模式'+ '。'.repeat(12000)
     click('addChat'); click('acceptChat')
     click('card:material_index')
     if(!$('#tm-source #material-list')?.textContent.includes('使用离线模式'))throw Error('Missing automatic collection')
@@ -91,7 +89,7 @@ module.exports=async function verify(wc,reopen,file) {
     if(!swatch||getComputedStyle(swatch,'::before').backgroundColor!==getComputedStyle(card.querySelector('.tag')).backgroundColor)throw Error('Incorrect state legend')
     const rect=key.getBoundingClientRect()
     if(rect.height<=0||rect.top<0||rect.right>innerWidth||rect.bottom>$('.zoom').getBoundingClientRect().top)throw Error('Legend out of bounds')
-    click('canvasReview')
+    click('syncAndOrganize')
     if(!$('#deep-apply')||!$('#deep-select-all'))throw Error('Canvas review or select-all missing')
     const deepDlg = $('#tm-dialog')
     if(deepDlg.scrollWidth > deepDlg.clientWidth + 2)throw Error('Canvas review horizontal overflow')
@@ -115,17 +113,8 @@ module.exports=async function verify(wc,reopen,file) {
   await reopen()
   assert.ok(await run(`click('card:${Object.keys(p.cards)[0]}');click('trace');return $('#tm-source').textContent.includes('。'.repeat(12000))`))
   assert.ok(await run("return (await window.threadmindDesktop.ai('/api/ai/status')).ok"))
-  assert.ok(await run(`
-    click('recall')
-    $('#recall-task').value='离线模式'
-    $('#recall-form').requestSubmit()
-    for(let i=0;i<100&&!$('#recall-list button');i++) await new Promise(r=>setTimeout(r,20))
-    if(!$('#recall-list button'))throw Error($('#recall-status').textContent)
-    const ok=$('#recall-list details').textContent.includes('使用离线模式')
-    $('#recall-list button').click()
-    return ok && !$('#tm-source').hidden
-  `))
-  console.log('Desktop task recall, evidence and canvas navigation OK')
+  assert.ok(await run("return !$('[data-a=\"recall\"]')"))
+  console.log('Recall UI removed OK')
   const transfer=await run(`
     let captured
     const original=HTMLAnchorElement.prototype.click
@@ -165,7 +154,7 @@ module.exports=async function verify(wc,reopen,file) {
     $('#new-project').value='动态主题检查'
     $('#new-topics').value=Array.from({length:12},(_,i)=>'项目的第'+(i+1)+'个长名称主题').join('\\n')
     click('saveProject');click('viewCanvas')
-    click('import')
+    click('menu'); click('import')
     $('#tm-text').value=Array.from({length:13},(_,i)=>'用户：想法 '+i).join('\\n')
     click('addChat')
     document.querySelectorAll('#tm-review select').forEach((el,i)=>el.value=String(Math.min(i,11)))
@@ -217,24 +206,15 @@ module.exports=async function verify(wc,reopen,file) {
   assert.equal(syncObserved.canvasVisible, true)
   assert.equal(syncObserved.scale, '120%')
   console.log('Realtime external MCP write -> watcher push -> canvas auto-refresh OK')
-  // Cross-conversation sub-branch discovery drawer & modal regression
-  const branchUi = await run(`
-    click('discoverBranches')
-    const hasModal = !!$('#branch-prop-list')
-    click('dismiss')
-    click('topic:0')
-    const hasTopicDrawer = !$('#tm-source').hidden && $('#tm-source').textContent.includes('子分支与独立进度')
-    click('closeSource')
-    return { hasModal, hasTopicDrawer }
-  `)
-  assert.deepEqual(branchUi, { hasModal: true, hasTopicDrawer: true })
-  console.log('Canvas sub-branch discovery modal & topic drawer OK')
+  // Canvas unified syncAndOrganize button regression
   const canvasSync = await run(`
-    const sync = $('.bar [data-a="runIncrementalSync"]')
-    if (!sync?.offsetWidth || sync.textContent !== '同步最近对话') return false
+    const sync = $('.bar [data-a="syncAndOrganize"]')
+    if (!sync?.offsetWidth || sync.textContent !== '同步并整理') return false
     sync.click()
     for (let i = 0; i < 100 && sync.disabled; i++) await new Promise(r => setTimeout(r, 25))
-    return !sync.disabled && !$('#tm-area').hidden && /同步最近对话|请先导入历史对话/.test($('#tm-toast').textContent)
+    const hasReview = !$('#tm-shade').hidden
+    if (hasReview) click('dismiss')
+    return !sync.disabled && !$('#tm-area').hidden && hasReview
   `)
   assert.equal(canvasSync, true)
   // Sync workspaces manager modal E2E regression
@@ -254,20 +234,10 @@ module.exports=async function verify(wc,reopen,file) {
   const wsDel = await run(`
     click('dismiss')
     click('showSyncSettings')
-    const history=()=> $('[data-sync-history]')?.textContent
-    const before=history()
+    const sub=()=> $('#hub-sync-settings .sync-capsule-sub')?.textContent || ''
     $('#hub-sync-settings [data-a="runIncrementalSync"]').click()
-    for(let i=0;i<100 && history()===before;i++) await new Promise(r=>setTimeout(r,25))
-    if(!history()?.includes('手动') || history()===before) throw Error('Missing local sync counts')
-    const originalClick=HTMLAnchorElement.prototype.click
-    let report
-    try {
-      HTMLAnchorElement.prototype.click=function(){report=this}
-      click('exportSyncReport')
-    } finally {HTMLAnchorElement.prototype.click=originalClick}
-    if(report?.download!=='思绪-同步记录.csv') throw Error('Missing sync export')
-    const csv=await (await fetch(report.href)).text()
-    if(csv.trim().split(String.fromCharCode(10)).length!==8 || csv.includes('ExtraWorkspace') || !csv.includes('自动完成且有匹配')) throw Error('Invalid sync report')
+    for(let i=0;i<100 && !sub().includes('最新同步');i++) await new Promise(r=>setTimeout(r,25))
+    if(!sub().includes('最新同步')) throw Error('Missing latest sync timestamp')
     click('manageSyncWorkspaces')
     $('.sync-ws-del').click()
     for (let i = 0; i < 40 && $('#sync-ws-extra')?.textContent.includes('D:/Demo/ExtraWorkspace'); i++) {
@@ -365,7 +335,6 @@ module.exports=async function verify(wc,reopen,file) {
     checkDark('rail foot btn', '.rail-foot button')
     // Collaboration overview
     click('viewHub')
-    if(!$('.hub-tools').open)$('.hub-tools summary').click()
     checkDark('hub hero', '.hub-hero')
     checkDark('hub agent card', '.agent-card')
     if ($('.sync-capsule')) checkDark('sync capsule', '.sync-capsule')
@@ -485,7 +454,7 @@ module.exports=async function verify(wc,reopen,file) {
     $('#new-topics').value=['产品定位','产品开发','比赛准备'].join('\\n')
     click('saveProject');click('viewCanvas')
     const addIdea=(topic,branch,title)=>{
-      click('new')
+      click('menu'); click('new')
       $('#tm-title').value=title
       $('#tm-topic').value=String(topic)
       $('#tm-branch').value=branch
@@ -574,7 +543,7 @@ module.exports=async function verify(wc,reopen,file) {
     click('menu');click('onboarding')
     if(!$('.onboard-modal')||$('#tm-dialog').scrollWidth>$('#tm-dialog').clientWidth+2)throw Error('Onboarding modal invalid or overflow')
     click('dismiss')
-    click('stages')
+    click('menu');click('onboarding');click('stages')
     if(!$('#tm-dialog').textContent.includes('项目进展'))throw Error('Stages modal missing content')
     click('dismiss')
   `)

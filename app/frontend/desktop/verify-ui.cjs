@@ -9,8 +9,7 @@ module.exports=async function verifyUI(wc,run,folder) {
     ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],['settings','menu'],
     ['onboard','onboarding'],['stages','stages'],['inbox','inbox'],['health','memoryHealth'],
     ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['agent-memory','agentTab:memory'],['mcp','mcpGuide'],['canvas','viewCanvas'],
-    ['new','new'],['import','import'],['sessions','agents'],['organize','canvasReview'],
-    ['branches','discoverBranches'],['recall','recall'],['model','aiConfig'],['backup','workspaceBackup']
+    ['organize','syncAndOrganize'],['model','aiConfig'],['backup','workspaceBackup']
   ]
   const problems=[]
   try{
@@ -40,11 +39,25 @@ module.exports=async function verifyUI(wc,run,folder) {
             !el.innerText.trim()&&!el.title&&!el.getAttribute('aria-label')).length
           return {diff,broken,modal,title:main.querySelector('h3,h2,h1')?.textContent?.slice(0,18)}
         `)
+        if (name==='overview') {
+          const info=await run(`
+            const cards=[...document.querySelectorAll('.agent-card')]
+            return cards.map(el=>({w:el.offsetWidth,h:el.getBoundingClientRect().height,name:el.querySelector('.agent-name')?.textContent}))
+          `)
+          assert.ok(info.every(c=>c.w>0 && Math.abs(c.h-224)<=2), 'Agent cards must share fixed height at '+width+': '+JSON.stringify(info))
+        }
         if (name==='canvas') {
           assert.equal(await run(`
             const actions=[...document.querySelectorAll('.bar > button')].filter(el=>el.offsetWidth)
-            return new Set(actions.map(el=>el.offsetTop)).size
-          `),1,'Split canvas actions at '+width)
+            return actions.length===1 && actions[0].dataset.a==='syncAndOrganize'
+          `),true,'Canvas top bar must only have syncAndOrganize at '+width)
+          assert.ok(await run(`
+            const right=$('#tm-nav .nav-right')
+            return !!right?.querySelector('[data-a="home"]') && !!right?.querySelector('[data-a="treeDirection"]')
+          `),'Reset view and layout toggle must be on the right side at '+width)
+          assert.ok(await run(`
+            return [...document.querySelectorAll('#tm-nodes .topic')].every(el=>!/会话\\s*$/.test(el.textContent.replace(/\\d+.*$/,'')))
+          `),'Canvas must not show Agent session pseudo-topics')
           await new Promise(resolve=>setTimeout(resolve,500))
           assert.ok(await run(`
             const box=$('#tm-area').getBoundingClientRect()

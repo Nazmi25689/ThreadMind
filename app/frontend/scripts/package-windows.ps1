@@ -1,4 +1,4 @@
-param([switch]$KeepOlder)
+﻿param([switch]$KeepOlder)
 $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $root=Join-Path (Resolve-Path '../..') 'releases'

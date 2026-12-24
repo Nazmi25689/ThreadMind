@@ -188,7 +188,7 @@ module.exports=async function verifyBindings(run,read,reopen,dir) {
     assert.deepEqual(current().topics,[...previousTopics,'新进展'])
     assert.equal(Object.values(current().cards).at(-1).c,previousTopics.length)
     await run(wait+`
-      click('canvasReview')
+      click('syncAndOrganize')
       $('#deep-ai').click()
       await wait('#deep-status','AI 核对')
       click('dismiss')

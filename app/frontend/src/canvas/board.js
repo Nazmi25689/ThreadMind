@@ -5,7 +5,7 @@ import { installQuestions } from './project-ask.js'
 import { buildTree, arrangeTree } from './tree-layout.js'
 import {materials,ensureMaterialCard} from './materials.js'
 import {reviewBatch,localReview,applyReview} from './review-cards.js'
-import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown} from './agent-import.js'
+import {blankProject,inspectSession,ingest,asMarkdown,AGENT_STATUSES,ensureProjectAgents,getPendingRange,buildHandoffMarkdown,isAgentSessionTopic} from './agent-import.js'
 import {filterRows,mapIdeas} from './local-filter.js'
 import { conversations } from './conversations.js'
 import { classifyCard, candidates, addIdeas, states, sensitiveLines, normalizeCardState } from './memory.js'
@@ -347,7 +347,6 @@ function notify(msg) {
 }
 
 const desktop = window.threadmindDesktop
-if(desktop?.recall) $('[data-a=recall]').hidden=false
 if(desktop?.antigravity) $('[data-a=agents]').hidden=false
 const storageLabel = desktop ? '本机 SQLite 存储' : '仅保存在当前浏览器'
 const sourceIds = new WeakMap()
@@ -1007,7 +1006,54 @@ function drawColorKey(){
 }
 let lastNativeTheme = ''
 function viewButtons() {
-  return btn('back', ico('left') + '返回', 'paper') + btn('home', '重置视角', 'paper')
+  return btn('back', ico('left') + '返回', 'paper')
+}
+function ensureBackButton() {
+  const left = $('#tm-nav .nav-left')
+  if (left && !left.querySelector('[data-a=back]')) {
+    left.insertAdjacentHTML('afterbegin', viewButtons())
+  }
+}
+function canvasTopicView(p, projectIdx) {
+  const rawTopics = projectTopics(p, projectIdx)
+  const rawCards = p?.cards || {}
+  const kept = []
+  const oldToNew = new Map()
+  rawTopics.forEach((name, idx) => {
+    if (!isAgentSessionTopic(name)) {
+      oldToNew.set(idx, kept.length)
+      kept.push(name)
+    }
+  })
+  if (!kept.length) {
+    kept.push('未分类')
+    rawTopics.forEach((_, idx) => oldToNew.set(idx, 0))
+  }
+  const matchTopic = (card) => {
+    const low = `${card.title || ''} ${card.summary || ''}`.toLowerCase()
+    let best = 0, score = 0
+    for (let i = 0; i < kept.length; i++) {
+      const tl = String(kept[i] || '').toLowerCase()
+      let s = 0
+      if (tl && low.includes(tl)) s += 6
+      const grams = tl.replace(/\s+/g, '')
+      for (let g = 0; g + 2 <= grams.length; g++) {
+        if (low.includes(grams.slice(g, g + 2))) s += 2
+      }
+      if (s > score) { score = s; best = i }
+    }
+    return best
+  }
+  const filteredCards = {}
+  for (const [id, c] of Object.entries(rawCards)) {
+    if (!c || c.type === '会话') continue
+    const mapped = oldToNew.has(c.c) ? oldToNew.get(c.c) : matchTopic(c)
+    filteredCards[id] = mapped === c.c ? c : { ...c, c: mapped }
+  }
+  const validEdges = (p.edges || []).filter(
+    ([a, b]) => (filteredCards[a] || isTopic(a, kept)) && filteredCards[b],
+  )
+  return { topics: kept, cards: filteredCards, edges: validEdges }
 }
 function updateZoomControls() {
   $('[data-a=minus]').disabled = v.z <= 60
@@ -1039,7 +1085,7 @@ function zoomAt(z, x = zoomOriginX + v.x, y = zoomOriginY + v.y) {
   v.z = z
   paintStage()
   updateZoomControls()
-  if (!$('#tm-nav [data-a=back]')) $('#tm-nav').insertAdjacentHTML('afterbegin',viewButtons())
+  if (!$('#tm-nav [data-a=back]')) ensureBackButton()
 }
 function draw() {
   W = root.clientWidth || 736
@@ -1071,11 +1117,10 @@ function draw() {
   const hubEl = $('#tm-hub')
   if (hubEl) hubEl.hidden = isCanvas
   $('.bar').hidden = !isCanvas
-  const syncButton = $('.bar [data-a="runIncrementalSync"]')
+  const syncButton = $('.bar [data-a="syncAndOrganize"]')
   if (syncButton) {
-    syncButton.hidden = !desktop?.scanBound
     syncButton.disabled = syncingIncremental===project()
-    syncButton.textContent = syncingIncremental===project() ? '正在同步对话…' : '同步最近对话'
+    syncButton.textContent = syncingIncremental===project() ? '正在同步并整理…' : '同步并整理'
   }
   const enteringCanvas = isCanvas && area.hidden
   area.hidden = !isCanvas
@@ -1107,10 +1152,17 @@ function draw() {
   // The project rail is outside the drawable viewport.
   W=area.clientWidth||W
   mobile=W<Math.max(695,base*45)
+  const viewData = canvasTopicView(project(), v.p)
+  topics = viewData.topics
+  const viewCards = viewData.cards
   $('#tm-nav').innerHTML =
-    views.length || v.id || v.topic >= 0 || v.z !== 100 || v.x || v.y || v.search
-      ? viewButtons()
-      : ''
+    '<div class="nav-left">' +
+      (views.length || v.id || v.topic >= 0 || v.z !== 100 || v.x || v.y || v.search ? viewButtons() : '') +
+    '</div>' +
+    '<div class="nav-right">' +
+      btn('home', '重置视角', 'paper') +
+      btn('treeDirection', horizontalTree() ? '左右布局 ⇄' : '上下布局 ⇅', 'paper', 'title="切换上下或左右布局"') +
+    '</div>'
   if (q.value !== v.query) q.value = v.query
   updateComposer()
   nodes.replaceChildren()
@@ -1119,11 +1171,11 @@ function draw() {
   shown = []
   drawColorKey(topics)
   const groups = topics.map((_, i) =>
-    Object.keys(cards())
-      .filter((k) => cards()[k].c === i)
+    Object.keys(viewCards)
+      .filter((k) => viewCards[k].c === i)
       .sort((a, b) => {
-        const ba = String(cards()[a]?.branch || '')
-        const bb = String(cards()[b]?.branch || '')
+        const ba = String(viewCards[a]?.branch || '')
+        const bb = String(viewCards[b]?.branch || '')
         if (ba && bb && ba !== bb) return ba.localeCompare(bb, 'zh-CN')
         if (ba && !bb) return -1
         if (!ba && bb) return 1
@@ -1131,9 +1183,7 @@ function draw() {
       }),
   )
   const simple = false
-  const edges = project().edges.filter(
-    ([a, b]) => (cards()[a] || isTopic(a,topics)) && cards()[b],
-  )
+  const edges = viewData.edges
   const add = (id, x, y, w, sz) => {
     if (id === 'hub') {
       const el = document.createElement('button')
@@ -1202,7 +1252,7 @@ function draw() {
     layout.push(n)
     return n
   }
-  tree = buildTree(topics, groups, cards(), edges, projectPaths(cards(),groups))
+  tree = buildTree(topics, groups, viewCards, edges, projectPaths(viewCards,groups))
   orderBranches(tree)
   pop()
   const horizontal = horizontalTree()
@@ -1233,11 +1283,12 @@ function draw() {
 
   const path = []
   for (let n = tree.all.get(v.id)?.parent || focused || tree.all.get('t'+v.topic); n; n = n.parent) path.unshift(n)
-  const nav = $('#tm-nav')
-  nav.insertAdjacentHTML('beforeend',
-    btn('treeDirection', horizontal ? '左右布局 ⇄' : '上下布局 ⇅', 'paper', 'title="切换上下或左右布局"') +
-    (focused && !v.detail ? btn('treeOverview','返回全景','paper') : '') +
-    (focused && path.length ? '<span class="tree-path">'+path.map(n=>n.kind==='branch'||n.kind==='topic'?btn('treeFocus:'+n.id,esc(n.title),'green'):esc(project().name)).join('　/　')+'</span>' : ''))
+  const navLeft = $('#tm-nav .nav-left')
+  if (navLeft) {
+    navLeft.insertAdjacentHTML('beforeend',
+      (focused && !v.detail ? btn('treeOverview','返回全景','paper') : '') +
+      (focused && path.length ? '<span class="tree-path">'+path.map(n=>n.kind==='branch'||n.kind==='topic'?btn('treeFocus:'+n.id,esc(n.title),'green'):esc(project().name)).join('　/　')+'</span>' : ''))
+  }
   const sz = base * (mobile ? .95 : 1)
   function mount(item) {
     const {id,kind,topic,title} = item
@@ -1846,6 +1897,16 @@ function menu() {
           '<button type="button" class="menu-row" data-a="topics">' +
             '<span class="menu-row-main">管理当前主题</span>' +
             '<span class="menu-row-meta">' + topicCount + ' 个板块</span>' +
+            '<span class="menu-row-arrow">›</span>' +
+          '</button>' +
+          '<button type="button" class="menu-row" data-a="import">' +
+            '<span class="menu-row-main">导入文字对话</span>' +
+            '<span class="menu-row-meta">粘贴或导入本地记录</span>' +
+            '<span class="menu-row-arrow">›</span>' +
+          '</button>' +
+          '<button type="button" class="menu-row" data-a="new">' +
+            '<span class="menu-row-main">新建想法卡片</span>' +
+            '<span class="menu-row-meta">手动添加单条记忆</span>' +
             '<span class="menu-row-arrow">›</span>' +
           '</button>' +
           '<button type="button" class="menu-row" data-a="projectPrivacy">' +
@@ -2854,13 +2915,10 @@ function renderHub() {
     })
   } else {
     const same=hub.querySelector('.hub-overview')?.dataset.project===String(project().id||project().name)
-    const open=same&&hub.querySelector('.hub-tools')?.open
     const focus=same&&hub.contains(document.activeElement)?document.activeElement:null
     const action=focus?.dataset.a
-    const summary=focus?.matches('.hub-tools>summary')
     hub.innerHTML = renderOverviewScreen({ project: project(), desktop, syncingIncremental:syncingIncremental===project(), scanError:syncProblems.get(project()), customAgents: cachedCustomAgents })
-    if(open)hub.querySelector('.hub-tools').open=true
-    const target=summary?hub.querySelector('.hub-tools>summary'):action&&
+    const target=action&&
       [...hub.querySelectorAll('button[data-a]')].find(btn=>btn.dataset.a===action&&btn.getClientRects().length)
     if(target) (target.disabled?hub.querySelector('.hub-sync-link'):target)?.focus({preventScroll:true})
   }
@@ -3280,9 +3338,10 @@ async function runProjectIncrementalSync({ silent = false, target = project(), p
     syncingIncremental = null
     if ((!silent || project()===pRef) && !syncPaused()) draw()
     else {
-      for (const button of root.querySelectorAll('[data-a="runIncrementalSync"]:disabled')) {
+      for (const button of root.querySelectorAll('[data-a="runIncrementalSync"]:disabled, [data-a="syncAndOrganize"]:disabled')) {
         button.disabled = false
         if (button.textContent==='正在同步对话…') button.textContent = '同步最近对话'
+        if (button.textContent==='正在同步并整理…') button.textContent = '同步并整理'
       }
     }
   }
@@ -3807,8 +3866,22 @@ function act(action) {
       return applyEdit()
     case 'deepReview': return openDeepReview()
     case 'canvasReview': return openDeepReview(true)
+    case 'syncAndOrganize': {
+      if (syncingIncremental === project()) return notify('正在同步，请稍候')
+      if (desktop?.scanBound) {
+        const p = project()
+        const providers = ['codex', 'antigravity', 'workbuddy', ...(cachedCustomAgents || []).filter(a => a.sessionsDir).map(a => a.id)]
+        const hasBound = providers.some(id => {
+          const b = getBoundWorkspaces(p, id)
+          return b.workspacePaths.length > 0 || b.sessionIds.length > 0
+        })
+        if (hasBound) {
+          return runProjectIncrementalSync({ silent: false }).then(() => openDeepReview(true))
+        }
+      }
+      return openDeepReview(true)
+    }
     case 'discoverBranches': return openDiscoverBranches()
-    case 'recall': return openRecall()
     case 'viewHub':
       return go({ screen: 'hub' }, false)
     case 'viewCanvas':
@@ -4054,9 +4127,8 @@ function act(action) {
     case 'showSyncSettings': {
       const panel=$('#hub-sync-settings')
       if(!panel)return
-      panel.closest('details').open=true
       const target=panel.querySelector('[data-setup]')||panel.querySelector('[data-a="toggleAutoSync"]')
-      target.focus({preventScroll:true})
+      target?.focus({preventScroll:true})
       panel.scrollIntoView({block:'nearest'})
       return
     }
@@ -4495,7 +4567,7 @@ function finish(e) {
   if (!d.id) {
     views.push(d.old)
     if (views.length > 80) views.shift()
-    if (!$('#tm-nav [data-a=back]')) $('#tm-nav').insertAdjacentHTML('afterbegin', viewButtons())
+    if (!$('#tm-nav [data-a=back]')) ensureBackButton()
     clearTimeout(zoomSaveTimer)
     zoomSaveTimer = setTimeout(() => { if (!drag) save() }, 350)
     return
@@ -5575,93 +5647,6 @@ new ResizeObserver(() => {
 }).observe(root)
 
 
-
-function openRecall(){
-  const owner=project()
-  modal('recall','按任务找记忆',
-    '<p class="dim">仅搜索「'+esc(owner.name)+'」的卡片及直接关联。待复核和历史内容仅供参考。</p>'+
-    '<form id="recall-form" class="row"><input id="recall-task" aria-label="当前任务" placeholder="例如，继续优化画布" maxlength="500" required>'+
-    '<button type="submit" class="solid">离线查找</button></form>'+
-    '<p class="dim" id="recall-status" role="status"></p><div id="recall-results"></div>','agent-panel')
-  const task=$('#recall-task'),status=$('#recall-status'),results=$('#recall-results')
-  let rev=0
-  const current=n=>task.isConnected&&n===rev&&owner===project()
-  task.oninput=()=>{rev++;results.replaceChildren();status.textContent=''}
-  const labels={redline:'已锁定',history:'历史',pending:'待确认',review:'待复核',consensus:'有效'}
-  function row(c){
-    const tag=[labels[c.bucket],c.state,c.topic].filter(Boolean)
-    const why=c.reason|| (c.via?'关联 · '+c.via.relation+' · '+(owner.cards[c.via.from]?.title||''):c.matched?.join('、'))
-    return '<article class="recall-item"><div class="dim">'+esc([...new Set(tag)].join(' · '))+'</div>'+
-      '<button type="button" class="green" data-recall="'+esc(c.id)+'">'+esc(c.title)+'</button>'+
-      '<p>'+esc(c.summary)+'</p>'+(why?'<small>'+esc(why)+'</small>':'')+
-      (c.reason?'<small>点击标题查看卡片与出处</small>':c.evidence?.length?'<details><summary>查看原话摘录 · '+c.evidence.length+'</summary>'+
-        c.evidence.map(x=>'<small>'+esc(x.session)+' · 第 '+x.line+' 条 '+esc(x.meta)+'</small><p>'+esc(x.quote)+(x.truncated?'…':'')+'</p>').join('')+'</details>':
-        '<small> · 暂无可用原话</small>')+'</article>'
-  }
-  results.addEventListener('click',e=>{
-    const b=e.target.closest('[data-recall]')
-    if(!b||owner!==project()||!Object.hasOwn(owner.cards,b.dataset.recall))return
-    closeDialog()
-    go({screen:'canvas',multi:false,box:false},false)
-    focus(b.dataset.recall)
-  })
-  task.form.onsubmit=async event=>{
-    event.preventDefault()
-    const n=++rev,query=task.value.trim()
-    results.replaceChildren()
-    if(!query){status.textContent='请输入任务。';return}
-    status.textContent='正在查找…'
-    try{
-      const data=await desktop.recall(owner.id||owner.name,query)
-      if(!current(n))return
-      if(data.overflow){status.textContent=data.overflow;return}
-      if(data.error||data.project!==owner.name||data.projectId!==owner.id){status.textContent=data.error||'项目已变化，请刷新后重试。';return}
-      const {matches,constraints,goals,progress,total}=data
-      status.textContent=total?'找到 '+total+' 条，显示 '+matches.length+' 条。点标题回到画布。':'没有匹配的卡片。可换关键词，或在原文中搜索。'
-      const warnings=[data.warning,data.limitWarning,data.coverage?.advice].filter(Boolean)
-      const extra=(data.supplements||[]).map(c=>({...c,evidence:[]}))
-      const jump=id=>Object.hasOwn(owner.cards,id)?'<button type="button" class="outline" data-recall="'+esc(id)+'">'+esc(owner.cards[id].title)+'</button>':''
-      results.innerHTML=(data.projectLimits?.length?'<h4>项目红线</h4>'+data.projectLimits.map(s=>'<p>'+esc(s)+'</p>').join(''):'')+
-        warnings.map(s=>'<p class="dim">'+esc(s)+'</p>').join('')+
-        (extra.length?'<h4>自动补读</h4>'+extra.map(row).join(''):'')+
-        (data.coverage?.remaining?.length?'<h4>仍需核对</h4>'+data.coverage.remaining.map(jump).join(''):'')+
-        (data.lexicalAlternatives?.length?'<details><summary>关键词备选</summary>'+data.lexicalAlternatives.map(c=>jump(c.id)).join('')+'</details>':'')+
-        (constraints.length?'<h4>有效约束与锁定项</h4>'+constraints.map(row).join(''):'')+
-        (goals.length||progress.length?'<details><summary>项目目标与进度</summary>'+goals.map(row).join('')+
-          progress.map(a=>'<p>'+esc(a.agent)+' · '+esc(a.task)+'</p>').join('')+'</details>':'')+
-        (matches.length?'<h4>任务相关记忆</h4>':'')+'<div id="recall-options"></div><div id="recall-list">'+matches.map(row).join('')+'</div>'
-      if(!isAiReady()||matches.length<2)return
-      const candidates=matches.map(c=>({title:String(c.title||'').slice(0,100),summary:String(c.summary||'').slice(0,240)}))
-      const options=$('#recall-options'),list=$('#recall-list')
-      if(sensitiveLines([query,...candidates.flatMap(c=>[c.title,c.summary])]).length){
-        options.textContent='可能含敏感信息，仅显示离线结果。'
-        return
-      }
-      options.innerHTML='<details><summary>可选 · AI 排序</summary><p>仅发送任务和下列候选标题、摘要给 '+esc(activeModelName())+'。请先核对。</p>'+
-        '<pre>'+esc([query,...candidates.map(c=>c.title+'\n'+c.summary)].join('\n\n'))+'</pre>'+
-        '<button type="button" class="outline">发送并重新排序</button></details>'
-      const send=options.querySelector('button')
-      send.onclick=async()=>{
-        if(!current(n)||!isAiReady())return
-        send.disabled=true
-        status.textContent='正在排序…'
-        try{
-          const res=await aiRequest('/api/ai/rank',{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({task:query,candidates,apiConfig:getApiPayload()})})
-          const out=await res.json()
-          if(!current(n))return
-          if(!out.ok)throw Error()
-          list.innerHTML=out.order.map(i=>row(matches[i])).join('')
-          status.textContent='已按 AI 建议排序。卡片内容和状态保持原样。'
-          options.innerHTML='<button class="green" type="button">恢复离线顺序</button>'
-          options.querySelector('button').onclick=()=>task.form.requestSubmit()
-        }catch{
-          if(current(n)){status.textContent='排序失败，已保留离线结果。';send.disabled=false}
-        }
-      }
-    }catch{if(current(n))status.textContent='读取失败，请检查项目是否已保存。'}
-  }
-}
 
 function normalizeWsPath(p) {
   return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').replace(/^([a-z]):/i, (_, d) => d.toUpperCase() + ':')

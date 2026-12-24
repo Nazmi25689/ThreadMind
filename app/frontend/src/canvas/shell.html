@@ -12,7 +12,6 @@
         <div class="rail-heading">当前项目</div>
         <button type="button" class="rail-item" data-a="viewHub"><span class="rail-label">协作总览</span></button>
         <button type="button" class="rail-item" data-a="viewCanvas"><span class="rail-label">记忆画布</span></button>
-        <button type="button" class="rail-item" hidden data-a="recall"><span class="rail-label">按任务找记忆</span></button>
       </nav>
 
       <nav class="rail-section" aria-label="已连接 Agent">
@@ -38,12 +37,7 @@
           <label class="search"><span id="tm-mag"></span><input id="tm-q" type="search" placeholder="搜索想法、主题或原话" aria-label="搜索想法、主题或原话" autocomplete="off" maxlength="60"></label>
           <div id="tm-results" class="paper" hidden></div>
         </div>
-        <button type="button" class="outline" data-a="runIncrementalSync" hidden title="同步当前项目已绑定的工作区和会话，保留自动同步设置">同步最近对话</button>
-        <button class="outline" data-a="stages">项目阶段</button>
-        <button class="outline" data-a="discoverBranches">发现分支</button>
-        <button class="solid" data-a="canvasReview">一键整理</button>
-        <button class="outline" data-a="import">＋ 添加对话</button>
-        <button class="solid" data-a="new">＋ 新想法</button>
+        <button type="button" class="solid" data-a="syncAndOrganize" title="同步最新对话并打开整理面板">同步并整理</button>
       </header>
 
       <main id="tm-hub" aria-label="模块化工作区内容"></main>
@@ -79,11 +73,6 @@
           </div>
         </div>
         <section id="project-ask" aria-label="问思绪">
-          <div id="ask-panel" class="paper" hidden>
-            <div class="row"><strong>问思绪</strong><button type="button" class="push" id="ask-examples">常见问题</button><button type="button" id="ask-new">新对话</button><button type="button" id="ask-close" aria-label="收起问答">×</button></div>
-            <div id="ask-prompts"></div><div id="ask-content" aria-live="polite"></div>
-            <small id="ask-status" class="dim"></small>
-          </div>
           <form id="ask-form" class="paper">
             <input id="ask-input" aria-label="向思绪提问" aria-controls="ask-panel" placeholder="问思绪，项目进展到哪了？" maxlength="500" autocomplete="off">
             <button type="submit" class="solid">发送</button>
@@ -103,6 +92,27 @@
         </div>
       </footer>
     </div>
+  </div>
+  <div id="ask-modal" hidden>
+    <section id="ask-panel" class="paper" role="dialog" aria-modal="true" aria-label="问思绪" hidden>
+      <div class="ask-head">
+        <strong>问思绪</strong>
+        <button type="button" class="push outline" id="ask-examples">常见问题</button>
+        <button type="button" class="outline" id="ask-new">新对话</button>
+        <button type="button" class="outline" id="ask-close" aria-label="关闭问答">×</button>
+      </div>
+      <div id="ask-body">
+        <div id="ask-prompts"></div>
+        <div id="ask-content" aria-live="polite"></div>
+      </div>
+      <div class="ask-foot">
+        <form id="ask-modal-form">
+          <input id="ask-modal-input" aria-label="继续向思绪提问" placeholder="输入问题，按 Enter 发送…" maxlength="500" autocomplete="off">
+          <button type="submit" class="solid" id="ask-modal-submit">发送</button>
+        </form>
+        <small id="ask-status" class="dim"></small>
+      </div>
+    </section>
   </div>
   <div id="tm-shade" hidden><section class="paper" id="tm-dialog" role="dialog" aria-modal="true"></section></div>
   <div id="tm-toast" role="status" aria-live="polite"></div>

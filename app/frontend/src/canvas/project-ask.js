@@ -2,20 +2,41 @@ import {collectEvidence,questions} from './question-evidence.js'
 import {sensitiveLines} from './memory.js'
 
 export function installQuestions({$,esc,project,selected,model,ask,act}) {
-  const box=$('#project-ask'), panel=$('#ask-panel'), input=$('#ask-input'), content=$('#ask-content')
-  const form=$('#ask-form'), submit=form.querySelector('button')
+  const box=$('#project-ask')
+  const modal=$('#ask-modal')
+  const panel=$('#ask-panel')
+  const body=$('#ask-body') || panel
+  const input=$('#ask-input')
+  const form=$('#ask-form')
+  const submit=form.querySelector('button')
+  const modalInput=$('#ask-modal-input') || input
+  const modalForm=$('#ask-modal-form') || form
+  const modalSubmit=$('#ask-modal-submit') || submit
+  const content=$('#ask-content')
   let owner, turns=[], busy=false, generation=0
+
+  function setOpen(open){
+    if(modal) modal.hidden=!open
+    panel.hidden=!open
+  }
+  function isOpen(){
+    return modal ? !modal.hidden : !panel.hidden
+  }
   function status(){
     $('#ask-status').textContent=owner.localOnly?'仅本地 · 不发送项目资料':model()?
       model()+' · 发送时附带相关项目摘录及最近 3 轮问答':'尚未接入模型'
     submit.disabled=busy
-    input.placeholder=turns.length?'继续追问…':'问思绪，项目进展到哪了？'
+    modalSubmit.disabled=busy
+    const hint=turns.length?'继续追问…':'问思绪，项目进展到哪了？'
+    input.placeholder=hint
+    modalInput.placeholder=turns.length?'继续追问，按 Enter 发送…':'输入问题，按 Enter 发送…'
   }
   function clear(){
     generation++
     busy=false
     turns=[]
     input.value=''
+    if(modalInput!==input) modalInput.value=''
     content.replaceChildren()
     status()
   }
@@ -26,11 +47,22 @@ export function installQuestions({$,esc,project,selected,model,ask,act}) {
     $('#ask-prompts').innerHTML=list.map(q=>'<button type="button" class="ask-chip" data-example>'+esc(q)+'</button>').join('')
     $('#ask-prompts').hidden=false
   }
-  function open(){
-    panel.hidden=false
+  function scrollToEnd(){
+    body.scrollTop=body.scrollHeight
+  }
+  function open(focusModal=true){
+    setOpen(true)
     status()
     if(!turns.length) examples()
-    panel.scrollTop=panel.scrollHeight
+    scrollToEnd()
+    if(focusModal && modalInput && modalInput!==input){
+      try { modalInput.focus({preventScroll:true}) } catch { modalInput.focus() }
+    }
+  }
+  function close(){
+    setOpen(false)
+    input.blur?.()
+    modalInput.blur?.()
   }
   function render(){
     $('#ask-prompts').hidden=true
@@ -44,31 +76,39 @@ export function installQuestions({$,esc,project,selected,model,ask,act}) {
         (answer||'')+(t.note?'<p class="dim">'+esc(t.note)+'</p>':'')+controls+
         '<div class="ask-proof" hidden></div></div>'
     }).join('')
-    panel.scrollTop=panel.scrollHeight
+    scrollToEnd()
   }
-  async function send(){
-    const question=input.value.trim()
-    if(!question || busy || owner!==project())return open()
-    panel.hidden=false
+  async function send(sourceInput=modalInput){
+    const raw=sourceInput.value.trim() || input.value.trim()
+    if(!raw || busy || owner!==project()) return open(true)
+    setOpen(true)
     const history=turns.filter(t=>t.answers?.length).slice(-3).map(t=>({
       question:t.question,answer:t.answers.map(a=>a.text).join(' ').slice(0,800),
     })).filter(t=>!sensitiveLines([t.answer]).length)
-    const t={question}
+    const t={question:raw}
     turns.push(t)
     input.value=''
+    modalInput.value=''
     if(owner.localOnly)t.note='项目处于仅本地模式。未发送问题或资料。'
     else if(!model()){t.note='请先接入模型，再发送问题。';t.setup=true}
-    else if(sensitiveLines([question]).length)t.note='问题可能包含敏感信息，修改后再发送。'
-    if(t.note){input.value=question;return render()}
+    else if(sensitiveLines([raw]).length)t.note='问题可能包含敏感信息，修改后再发送。'
+    if(t.note){
+      modalInput.value=raw
+      render()
+      if(modalInput!==input){
+        try { modalInput.focus({preventScroll:true}) } catch {}
+      }
+      return
+    }
     const rev=++generation
     busy=true
     t.note='正在思考…'
     render()
     try{
-      const follow=/^(那|它|这|还有|为什么呢|继续|展开|详细|再|具体|然后|上面|刚才)|^.{1,8}$/.test(question)
-      const query=follow && history.length?history.at(-1).question+' '+question:question
+      const follow=/^(那|它|这|还有|为什么呢|继续|展开|详细|再|具体|然后|上面|刚才)|^.{1,8}$/.test(raw)
+      const query=follow && history.length?history.at(-1).question+' '+raw:raw
       t.items=collectEvidence(owner,query,selected())
-      const result=await ask(question,t.items.map(({label,text})=>({label,text})),history)
+      const result=await ask(raw,t.items.map(({label,text})=>({label,text})),history)
       if(rev!==generation || owner!==project())return
       if(!result.ok)throw Error()
       t.answers=result.answers
@@ -77,29 +117,55 @@ export function installQuestions({$,esc,project,selected,model,ask,act}) {
       t.note='没有收到有效回答，请检查模型连接后重试。'
       t.retry=true
     }finally{
-      if(rev===generation){busy=false;render()}
+      if(rev===generation){
+        busy=false
+        render()
+        if(isOpen() && modalInput!==input){
+          try { modalInput.focus({preventScroll:true}) } catch {}
+        }
+      }
     }
   }
-  form.onsubmit=e=>{e.preventDefault();send()}
-  input.onclick=input.onfocus=open
-  $('#ask-close').onclick=()=>{panel.hidden=true}
-  $('#ask-new').onclick=()=>{clear();open();input.focus()}
+  form.onsubmit=e=>{
+    e.preventDefault()
+    if(modalInput!==input && input.value.trim()){
+      modalInput.value=input.value
+      input.value=''
+    }
+    send(modalInput)
+  }
+  if(modalForm!==form){
+    modalForm.onsubmit=e=>{e.preventDefault();send(modalInput)}
+  }
+  input.onclick=input.onfocus=()=>{
+    if(modalInput!==input && input.value && !modalInput.value) modalInput.value=input.value
+    open(true)
+  }
+  $('#ask-close').onclick=close
+  $('#ask-new').onclick=()=>{clear();open(true)}
   $('#ask-examples').onclick=()=>{
-    if($('#ask-prompts').hidden){examples();panel.scrollTop=0}
+    if($('#ask-prompts').hidden){examples();body.scrollTop=0}
     else $('#ask-prompts').hidden=true
   }
-  box.addEventListener('keydown',e=>{
-    if(e.key==='Escape'){e.stopPropagation();panel.hidden=true;input.blur()}
-  })
+  const onEsc=e=>{
+    if(e.key==='Escape' && isOpen()){e.stopPropagation();close()}
+  }
+  box.addEventListener('keydown',onEsc)
+  if(modal) modal.addEventListener('keydown',onEsc)
+  if(modal){
+    modal.addEventListener('pointerdown',e=>{
+      if(e.target===modal) close()
+    })
+  }
   document.addEventListener('pointerdown',e=>{
-    if(!box.contains(e.target))panel.hidden=true
+    if(!box.contains(e.target) && !(modal && modal.contains(e.target))) setOpen(false)
   })
   panel.onclick=e=>{
     const b=e.target.closest('button')
     if(!b || owner!==project())return
-    if(b.hasAttribute('data-example')){if(!busy){input.value=b.textContent;send()}}
-    else if(b.hasAttribute('data-config')){panel.hidden=true;act('aiConfig')}
-    else if(b.dataset.retry!=null){if(!busy){input.value=turns[b.dataset.retry].question;send()}}
+    if(b.hasAttribute('data-example')){if(!busy){modalInput.value=b.textContent;send(modalInput)}}
+    else if(b.hasAttribute('data-config')){close();act('aiConfig')}
+    else if(b.dataset.retry!=null){if(!busy){modalInput.value=turns[b.dataset.retry].question;send(modalInput)}}
     else if(b.dataset.cite){
       const [index,n]=b.dataset.cite.split(':')
       const {label,text,id,k,i}=turns[index].items[n]
@@ -111,7 +177,7 @@ export function installQuestions({$,esc,project,selected,model,ask,act}) {
         (jump?'<button class="green" data-jump="'+esc(jump)+'">'+(id?'定位卡片':'查看原话')+'</button>':'')
       if(!proof.hidden)proof.scrollIntoView?.({block:'nearest'})
     } else if(b.dataset.jump){
-      panel.hidden=true
+      close()
       const [,key,line]=b.dataset.jump.split(':')
       if(line!=null ? owner.chats[key]?.[+line+1] : owner.cards[key])act(b.dataset.jump)
     }
@@ -122,16 +188,17 @@ export function installQuestions({$,esc,project,selected,model,ask,act}) {
         const p=project()
         const same=owner && (p.id ? owner.id===p.id : !owner.id && owner.name===p.name)
         owner=p
-        if(!same){clear();panel.hidden=true}
+        if(!same){clear();setOpen(false)}
       }
       box.hidden=!visible
-      if(!visible)panel.hidden=true
+      if(!visible) setOpen(false)
     },
     invalidate(){
-      const draft=input.value
+      const draft=modalInput.value || input.value
       clear()
       input.value=draft
-      panel.hidden=true
+      if(modalInput!==input) modalInput.value=draft
+      setOpen(false)
     },
   }
 }

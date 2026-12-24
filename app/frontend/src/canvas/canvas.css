@@ -188,9 +188,25 @@
   position: absolute;
   z-index: 4;
   left: 16px;
+  right: 16px;
   margin-top: 12px;
   display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+#tm-shop #tm-nav .nav-left,
+#tm-shop #tm-nav .nav-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  pointer-events: auto;
+}
+#tm-shop #tm-nav .nav-right {
+  margin-left: auto;
+  justify-content: flex-end;
 }
 #tm-shop #tm-area {
   position: relative;

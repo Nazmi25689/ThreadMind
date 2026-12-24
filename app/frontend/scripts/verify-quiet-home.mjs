@@ -28,7 +28,7 @@ assert.deepEqual(project,before)
 const page=renderOverviewScreen({project,desktop:{scanBound:true},scanError:'<失败>'})
 assert.match(page,/需要你决定 · 3 项/)
 assert.match(page,/&lt;失败&gt;/)
-assert.doesNotMatch(page.split('<details class="hub-tools">')[0],/三项待拍板|画布横向|自动获取|无关旧进度/)
+assert.doesNotMatch(page.split('<section class="hub-tools"')[0],/三项待拍板|画布横向|自动获取|无关旧进度/)
 project.cards.current.state='已否决'
 project.cards.inc_issue.state='已否决'
 project.cards.request.state='已确认'
@@ -41,10 +41,10 @@ assert.match(home(),/尚未绑定同步来源/)
 assert.doesNotMatch(home(),/自动同步已开启/)
 project.codex={session1:{chat:0}}
 assert.match(home(),/自动同步已开启/)
-assert.match(home(),/上次检查/)
+assert.match(home(),/最新同步/)
 assert.match(home({syncingIncremental:true}),/正在同步对话/)
 assert.match(home({scanError:'failed'}),/同步未完成/)
 project.syncConfig={enabled:false,lastRunAt:'invalid'}
 assert.match(home(),/自动同步已关闭/)
-assert.doesNotMatch(home(),/Invalid Date|上次检查/)
+assert.doesNotMatch(home(),/Invalid Date|最新同步 1/)
 console.log('Quiet home, explicit requests, live conflicts, history, sync error and preservation OK')

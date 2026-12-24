@@ -38,6 +38,6 @@ for(let i=0;i<7*day;i++){
   }
 }
 assert.equal(processed,added)
-assert.equal(Object.keys(p.cards).length,added+1)
+assert.equal(Object.keys(p.cards).length,added)
 assert.equal(p.syncConfig.lastError,'')
 console.log({cycles:7*day,added,processed,failures,serializedReloads:restarts})

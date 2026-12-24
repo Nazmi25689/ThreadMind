@@ -6,7 +6,7 @@ module.exports=async function verifyMemory(run,read,reopen,dir){
   const current=()=>read().data.projects.at(-1)
   const content='用户：界面采用纯二维画布'
   const upload=(name,text=content)=>`
-    click('import')
+    click('menu'); click('import')
     $('#tm-name').value=${JSON.stringify(name)}
     $('#tm-text').value=${JSON.stringify(text)}
     click('addChat')
@@ -116,7 +116,7 @@ module.exports=async function verifyMemory(run,read,reopen,dir){
     $('#ask-close').click()
     return ok
   `))
-  assert.equal(await run("click('import');return !!document.querySelector('[data-a=organize]')"),false)
+  assert.equal(await run("click('menu');click('import');return !!document.querySelector('[data-a=organize]')"),false)
   assert.equal(await run(`$('#tm-text').value='email: fake@example.invalid';$('#tm-text').oninput();return $('#tm-err').textContent.includes('敏感')`),true)
   // Verify quickState confirm/undo/reopen flow in unified inbox
   const quickId=await run(`click('dismiss');click('menu');click('inbox');click('inbox:1');const btn=$('[data-a^="quickState:"][data-a$=":已确认"]');const id=btn.dataset.a.split(':')[1];btn.closest('details').querySelector('summary').click();btn.click();return id`)

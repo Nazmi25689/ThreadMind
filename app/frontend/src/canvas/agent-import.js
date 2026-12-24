@@ -8,10 +8,16 @@ export const AGENT_STATUSES = {
 }
 
 export function blankProject(name, id) {
-  return { id, name, topics: ['反重力会话'], chats: [], meta: {}, cards: {}, edges: [], history: [], limits: [], pos: {}, agents: {}, organized: {} }
+  return { id, name, topics: ['未分类'], chats: [], meta: {}, cards: {}, edges: [], history: [], limits: [], pos: {}, agents: {}, organized: {} }
 }
 
 const BUILTIN_PROVIDERS = new Set(['antigravity', 'codex', 'workbuddy'])
+
+export function isAgentSessionTopic(name) {
+  const s = String(name || '').trim()
+  if (!s) return false
+  return /^(?:Codex|WorkBuddy|反重力|Antigravity|自定义|.+)\s*会话$/i.test(s)
+}
 
 function providerLabel(provider, displayName = '') {
   if (displayName) return displayName
@@ -65,7 +71,6 @@ export function inspectSession(p, session, provider = 'antigravity', displayName
 // Never mutate previously committed arrays. Undo and SQLite snapshots share their identity.
 export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider = 'antigravity', workspacePath = '', displayName = '') {
   const changes = []
-  const label = providerTopicLabel(provider, displayName)
   for (const session of sessions) {
     const plan = inspectSession(p, session, provider, displayName)
     if (!plan.added) continue
@@ -76,22 +81,6 @@ export function ingest(p, sessions, uuid = () => crypto.randomUUID(), provider =
     p.meta = { ...p.meta }
     p.meta[k] = meta
     setSessionMap(p, provider, session.id, k)
-    if (plan.chat === undefined) {
-      if (!Array.isArray(p.topics) || !p.topics.length) p.topics = ['未分类']
-      let c = p.topics.indexOf(label)
-      if (c < 0) c = p.topics.push(label) - 1
-      const firstReal = session.messages.findIndex((m) => m.role === '用户' && !isEnvInjectionText(m.content))
-      const firstAny = session.messages.findIndex((m) => m.role === '用户')
-      const first = firstReal >= 0 ? firstReal : Math.max(0, firstAny)
-      p.cards['n' + uuid()] = {
-        c,
-        type: '会话',
-        title,
-        summary: (lines[first] || '').slice(0, 180),
-        refs: [[k, first]],
-        origin: provider,
-      }
-    }
     changes.push(k)
   }
 

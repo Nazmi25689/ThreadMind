@@ -94,14 +94,44 @@ export function stageSummary(project,expanded=false){
   </section>`
 }
 
+function formatSyncTime(raw) {
+  if (!raw) return ''
+  const d = new Date(raw)
+  if (!Number.isFinite(d.getTime())) return ''
+  return d.toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function latestAgentStamp(project, a) {
+  let best = 0
+  const own = a?.updatedAt ? new Date(a.updatedAt).getTime() : 0
+  if (Number.isFinite(own) && own > best) best = own
+  const plat = a?.platform || a?.id
+  const map = ['codex', 'antigravity', 'workbuddy'].includes(plat)
+    ? project?.[plat]
+    : project?.customSessions?.[plat]
+  for (const info of Object.values(map || {})) {
+    const metas = project?.meta?.[info?.chat]
+    if (!Array.isArray(metas) || !metas.length) continue
+    for (let i = metas.length - 1; i >= 0; i--) {
+      const part = String(metas[i] || '').split(' · ')[1]
+      const t = part ? new Date(part).getTime() : 0
+      if (Number.isFinite(t) && t > best) { best = t; break }
+    }
+  }
+  return best ? formatSyncTime(best) : ''
+}
+
 function syncIndicator(cfg, bound, busy, error) {
-  const date=new Date(cfg.lastRunAt)
-  const stamp=Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN',{
-    month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false,
-  }) : ''
+  const stamp = formatSyncTime(cfg.lastRunAt)
   const mode=cfg.enabled?'自动同步已开启':'自动同步已关闭'
   const status=busy?'正在同步对话…':error?'同步未完成':!bound?'尚未绑定同步来源':mode
-  const detail=busy?'':error?mode:!bound?'':stamp?'上次检查 '+stamp:'尚未检查'
+  const detail=busy?'':error?mode:!bound?'':stamp?'最新同步 '+stamp:'尚未同步'
   const tone=busy?'blue':error?'amber':bound&&cfg.enabled?'green':'gray'
   return `<button type="button" class="hub-sync-link" data-a="showSyncSettings" aria-controls="hub-sync-settings">
     <i class="hub-dot dot-${tone}" aria-hidden="true"></i><span>${status}</span>
@@ -118,7 +148,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
   const [decisions] = decisionSections(project)
   const totalChats = (project.chats || []).length
   const syncCfg = defaultSyncConfig(project)
-  const rotating = Object.values(sessionPages(project.id)).filter(p=>p?.rotating).length
+  const latestSyncStamp = formatSyncTime(syncCfg.lastRunAt)
   const sources=['codex','antigravity','workbuddy',...customAgents.filter(a=>a.sessionsDir).map(a=>a.id)]
     .map(provider=>getBoundWorkspaces(project,provider))
   const boundDirs=new Set(sources.flatMap(source=>source.workspacePaths)).size
@@ -131,17 +161,26 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
           const initial = (a.name || id).slice(0, 1).toUpperCase()
           const relCount = allCards.filter((c) => c.origin === id || c.origin === a.platform).length
           const chatCount = getMappedChatCount(project, a)
+          const branchCount = Array.isArray(a.tasks) ? a.tasks.length : 0
+          const lastAt = latestAgentStamp(project, a)
+          const summary = String(a.currentTask || '').replace(/\s+/g, ' ').trim() || '等待接入任务'
           return `<button type="button" class="agent-card st-${dot}" data-a="pickAgent:${esc(id)}">
             <div class="agent-card-top">
-              <div class="agent-avatar st-bg-${dot}">${esc(initial)}</div>
-              <div class="agent-title-wrap">
-                <div class="agent-name">${esc(a.name || id)}</div>
-                <span class="agent-badge badge-${dot}"><i class="hub-dot dot-${dot}"></i>${esc(labelOf(a.status))}</span>
+              <div class="agent-card-id">
+                <div class="agent-avatar st-bg-${dot}">${esc(initial)}</div>
+                <div class="agent-title-wrap">
+                  <div class="agent-name">${esc(a.name || id)}</div>
+                  <span class="agent-badge badge-${dot}"><i class="hub-dot dot-${dot}"></i>${esc(labelOf(a.status))}</span>
+                </div>
               </div>
+              ${lastAt ? `<span class="agent-sync-time">${esc(lastAt)}</span>` : ''}
             </div>
             <div class="agent-task-box">
-              <span class="agent-task-label">任务进度</span>
-              ${taskBranches(a)}
+              <div class="agent-task-head">
+                <span class="agent-task-label">当前任务</span>
+                ${branchCount ? `<span class="agent-branch-chip">共 ${branchCount} 个分支</span>` : ''}
+              </div>
+              <div class="agent-task-clamp">${esc(summary)}</div>
             </div>
             <div class="agent-card-foot">
               <div class="agent-meta-chips">
@@ -187,8 +226,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
       </section>`:''}
       ${stageSummary(project)}
       ${!agents.length?cardsHtml:''}
-      <details class="hub-tools">
-        <summary>协作详情、同步与资料</summary>
+      <section class="hub-tools" aria-label="协作详情、同步与资料">
         <div class="hub-stat-pills">
           <span class="stat-pill">已连接 ${agents.length} 个 Agent</span>
           <span class="stat-pill">${lockedCount} 条锁定红线</span>
@@ -204,20 +242,15 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
               <div class="sync-capsule-main">
                 <span class="sync-capsule-title">
                   <i class="hub-dot dot-${scanError||syncCfg.lastError ? 'amber' : syncCfg.enabled&&bound ? 'green' : 'gray'}"></i>
-                  <b>${!bound?'请先选择同步目录或导入会话':syncCfg.enabled ? '自动同步已开启 · 每 '+syncCfg.intervalSec+' 秒检查' : '自动同步已关闭'}</b>
+                  <b>${!bound?'尚未绑定同步来源':syncCfg.enabled ? '自动同步已开启' : '自动同步已关闭'}</b>
                 </span>
-                <span class="sync-capsule-sub">
-                  仅本地过滤绑定来源 · 每个来源每轮最多 20 段${rotating ? ` · ${rotating} 个来源分批检查历史（最新 10 段及历史最多 10 段）` : ''} · 已绑 ${boundDirs} 个目录${syncCfg.lastMatchedCount ? `（最近匹配 ${syncCfg.lastMatchedCount} 段）` : ''} · 不调用模型${syncCfg.lastSummary ? ` · 最近：${esc(syncCfg.lastSummary)}` : ''}
-                </span>
-                <span class="sync-capsule-sub" data-sync-history>${esc(syncSummary(syncDays(project.id)))}</span>
-                ${syncCfg.lastError ? `<span class="sync-capsule-err">失败可续：${esc(syncCfg.lastError)}</span>` : ''}
+                <span class="sync-capsule-sub">最新同步：${latestSyncStamp || '尚未同步'}</span>
+                ${syncCfg.lastError ? `<span class="sync-capsule-err">未完成：${esc(String(syncCfg.lastError).slice(0, 120))}</span>` : ''}
               </div>
               <div class="sync-capsule-actions">
                 <button type="button" class="${syncCfg.enabled ? 'solid' : 'outline'}" data-a="toggleAutoSync">${syncCfg.enabled ? '关闭自动同步' : '开启自动同步'}</button>
                 <button type="button" class="outline" data-a="runIncrementalSync" ${syncingIncremental ? 'disabled' : ''}>${syncingIncremental ? '正在同步对话…' : '同步最近对话'}</button>
-                <button type="button" class="outline" data-a="exportSyncReport" title="仅导出本项目近 7 天的本机计数和时间，不含对话与目录">导出同步记录</button>
                 <button type="button" class="outline" data-a="manageSyncWorkspaces" ${bound?'':'data-setup'}>${bound?'监控目录 ('+boundDirs+')':'设置同步来源'}</button>
-
               </div>
             </section>`
           : ''
@@ -226,7 +259,7 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
       <section class="hub-grid" aria-label="已连接 Agent 列表">
         ${agents.length?cardsHtml:''}
       </section>
-      </details>
+      </section>
     </div>
   `
 }

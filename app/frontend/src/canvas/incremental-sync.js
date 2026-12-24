@@ -1,5 +1,5 @@
 import {filterRows,mapIdeas} from './local-filter.js'
-import { inspectSession, ingest, getPendingRange } from './agent-import.js'
+import { inspectSession, ingest, getPendingRange, isAgentSessionTopic } from './agent-import.js'
 import { isEnvInjectionText, sensitiveLines } from './memory.js'
 
 export function defaultSyncConfig(project) {
@@ -277,12 +277,41 @@ export async function runIncrementalSync(
             const itemTitle = String(item?.title || '').trim()
             const itemSummary = String(item?.summary || '').trim()
             if (!itemTitle || !itemSummary) continue
-            let topicIdx = 0
-            if (Number.isInteger(item.topic) && project.topics[item.topic]) {
+            const businessTopics = (project.topics || [])
+              .map((t, idx) => ({ t: String(t || '').trim(), idx }))
+              .filter(({ t }) => t && !isAgentSessionTopic(t))
+            const pickTopicByText = (text) => {
+              if (!businessTopics.length) return 0
+              const low = String(text || '').toLowerCase()
+              let bestIdx = businessTopics[0].idx
+              let bestScore = 0
+              for (const { t, idx } of businessTopics) {
+                let score = 0
+                const tl = t.toLowerCase()
+                if (low.includes(tl)) score += 6
+                const grams = tl.replace(/\s+/g, '')
+                for (let g = 0; g + 2 <= grams.length; g++) {
+                  const sub = grams.slice(g, g + 2)
+                  if (low.includes(sub)) score += 2
+                }
+                const words = tl.match(/[a-z0-9]{2,}/g) || []
+                for (const w of words) if (low.includes(w)) score += 3
+                if (score > bestScore) {
+                  bestScore = score
+                  bestIdx = idx
+                }
+              }
+              return bestIdx
+            }
+            const defaultTopicIdx = businessTopics.length ? businessTopics[0].idx : 0
+            let topicIdx = defaultTopicIdx
+            if (Number.isInteger(item.topic) && project.topics[item.topic] && !isAgentSessionTopic(project.topics[item.topic])) {
               topicIdx = item.topic
-            } else if (typeof item.topic === 'string' && item.topic.trim()) {
-              const found = project.topics.findIndex((t) => t.toLowerCase() === item.topic.trim().toLowerCase())
-              topicIdx = found >= 0 ? found : 0
+            } else if (typeof item.topic === 'string' && item.topic.trim() && !isAgentSessionTopic(item.topic)) {
+              const found = businessTopics.find(({ t }) => t.toLowerCase() === item.topic.trim().toLowerCase())
+              topicIdx = found ? found.idx : pickTopicByText(`${itemTitle} ${itemSummary}`)
+            } else {
+              topicIdx = pickTopicByText(`${itemTitle} ${itemSummary}`)
             }
 
             const refs = (Array.isArray(item.lines) ? item.lines : [1])

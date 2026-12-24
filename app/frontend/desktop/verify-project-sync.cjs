@@ -19,7 +19,7 @@ module.exports=async function verifyProjectSync(run,read,reopen,file){
   try {writer.prepare('update workspace set body=? where id=1').run(JSON.stringify(s))}
   finally {writer.close()}
   await reopen()
-  await run("click('viewCanvas');click('new');click('dismiss')")
+  await run("click('viewCanvas');click('menu');click('new');click('dismiss')")
   const initial=read()
   const [back,other,disabled]=initial.data.projects.slice(-3)
   assert.ok(back.id && other.id && disabled.id)
@@ -68,10 +68,10 @@ module.exports=async function verifyProjectSync(run,read,reopen,file){
   // A and B both have local edits. Undoing A must keep B and its redo chain intact.
   await run(`
     click('viewCanvas')
-    click('new'); $('#tm-title').value='项目甲独立撤销'; click('review');click('closeSource')
+    click('menu'); click('new'); $('#tm-title').value='项目甲独立撤销'; click('review');click('closeSource')
     click('project');click('choose:${after.data.projects.length-2}')
     click('viewCanvas')
-    click('new'); $('#tm-title').value='项目乙独立撤销'; click('review');click('closeSource')
+    click('menu'); click('new'); $('#tm-title').value='项目乙独立撤销'; click('review');click('closeSource')
     click('project');click('choose:${after.data.projects.length-3}')
     click('undo')
   `)

@@ -536,15 +536,19 @@
 }
 #tm-shop button.agent-card {
   width: 100%;
+  height: 224px;
+  min-height: 224px;
+  max-height: 224px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
   text-align: left;
   white-space: normal;
-  border-radius: 28px;
-  padding: 24px 26px;
-  gap: 16px;
+  border-radius: 24px;
+  padding: 18px 20px;
+  gap: 12px;
   cursor: pointer;
   color: var(--ink);
   transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
@@ -596,7 +600,21 @@
 #tm-shop .agent-card-top {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+#tm-shop .agent-card-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+#tm-shop .agent-sync-time {
+  font-size: 0.74em;
+  color: var(--soft);
+  white-space: nowrap;
+  flex: none;
 }
 #tm-shop .agent-avatar {
   width: 48px;
@@ -646,18 +664,46 @@
 #tm-shop .agent-task-box {
   background: var(--hub-inset-bg);
   border: 1px solid var(--hub-inset-border);
-  border-radius: 18px;
-  padding: 13px 15px;
+  border-radius: 16px;
+  padding: 10px 13px;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  min-height: 82px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+#tm-shop .agent-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#tm-shop .agent-branch-chip {
+  font-size: 0.72em;
+  color: var(--sage);
+  background: var(--hub-chip-bg);
+  border: 1px solid var(--hub-border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
 }
 #tm-shop .agent-task-label {
   font-size: 0.76em;
   font-weight: 700;
   color: var(--soft);
   letter-spacing: 0.03em;
+}
+#tm-shop .agent-task-clamp {
+  font-size: 0.89em;
+  line-height: 1.5;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 #tm-shop .agent-task {
   font-size: 0.95em;
@@ -1393,7 +1439,7 @@
 #tm-shop #tm-nodes .node[data-state] strong {order:-1}
 #tm-shop #tm-lines .edge-path:not(.is-trunk-edge).is-edge-active {stroke-dasharray:6 5}
 #tm-shop #tm-lines .edge-path.is-trunk-edge:not(.is-edge-dimmed):not(.is-hover-dim) {opacity:.88}
-#tm-shop #tm-nav {max-width:calc(100% - 32px);align-items:flex-start}
+#tm-shop #tm-nav {max-width:none;align-items:flex-start}
 #tm-shop #tm-nav button {white-space:nowrap;flex-shrink:0}
 #tm-shop .tree-path {padding:8px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:820px){
@@ -2178,19 +2224,31 @@
 #tm-shop #project-ask {position:relative;flex:1;max-width:670px;min-width:0;margin-left:auto;z-index:6}
 #tm-shop #ask-form {display:flex;align-items:center;gap:6px;padding:5px 6px 5px 16px;box-shadow:var(--float);border-radius:22px}
 #tm-shop #ask-form:focus-within {border-color:var(--sage)}
-#tm-shop #ask-input {flex:1;min-width:0;background:transparent;outline:none;border:0;color:inherit;font:inherit}
+#tm-shop #ask-input {flex:1;min-width:0;background:transparent;outline:none;border:0;color:inherit;font:inherit;cursor:pointer}
 #tm-shop #ask-form button {border-radius:18px;white-space:nowrap;padding:8px 16px}
-#tm-shop #ask-panel {position:absolute;bottom:calc(100% + 10px);left:0;width:100%;max-height:55vh;overflow:auto;overscroll-behavior:contain;box-shadow:var(--float);padding:14px 16px;line-height:1.6;overflow-wrap:anywhere}
-#tm-shop #ask-panel .row {gap:6px}
-#tm-shop #ask-content {font-size:.94em}
+#tm-shop #ask-modal {position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in srgb,var(--ink) 32%,transparent);backdrop-filter:blur(4px)}
+#tm-shop #ask-modal[hidden] {display:none}
+#tm-shop #ask-panel {position:relative;width:min(92vw,880px);height:min(82vh,720px);max-height:calc(100vh - 48px);display:flex;flex-direction:column;padding:0;border-radius:22px;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,0.22);line-height:1.6;overflow-wrap:anywhere}
+#tm-shop #ask-panel[hidden] {display:none}
+#tm-shop .ask-head {display:flex;align-items:center;gap:8px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--paper);flex:none}
+#tm-shop .ask-head strong {font-size:1.05em}
+#tm-shop .ask-head button {padding:6px 12px;font-size:.88em;border-radius:999px}
+#tm-shop #ask-body {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:18px 22px}
+#tm-shop .ask-foot {flex:none;padding:12px 20px 14px;border-top:1px solid var(--line);background:var(--paper);display:flex;flex-direction:column;gap:8px}
+#tm-shop #ask-modal-form {display:flex;align-items:center;gap:8px;padding:6px 6px 6px 16px;border:1.5px solid var(--hub-border-strong);border-radius:22px;background:var(--hub-surface-elevated)}
+#tm-shop #ask-modal-form:focus-within {border-color:var(--sage)}
+#tm-shop #ask-modal-input {flex:1;min-width:0;border:0;outline:none;background:transparent;color:var(--ink);font:inherit;font-size:.96em}
+#tm-shop #ask-modal-submit {border-radius:18px;padding:8px 18px;white-space:nowrap}
+#tm-shop #ask-content {font-size:.96em}
 #tm-shop #ask-content p {margin:8px 0;white-space:pre-wrap}
 #tm-shop #ask-content button {white-space:normal;text-align:left}
 
-#tm-shop #ask-prompts .ask-chip {background:var(--ghost);color:var(--sage);border:1px solid var(--line);padding:5px 10px;border-radius:12px;margin:4px 4px 0 0}
+#tm-shop #ask-prompts .ask-chip {background:var(--ghost);color:var(--sage);border:1px solid var(--line);padding:6px 12px;border-radius:12px;margin:4px 6px 4px 0}
 @media(max-width:960px){
   #tm-shop #project-ask {order:3;flex:1 0 100%;max-width:none}
   #tm-shop footer:has(#project-ask) {flex-wrap:wrap}
-  #tm-shop #project-ask:has(#ask-panel:not([hidden])) + .canvas-corner {visibility:hidden}
+  #tm-shop #ask-modal {padding:12px}
+  #tm-shop #ask-panel {width:100%;height:90vh;border-radius:16px}
 }
 
 #tm-shop .stage-summary {padding:16px 20px;background:var(--paper);border:1px solid var(--line);border-radius:16px;margin:12px 0;overflow-wrap:anywhere}
@@ -2209,8 +2267,7 @@
 #tm-shop .ask-reply {padding:0 6px 8px}
 #tm-shop .ask-cite {padding:0 4px;font-size:.85em;color:var(--sage)}
 #tm-shop .ask-proof {padding:10px 14px;border-left:3px solid var(--sage);background:var(--ghost);font-size:.9em}
-#tm-shop #ask-status {display:block;font-size:12px;margin-top:12px}
-#tm-shop #ask-panel > .row {position:sticky;top:-14px;background:var(--paper);z-index:2;padding:6px 0;flex-wrap:wrap}
+#tm-shop #ask-status {display:block;font-size:12px;margin:0;padding-left:6px}
 @media(max-width:760px){
   #tm-shop .stage-grid {grid-template-columns:1fr}
   #tm-shop #branch-links {max-width:calc(100% - 24px)}
@@ -2225,11 +2282,8 @@
 #tm-shop .hub-decisions .row{flex-wrap:wrap}
 #tm-shop .hub-decisions p{line-height:1.65;font-size:14px;margin:8px 0}
 #tm-shop .hub-decisions p b{color:var(--warn);margin-right:8px}
-#tm-shop .hub-tools>summary{cursor:pointer;color:var(--sage);font-weight:600;line-height:24px;padding:10px 0}
-#tm-shop .hub-tools>summary:focus-visible{outline:2px solid var(--sage)}
-#tm-shop .hub-tools[open]>:not(summary){margin-top:16px}
+#tm-shop .hub-tools{display:flex;flex-direction:column;gap:16px;background:var(--hub-card-bg);border:1px solid var(--hub-border);border-radius:16px;padding:16px 20px;min-width:0;overflow-wrap:anywhere}
 #tm-shop .inbox-row p{overflow-wrap:anywhere;line-height:1.5}
-#tm-shop .hub-tools:not([open]) > :not(summary){display:none}
 #tm-shop .hub-hero-main{max-width:100%;gap:4px}
 #tm-shop .hub-hero-main h1{overflow-wrap:anywhere}
 #tm-shop .hub-hero-main .hub-sync-link{
