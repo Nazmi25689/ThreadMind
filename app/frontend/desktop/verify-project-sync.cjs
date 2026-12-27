@@ -19,7 +19,7 @@ module.exports=async function verifyProjectSync(run,read,reopen,file){
   try {writer.prepare('update workspace set body=? where id=1').run(JSON.stringify(s))}
   finally {writer.close()}
   await reopen()
-  await run("click('viewChat');click('viewHub')")
+  await run("click('mcpGuide');click('viewHub')")
   const initial=read()
   const [back,other,disabled]=initial.data.projects.slice(-3)
   assert.ok(back.id && other.id && disabled.id)

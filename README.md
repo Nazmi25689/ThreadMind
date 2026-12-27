@@ -28,9 +28,9 @@
 
 ## 界面预览
 
-| 协作总览 | 3D 粒子球 | 核对与资料 | 项目进展 |
-|---|---|---|---|
-| ![协作总览](assets/screenshots/01-collab-overview.png) | ![3D 粒子球](assets/screenshots/02-particle-orb.png) | ![核对与资料](assets/screenshots/03-review-inbox.png) | ![项目进展](assets/screenshots/04-project-progress.png) |
+| 协作总览 | 核对与资料 | 项目进展 |
+|---|---|---|
+| ![协作总览](assets/screenshots/01-collab-overview.png) | ![核对与资料](assets/screenshots/03-review-inbox.png) | ![项目进展](assets/screenshots/04-project-progress.png) |
 
 ## 目录结构
 
@@ -40,7 +40,7 @@ ThreadMind/
 │   ├── frontend/          # Electron 桌面端 + Vite 工作台 + MCP 服务
 │   │   ├── desktop/       # 主进程、SQLite 存储、Codex/Antigravity/WorkBuddy 适配器、MCP 安装器与钩子
 │   │   ├── server/        # mcp-server.mjs（5 工具）、threadmind-hook.mjs（自动接手钩子）
-│   │   ├── src/canvas/    # 气泡总览（hub-view.js / hub.css）、3D 粒子球与明暗主题
+│   │   ├── src/canvas/    # 气泡总览（hub-view.js / hub.css）与明暗主题
 │   │   └── scripts/       # 自动化测试与 Windows 打包脚本
 ├── docs/                  # 产品定义、MCP 接入、Windows 版与验收文档
 ├── evidence/              # 历史验证记录与实测留档

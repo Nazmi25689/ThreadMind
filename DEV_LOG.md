@@ -341,20 +341,20 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 
 ## 2026-12-24 · 移除可视化询问 + 自动生效钩子
 
-- **移除可视化询问**：删除 3D 粒子球界面内的「向思绪提问」问答面板（`project-ask.js`、`question-evidence.js` 及 `#ask-*` DOM/CSS/测试断言）；「思绪对话」改名为「3D 粒子球」，保留旋转粒子球与想法气泡作为纯视觉展示，不再触发模型调用。后端 `/api/ai/ask` 暂留未接 UI。
+- **移除可视化询问**：删除「向思绪提问」问答面板（`project-ask.js`、`question-evidence.js` 及 `#ask-*` DOM/CSS/测试断言）。后端 `/api/ai/ask` 暂留未接 UI。
 - **自动生效（生命周期钩子）**：新增 `server/threadmind-hook.mjs`：
   - `session-start`：按 cwd/workspacePaths 匹配项目，输出 Antigravity `injectSteps.systemMessage`、Codex / WorkBuddy `hookSpecificOutput.additionalContext`，自动注入最新停点、红线计数与接手规则；
   - `stop`（Antigravity / WorkBuddy）：会话超过 60 秒且本轮没有新停点时，提醒一次调用 `threadmind_save_checkpoint`（只提醒一次、防循环；Codex Stop 仅放行）；已有新停点则静默；
   - `initialize` 返回 `instructions` 自动接手包，覆盖没有钩子的 MCP 客户端；
   - `mcp-installer` 一键接入同时写入 `~/.gemini/config/hooks.json`、`$CODEX_HOME/hooks.json`、`~/.codebuddy/settings.json`（保留原配置并备份 `.threadmind.bak`），卸载同步清理；`resolveNodePath` 优先稳定系统 Node，避免落到其他应用版本化运行时。本机三端钩子已启用。
-- **验证**：typecheck 通过；`verify:desktop` 全绿（UI audit 16 surfaces、粒子球纯视觉、无询问 UI 等）；`verify-hooks`（新增）、`verify-mcp`、`verify-mcp-installer`、`verify-mcp-budget`、`verify-custom-agents` 通过；用真实库副本冒烟验证「盐城比赛」自动接手包输出正确。未重打发行包。
+- **验证**：typecheck 通过；`verify:desktop` 全绿（UI audit 16 surfaces、无询问 UI 等）；`verify-hooks`（新增）、`verify-mcp`、`verify-mcp-installer`、`verify-mcp-budget`、`verify-custom-agents` 通过；用真实库副本冒烟验证「盐城比赛」自动接手包输出正确。未重打发行包。
 
 ## 2026-12-24 · 移除「历史记录与设置」抽屉（全面做减法）
 
 - 删除整个「历史记录与设置」抽屉与侧栏入口：撤销/重做面板、核对与资料入口、项目版本与恢复、当前项目管理（记忆健康与用量、管理主题、导入文字对话、新建想法卡片、仅本地保护、绑定文件与增量同步、导入/导出项目、导出 Markdown 摘要）、显示（外观/字号）、项目对话列表、最近改动、工作区备份与恢复、新手指引、恢复默认示例。
 - 同步下线底层：`memory-health.js/.css`、`menu()`、健康/版本/文件绑定/导入导出/主题字号切换/引导/示例等动作分支与主进程 IPC（`tm:folder`、`tm:pick`、`tm:file`、`tm:memoryReport`、`tm:clearSemanticCache`、`tm:workspaceBackup`、`files.cjs`）；`acceptChat` 仅保留已存对话整理路径。
-- 保留其他入口已有能力：侧栏撤销/重做按钮与快捷键、协作总览「核对与资料」、项目切换/删除、MCP 仓库、自动增量同步、协作总览、3D 粒子球、卡片详情、Agent 详情、已存对话整理。
-- 自测同步精简并全部通过：`npm run typecheck`、`npm run build:web`、`npm run verify:desktop`（UI audit 12 面、Project creation、AI config/vault、Antigravity import、Inbox quickState、实时 MCP 同步、同步目录、项目删除、自定义 Agent、3D 粒子球、Stages、跨项目撤销、离线恢复）；独立 `verify-*.mjs` 除需外部入参的 `verify-antigravity`/`verify-holdout`/`verify-local-model` 外全部通过。
+- 保留其他入口已有能力：侧栏撤销/重做按钮与快捷键、协作总览「核对与资料」、项目切换/删除、MCP 仓库、自动增量同步、协作总览、卡片详情、Agent 详情、已存对话整理。
+- 自测同步精简并全部通过：`npm run typecheck`、`npm run build:web`、`npm run verify:desktop`（UI audit 12 面、Project creation、AI config/vault、Antigravity import、Inbox quickState、实时 MCP 同步、同步目录、项目删除、自定义 Agent、Stages、跨项目撤销、离线恢复）；独立 `verify-*.mjs` 除需外部入参的 `verify-antigravity`/`verify-holdout`/`verify-local-model` 外全部通过。
 - 未重新打包 Windows 发行包。
 
 
@@ -365,14 +365,14 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
 - 主题切换独立保留：左侧栏底部改为「深色主题/浅色主题」切换按钮（`data-a=toggleTheme`，浅/深色图标与文案），沿用工作区 `data.theme`、`tm:theme` 原生同步与持久化。
 - MCP 工具精简为 5 个核心：`threadmind_list_projects`、`threadmind_get_handoff`、`threadmind_get_context`、`threadmind_search_evidence`、`threadmind_save_checkpoint`；删除 `threadmind_get_related`、`threadmind_get_constraints`、`threadmind_propose_memory` 及对应提示/规则/界面清单；更新 mcp-installer 项目规则文案与 MCP 页面工具列表。
 - 打包脚本同步：`package-windows.ps1` 不再复制 AI 模块，补上 `threadmind-hook.mjs`；`verify-release.ps1` 移除已删除的 web/holdout/local-model 分支；随包 `README.zh.txt` 删除 AI 整理章节并改为 5 个核心 MCP 工具与主题切换说明。
-- 验证：`typecheck`、`build:web`、`verify:desktop` 全绿（UI audit 11 surfaces、主题切换持久化、3D 粒子球纯视觉）；全部独立 `verify-*.mjs` 通过（仅 `verify-antigravity` 需外部项目入参）。
+- 验证：`typecheck`、`build:web`、`verify:desktop` 全绿（UI audit 11 surfaces、主题切换持久化）；全部独立 `verify-*.mjs` 通过（仅 `verify-antigravity` 需外部项目入参）。
 
 ## 2026-12-24 · 版本定名 1.0.0-final；文档、参赛材料与截图对齐做减法后的现状
 
 - 版本号从 `1.0.0-rc.3` 更新为 `1.0.0-final`：`app/frontend/package.json`、`package-lock.json`、`package-windows.ps1` 内嵌 package.json、随包 `desktop/README.zh.txt`。
 - `AGENTS.md`：记录绑定项目 ID，并把规则模板对齐到 mcp-installer 当前生成的 5 工具版本（去掉 `get_related`、`propose_memory` 引用）；同步工作区根目录 `opc盐城/AGENTS.md`。
-- 文档重写：`README.md`（5 个 MCP 工具、生命周期钩子自动接手、纯本地整理、3D 粒子球纯视觉、可用验证命令）、`docs/多Agent共享仓库与MCP接入.md`、`docs/Windows本地版.md`、`docs/多来源与版本验收.md`、`desktop/README.zh.txt`。
-- 参赛材料：`submission/01` 与 `submission/02` 去掉已删除的 AI/问思绪/2D 画布/健康面板/8 工具描述，改为 5 工具、钩子、1.0.0-final 与历史模型调用记录；截图改为当前界面（协作总览、3D 粒子球、核对与资料、项目进展），删除 10 张改版前截图。
+- 文档重写：`README.md`（5 个 MCP 工具、生命周期钩子自动接手、纯本地整理、可用验证命令）、`docs/多Agent共享仓库与MCP接入.md`、`docs/Windows本地版.md`、`docs/多来源与版本验收.md`、`desktop/README.zh.txt`。
+- 参赛材料：`submission/01` 与 `submission/02` 去掉已删除的 AI/问思绪/2D 画布/健康面板/8 工具描述，改为 5 工具、钩子、1.0.0-final 与历史模型调用记录；截图改为当前界面（协作总览、核对与资料、项目进展），删除 10 张改版前截图。
 - 验证：`typecheck`、`verify-mcp`、`verify-mcp-installer`、`verify-hooks`、`verify-codex` 通过；`verify:desktop` 通过并同时产出新界面截图。
 
 ## 2026-12-24 · v1.1 事务边界修复（杜绝 Hook 过期扫描与迁移时的并发覆盖）
@@ -394,7 +394,7 @@ node scripts/verify-recall-reliability.mjs --local-model 新增 3 项合成任�
   - `canvas.css` 移除 2D 白板网格点阵背景（`--dot` / `--grid`）及 `.bar` / `.bar.compact` 样式。
   - `board.js` 清理 1,621 行（4,824 → 3,203 行）不可达的 2D 画布渲染、拖拽、缩放、分支发现、顶部搜索和 `makeStubEl` 占位代码，并同步移除 `tree-layout.js` / `canvas-branches.js` 引用。
 - **踩坑与修复**：
-  - **问题现象**：`npm run verify:desktop` 首次运行时，`Realtime external MCP write -> watcher push -> chat orb auto-refresh` 超时，提示 `#chat-orb-sub` 仍停在旧条数。
+  - **问题现象**：`npm run verify:desktop` 首次运行时，`外部写入后的界面刷新` 超时，界面仍显示旧条数。
   - **根因**：删除 2D 画布拖拽块时一并删掉了 `let drag = null`，但 `checkExternalSync()` 里仍留有 `if (dialog || draft || drag || ...)`，抛出 `ReferenceError` 后被外层 `catch {}` 静默吞掉，导致外部同步不再触发。
   - **解决方法**：全量搜索清理 `board.js` 中 3 处残留 `drag` 引用，重跑 `npm run verify:desktop` 全部通过。
   - **心得**：大规模删死代码后，必须警惕被 `try { ... } catch {}` 静默吞掉的 `ReferenceError`，端到端真实 UI 回归测试非常值钱。

@@ -187,7 +187,6 @@ export function renderOverviewScreen({ project, desktop, syncingIncremental = fa
           ${desktop?.scanBound?syncIndicator(syncCfg,bound,syncingIncremental,scanError||syncCfg.lastError):''}
         </div>
         <div class="module-actions">
-          <button type="button" class="solid" data-a="viewChat">打开 3D 粒子球</button>
           <button type="button" class="outline" data-a="copyHandoff">复制接手包</button>
           ${desktop ? '<button type="button" class="outline" data-a="reloadWarehouse">刷新同步</button>' : ''}
           ${agents.length?'<button type="button" class="outline" data-a="addAgentForm">＋ 连接 Agent</button>':''}

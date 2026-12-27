@@ -7,7 +7,7 @@ module.exports=async function verifyUI(wc,run,folder) {
   if(folder)fs.mkdirSync(folder,{recursive:true})
   const pages=[
     ['overview','viewHub'],['sync','showSyncSettings'],['projects','project'],
-    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['mcp','mcpGuide'],['chat','viewChat']
+    ['agent','pickAgent:antigravity'],['agent-chats','agentTab:sessions'],['mcp','mcpGuide']
   ]
   const problems=[]
   try{
@@ -20,9 +20,8 @@ module.exports=async function verifyUI(wc,run,folder) {
           click('${action}')
           await delay(170)
           if (['pickAgent:antigravity','mcpGuide'].includes('${action}') && $('#tm-hub').scrollTop>1) throw Error('Unexpected scroll on ${action}')
-          if ('${name}'==='chat' && $('#tm-chat').hidden) throw Error('Missing chat orb')
           const modal=!$('#tm-shade').hidden
-          const main=modal?$('#tm-dialog'):$('#tm-hub').hidden?$('#tm-chat'):$('#tm-hub')
+          const main=modal?$('#tm-dialog'):$('#tm-hub')
           const diff=main.scrollWidth-main.clientWidth
           const broken=[...main.querySelectorAll('button')].filter(el=>el.offsetWidth && !el.disabled &&
             !el.innerText.trim()&&!el.title&&!el.getAttribute('aria-label')).length
@@ -34,18 +33,6 @@ module.exports=async function verifyUI(wc,run,folder) {
             return cards.map(el=>({w:el.offsetWidth,h:el.getBoundingClientRect().height,name:el.querySelector('.agent-name')?.textContent}))
           `)
           assert.ok(info.every(c=>c.w>0 && Math.abs(c.h-224)<=2), 'Agent cards must share fixed height at '+width+': '+JSON.stringify(info))
-        }
-        if (name==='chat') {
-          assert.equal(await run(`
-            return !$('.bar') && !$('#tm-q')
-          `),true,'Top search/sync bar must be removed at '+width)
-          await new Promise(resolve=>setTimeout(resolve,260))
-          assert.ok(await run(`
-            const c=$('#chat-orb-canvas')
-            const box=$('#tm-chat')
-            return !!c && c.getBoundingClientRect().width>40 && c.getBoundingClientRect().height>40 &&
-              box.scrollWidth<=box.clientWidth+2
-          `),'Chat orb canvas invalid or overflowing at '+width)
         }
         if(result.diff>2 || result.broken)problems.push([width,name,result])
         if(folder) {

@@ -14,26 +14,17 @@ import { changes } from './changes.js'
 import competition from './yancheng.json'
 import shell from './shell.html?raw'
 import {stageSummary,renderRail, renderOverviewScreen, renderAgentScreen, renderMcpScreen} from './hub-view.js'
-import { createChatOrb } from './chat-orb.js'
 
 import './canvas.css'
 import './web.css'
 import './inline.css'
 import './hub.css'
-import './chat-orb.css'
 document.querySelector('#root').innerHTML = shell
 const root = document.getElementById('tm-shop'),
   $ = (s) => root.querySelector(s)
 const
   shade = $('#tm-shade'),
   dlg = $('#tm-dialog')
-const chatOrb = createChatOrb({
-  root,
-  canvas: $('#chat-orb-canvas'),
-  bubblesEl: $('#chat-orb-bubbles'),
-  titleEl: $('#chat-orb-title'),
-  subEl: $('#chat-orb-sub'),
-})
 const esc = (s) =>
   String(s ?? '')
     .replaceAll('&', '&amp;')
@@ -710,8 +701,7 @@ function draw() {
   W = root.clientWidth || 736
   topics = projectTopics(project(),v.p)
 
-  if (v.screen === 'canvas') v.screen = 'chat'
-  if (!['hub','chat','agent','mcp'].includes(v.screen)) v.screen = 'hub'
+  if (!['hub','agent','mcp'].includes(v.screen)) v.screen = 'hub'
 
   const scheme = data.theme === 'system' ? 'light dark' : data.theme
   const themeChanged = root.dataset.theme !== data.theme
@@ -734,17 +724,10 @@ function draw() {
   mobile = W < Math.max(695, base * 45)
   if (v.id && !cards()[v.id]) v = keepCanvas(v.p, v.screen)
   if (v.detail === 'impact' && !v.proposal) v = keepCanvas(v.p, v.screen)
-  const isChat = v.screen === 'chat'
-  const hubEl = $('#tm-hub')
-  const chatEl = $('#tm-chat')
-  if (hubEl) hubEl.hidden = isChat
-  if (chatEl) chatEl.hidden = !isChat
-  chatOrb.sync(project(), isChat)
   renderRail({ railAgentsEl: $('#tm-rail-agents'), project: project(), view: v })
-  const vh = $('[data-a=viewHub]'), vc = $('[data-a=viewChat]'), vm = $('[data-a=mcpGuide]')
+  const vh = $('[data-a=viewHub]'), vm = $('[data-a=mcpGuide]')
   if (vh) vh.classList.toggle('is-on', v.screen === 'hub')
-  if (vc) vc.classList.toggle('is-on', isChat)
-  for (const [el,screen] of [[vh,'hub'],[vc,'chat'],[vm,'mcp']]) {
+  for (const [el,screen] of [[vh,'hub'],[vm,'mcp']]) {
     if (v.screen===screen) el?.setAttribute('aria-current','page')
     else el?.removeAttribute('aria-current')
   }
@@ -757,7 +740,6 @@ function draw() {
     ico('down')
   refreshHistoryButtons()
   updateThemeButton()
-  if (isChat) return
   renderHub()
 }
 let dialogReturn = null
@@ -2107,7 +2089,6 @@ function act(action) {
     }
     case 'hit':
       closeDialog()
-      v.screen='chat'
       return openCardDetailModal(b, +i)
     case 'card':
       return openCardDetailModal(b)
@@ -2230,10 +2211,6 @@ function act(action) {
     case 'canvasReview': return openDeepReview(true)
     case 'viewHub':
       return go({ screen: 'hub' }, false)
-    case 'viewChat':
-    case 'viewCanvas':
-      if (dialog) closeDialog()
-      return go({ screen: 'chat' }, false)
     case 'mcpGuide':
       if (dialog) closeDialog()
       return openMcpScreen()

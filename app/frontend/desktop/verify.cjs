@@ -8,8 +8,8 @@ module.exports=async function verify(wc,reopen,file) {
       if(!button)throw Error('Missing action '+a)
       button.click()
     }
-    for(let i=0;!$('#tm-chat') && i<100;i++) await new Promise(r=>setTimeout(r,40))
-    if(!$('#tm-chat')) throw Error(document.body.innerText.slice(0,150))
+    for(let i=0;!$('#tm-hub') && i<100;i++) await new Promise(r=>setTimeout(r,40))
+    if(!$('#tm-hub')) throw Error(document.body.innerText.slice(0,150))
     ${code}
   })()`)
   await require('./verify-ui.cjs')(wc,run,process.env.THREADMIND_UI_AUDIT)
@@ -33,10 +33,6 @@ module.exports=async function verify(wc,reopen,file) {
     click('undo')
     click('setAgentStatus:antigravity:active')
     click('undo')
-    click('viewChat')
-    if($('#tm-chat').hidden)throw Error('Chat module hidden')
-    const orbCanvas=$('#chat-orb-canvas')
-    if(!orbCanvas || orbCanvas.getBoundingClientRect().width<40)throw Error('Missing 3D orb canvas')
     if($('#ask-form')||$('#ask-input')||$('#ask-panel'))throw Error('Ask UI should be removed')
     if($('[data-a="menu"]'))throw Error('History & settings drawer should be removed')
     click('project'); click('createProject')
@@ -54,13 +50,13 @@ module.exports=async function verify(wc,reopen,file) {
   console.log('AI setup UI removed, theme toggle present OK')
   await run(`
     click('project');$('[data-a="choose:0"]').click()
-    click('viewChat')
+    click('viewHub')
   `)
   await require('./verify-bindings.cjs')(run,read,reopen,require('node:path').dirname(file))
   await require('./verify-ag.cjs')(run,read,reopen,require('node:path').dirname(file))
   await require('./verify-memory.cjs')(run,read,reopen,require('node:path').dirname(file))
-  // External MCP write -> fs.watch push -> chat orb auto-refresh
-  await run(`click('viewChat')`)
+  // External MCP write -> fs.watch push -> hub auto-refresh
+  await run(`click('viewHub')`)
   const mcpMod = await import('../server/mcp-server.mjs')
   const extDb = new DatabaseSync(file)
   try {
@@ -80,17 +76,16 @@ module.exports=async function verify(wc,reopen,file) {
     extDb.close()
   }
   const syncObserved = await run(`
-    const expected = '已沉淀 ' + ${Object.keys(read().data.projects[read().v.p].cards || {}).length} + ' 条项目记忆'
     for (let i = 0; i < 80; i++) {
-      if ($('#chat-orb-sub')?.textContent.includes(expected)) {
-        return { chatVisible: !$('#tm-chat').hidden }
+      if ($('#tm-hub').textContent.includes('外部实时同步验证')) {
+        return !$('#tm-hub').hidden
       }
       await new Promise(r => setTimeout(r, 50))
     }
-    throw Error('Chat module did not auto-refresh after external MCP write: ' + $('#chat-orb-sub')?.textContent)
+    throw Error('Hub did not refresh after external MCP write')
   `)
-  assert.equal(syncObserved.chatVisible, true)
-  console.log('Realtime external MCP write -> watcher push -> chat orb auto-refresh OK')
+  assert.equal(syncObserved, true)
+  console.log('Realtime external MCP write -> watcher push -> hub auto-refresh OK')
   // Sync workspaces manager modal E2E regression
   const wsAdd = await run(`
     click('viewHub')
@@ -204,14 +199,10 @@ module.exports=async function verify(wc,reopen,file) {
   assert.deepEqual(customUi, { filledName: 'Claude Code', overflowX: false, hasBadge: true, installedOk: true, removedOk: true })
   console.log('Custom Agent modal, presets, dynamic MCP install & delete OK')
   await run(`
-    click('viewChat')
+    click('viewHub')
     if($('.bar') || $('#tm-q')) throw Error('Top search/sync bar should be removed')
-    const c=$('#chat-orb-canvas')
-    const cr=c.getBoundingClientRect()
-    if(cr.width<=40 || cr.height<=40) throw Error('Orb canvas invalid size: '+cr.width+'x'+cr.height)
-    if(getComputedStyle($('#chat-orb-bubbles')).pointerEvents!=='none') throw Error('Bubbles must be decorative pointer-events:none')
   `)
-  console.log('3D particle orb canvas and decorative bubbles OK (top bar removed)')
+  console.log('Top bar removed')
   await run(`
     click('viewHub')
     if($('[data-a="stages"]'))throw Error('Stages card should be removed from overview')
